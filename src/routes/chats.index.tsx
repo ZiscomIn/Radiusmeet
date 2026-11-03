@@ -19,9 +19,7 @@ function Inbox() {
     <div className="px-5">
       <h1 className="font-display text-3xl">Chats</h1>
       <p className="mt-1 text-sm text-muted">
-        {wallet?.has_plan
-          ? `${wallet.credits} credits`
-          : "Free tier: limited chats & messages. Buy Starter for full access."}
+        {wallet?.has_plan ? `${wallet.credits} credits` : "Text chat is free · gifts & video use credits"}
       </p>
       <ul className="mt-6 space-y-2">
         {rows.length === 0 ? (
@@ -51,17 +49,11 @@ function Inbox() {
               </div>
               <p className="mt-0.5 truncate text-sm text-muted">
                 {c.last_body || "Say hello"}
-                {c.locked_preview ? " · locked" : ""}
               </p>
             </Link>
           </li>
         ))}
       </ul>
-      {!wallet?.has_plan ? (
-        <Link to="/wallet" className="mt-6 inline-block text-sm text-gold underline">
-          Buy Starter to unlock everything →
-        </Link>
-      ) : null}
     </div>
   );
 }

@@ -377,72 +377,37 @@ export function countPeerTexts(conversationId: string): number {
 
 /** How many free sends left in this chat (0 if has plan = unlimited via credits path). */
 export function freeSendsLeft(conversationId: string): number {
-  const s = read();
-  const id = s.sessionUserId;
-  if (!id) return 0;
-  const w = ensureWallet(s, id);
-  if (w.hasPlan || s.profiles[id]?.isAdmin) return 9999;
-  return Math.max(0, ECONOMY.freeSendsPerChat - countMySends(conversationId));
+  // TEMP (quick publish): normal text chat is free — no send limits.
+  void conversationId;
+  return 9999;
 }
 
 /** Whether the next peer reply should be free to read. */
 export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
-  const s = read();
-  const id = s.sessionUserId;
-  if (!id) return false;
-  const w = ensureWallet(s, id);
-  if (w.hasPlan || s.profiles[id]?.isAdmin) return true;
-  return countPeerTexts(conversationId) < ECONOMY.freeReadsPerChat;
+  // TEMP (quick publish): all peer text replies are free to read.
+  void conversationId;
+  return true;
 }
 
 /**
  * Send text: first freeSendsPerChat messages in this conversation are free,
  * then 1 credit each. Requires conversationId.
+ *
+ * TEMP (quick publish): normal text messages are always free (no credits / plan).
+ * Gifts, video, and paid unlocks still use the credit system.
  */
 export function spendForSendText(conversationId: string):
   | { ok: true; freeLeft: number }
   | { ok: false; reason: "paywall" } {
-  const s = read();
-  const id = s.sessionUserId;
-  if (!id) return { ok: false, reason: "paywall" };
-  const w = ensureWallet(s, id);
-  if (s.profiles[id]?.isAdmin) return { ok: true, freeLeft: 9999 };
-
-  const used = countMySends(conversationId);
-  if (used < ECONOMY.freeSendsPerChat) {
-    // free — no wallet mutation needed (count is derived from messages)
-    return { ok: true, freeLeft: ECONOMY.freeSendsPerChat - used - 1 };
-  }
-  if (w.hasPlan && w.credits >= ECONOMY.sendMessageCredits) {
-    w.credits -= ECONOMY.sendMessageCredits;
-    w.creditsSpent = (w.creditsSpent ?? 0) + ECONOMY.sendMessageCredits;
-    s.wallets[id] = w;
-    write(s);
-    return { ok: true, freeLeft: 0 };
-  }
-  // Allow spending credits even without plan after free quota
-  if (w.credits >= ECONOMY.sendMessageCredits) {
-    w.credits -= ECONOMY.sendMessageCredits;
-    w.creditsSpent = (w.creditsSpent ?? 0) + ECONOMY.sendMessageCredits;
-    s.wallets[id] = w;
-    write(s);
-    return { ok: true, freeLeft: 0 };
-  }
-  return { ok: false, reason: "paywall" };
+  void conversationId;
+  return { ok: true, freeLeft: 9999 };
 }
 
 /** Can this user open a new chat? (max freeChatsOnSignup without a plan) */
 export function canOpenNewChat():
   | { ok: true }
   | { ok: false; reason: "chat_limit" } {
-  const s = read();
-  const id = s.sessionUserId;
-  if (!id) return { ok: false, reason: "chat_limit" };
-  const w = ensureWallet(s, id);
-  if (w.hasPlan || s.profiles[id]?.isAdmin) return { ok: true };
-  if (s.conversations.length >= ECONOMY.freeChatsOnSignup) {
-    return { ok: false, reason: "chat_limit" };
-  }
+  // TEMP (quick publish): unlimited chats while payment is disabled for text.
   return { ok: true };
 }
 
@@ -725,11 +690,19 @@ export function getMessages(conversationId: string): LocalMessage[] {
   const s = read();
   return s.messages
     .filter((m) => m.conversationId === conversationId)
-    .map((m) => ({
-      kind: m.kind ?? "text",
-      locked: typeof m.locked === "boolean" ? m.locked : m.sender === "peer",
-      ...m,
-    }))
+    .map((m) => {
+      const kind = m.kind ?? "text";
+      // TEMP (quick publish): text is free; only honor explicit locks on gifts/photos
+      const locked =
+        typeof m.locked === "boolean"
+          ? m.locked && (kind === "gift" || kind === "photo")
+          : false;
+      return {
+        ...m,
+        kind,
+        locked,
+      };
+    })
     .sort((a, b) => a.id - b.id);
 }
 
@@ -770,20 +743,29 @@ export function unlockMessage(messageId: number):
   const id = s.sessionUserId;
   if (!id) return { ok: false, reason: "paywall" };
   const w = ensureWallet(s, id);
+  const msg = s.messages.find((m) => m.id === messageId);
+  if (!msg) return { ok: false, reason: "not_found" };
+  if (!msg.locked) return { ok: true };
+
+  // TEMP (quick publish): text messages unlock for free.
+  // Gifts / photos still require plan + credits.
+  const kind = msg.kind ?? "text";
+  if (kind === "text" || kind === "system") {
+    msg.locked = false;
+    write(s);
+    return { ok: true };
+  }
+
   if (s.profiles[id]?.isAdmin) {
-    const msg = s.messages.find((m) => m.id === messageId);
-    if (msg) msg.locked = false;
+    msg.locked = false;
     write(s);
     return { ok: true };
   }
   if (!w.hasPlan) return { ok: false, reason: "need_plan" };
-  const msg = s.messages.find((m) => m.id === messageId);
-  if (!msg) return { ok: false, reason: "not_found" };
-  if (!msg.locked) return { ok: true };
   const cost =
-    msg.kind === "gift"
+    kind === "gift"
       ? ECONOMY.unlockGiftCredits
-      : msg.kind === "photo"
+      : kind === "photo"
         ? ECONOMY.unlockPhotoCredits
         : ECONOMY.unlockMessageCredits;
   if (w.credits < cost) return { ok: false, reason: "paywall" };

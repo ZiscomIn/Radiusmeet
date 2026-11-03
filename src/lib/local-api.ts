@@ -549,14 +549,10 @@ export async function listInbox() {
         peer_name: peerName,
         peer_age: peerAge,
         peer_online: peerOnline,
-        // Teaser only if user has no plan — classic coin-app pattern
-        last_body: wallet.hasPlan
-          ? c.lastBody
-          : c.lastBody
-            ? "New message — unlock to read"
-            : "",
+        // TEMP (quick publish): show real last message (text chat is free).
+        last_body: c.lastBody,
         last_at: c.lastAt,
-        locked_preview: !wallet.hasPlan && Boolean(c.lastBody),
+        locked_preview: false,
       };
     }),
     wallet: {
@@ -771,14 +767,14 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
     locked: false,
   });
 
-  // Sample peer auto-thanks with a locked gift back sometimes
+  // Sample peer auto-thanks (text is free to read while payment is disabled for chat)
   const conv = getConversation(args.data.conversationId);
   if (conv?.peerKind === "sample") {
     appendMessage(args.data.conversationId, {
       sender: "peer",
       body: "Thank you 💕",
       kind: "text",
-      locked: true,
+      locked: false,
     });
   }
   return { ok: true as const };

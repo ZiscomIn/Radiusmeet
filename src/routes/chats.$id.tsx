@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
@@ -107,7 +107,6 @@ function Thread() {
   if (!data) return <p className="px-5 text-muted">This chat is gone.</p>;
 
   const costs = data.costs;
-  const hasPlan = data.wallet.has_plan;
 
   return (
     <div className="flex h-[calc(100dvh-8rem)] flex-col px-5">
@@ -136,21 +135,7 @@ function Thread() {
         </button>
       </div>
 
-      {hasPlan ? null : (data.wallet.free_sends_left ?? data.wallet.free_texts) <= 0 ? (
-        <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
-          Free messages in this chat used up (5 sends). Buy{" "}
-          <Link to="/wallet" className="text-gold underline">
-            Starter
-          </Link>{" "}
-          or use credits to keep chatting.
-        </p>
-      ) : !hasPlan ? (
-        <p className="mt-3 rounded-2xl border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
-          {(data.wallet.free_sends_left ?? data.wallet.free_texts)} free send
-          {(data.wallet.free_sends_left ?? data.wallet.free_texts) === 1 ? "" : "s"} left in this chat · first{" "}
-          {data.wallet.free_reads_per_chat ?? 5} replies free to read
-        </p>
-      ) : null}
+      {/* TEMP (quick publish): text chat is free — no free-sends / paywall banners. */}
 
       <div className="mt-4 min-h-0 flex-1 space-y-2 overflow-y-auto">
         {data.messages.map((m) =>
@@ -240,16 +225,7 @@ function Thread() {
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={
-            hasPlan
-              ? "Message"
-              : (data.wallet.free_sends_left ?? data.wallet.free_texts) > 0 &&
-                  (data.wallet.free_sends_left ?? 0) < 100
-                ? `Message (${data.wallet.free_sends_left ?? data.wallet.free_texts} free left in this chat)`
-                : (data.wallet.free_sends_left ?? data.wallet.free_texts) > 0
-                  ? "Message"
-                  : `Message (${costs.sendMessage} credit)`
-          }
+          placeholder="Message"
           className="min-w-0 flex-1 rounded-full border border-border bg-surface px-4 py-2 text-sm"
         />
         <button
