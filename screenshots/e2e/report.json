@@ -1,121 +1,121 @@
 {
-  "base": "http://127.0.0.1:59805",
-  "at": "2026-12-03T18:06:28.036Z",
+  "base": "http://127.0.0.1:8083",
+  "at": "2026-12-03T18:16:15.195Z",
   "results": [
     {
       "suite": "presence",
       "status": "pass",
-      "ms": 5085
+      "ms": 2900
     },
     {
       "suite": "dailyfree",
       "status": "pass",
-      "ms": 906
+      "ms": 723
     },
     {
       "suite": "chatsync",
       "status": "pass",
-      "ms": 390
+      "ms": 323
     },
     {
       "suite": "auth",
       "status": "pass",
-      "ms": 18
+      "ms": 10
     },
     {
       "suite": "profile",
       "status": "pass",
-      "ms": 100
+      "ms": 35
     },
     {
       "suite": "discover",
       "status": "pass",
-      "ms": 1153
+      "ms": 572
     },
     {
       "suite": "radius",
       "status": "pass",
-      "ms": 64227
+      "ms": 63386
     },
     {
       "suite": "chat",
       "status": "pass",
-      "ms": 1502
+      "ms": 1518
     },
     {
       "suite": "paywall",
       "status": "pass",
-      "ms": 279
+      "ms": 337
     },
     {
       "suite": "gifts",
       "status": "pass",
-      "ms": 314
+      "ms": 453
     },
     {
       "suite": "video",
       "status": "pass",
-      "ms": 2390
+      "ms": 1973
     },
     {
       "suite": "audio",
       "status": "pass",
-      "ms": 1612
+      "ms": 1783
     },
     {
       "suite": "webrtc",
       "status": "pass",
-      "ms": 683
+      "ms": 598
     },
     {
       "suite": "payment",
       "status": "pass",
-      "ms": 1789
+      "ms": 1780
     },
     {
       "suite": "paymentSignedOut",
       "status": "pass",
-      "ms": 434
+      "ms": 475
     },
     {
       "suite": "forgotPassword",
       "status": "pass",
-      "ms": 2658
+      "ms": 2666
     },
     {
       "suite": "paymentReview",
       "status": "pass",
-      "ms": 1046
+      "ms": 1032
     },
     {
       "suite": "earnings",
       "status": "pass",
-      "ms": 41
+      "ms": 31
     },
     {
       "suite": "admin",
       "status": "pass",
-      "ms": 62
+      "ms": 45
     },
     {
       "suite": "isolation",
       "status": "pass",
-      "ms": 517
+      "ms": 643
     },
     {
       "suite": "safety",
       "status": "pass",
-      "ms": 3780
+      "ms": 2677
     },
     {
       "suite": "rating",
       "status": "pass",
-      "ms": 1335
+      "ms": 950
     },
     {
       "suite": "ui",
       "status": "pass",
-      "ms": 37425
+      "ms": 36318
     }
   ]
 }

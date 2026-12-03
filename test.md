@@ -5,15 +5,15 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-03 (run 16, BUG-035 re-check: Play Billing 8.3.0, optional features, versionCode 12)
-Browser + code/manifest review only; nothing installed on the phone. Real Play purchase not provable here.
+## Last run: 2026-12-03 (run 17, Task 48: R8 minify + mapping, foreground purchase reconcile, vc13)
+Browser + APK/AAB inspection only; nothing installed on the phone. A real Play purchase on the minified build can't be proven here.
 | Area | Result | Notes |
 |---|---|---|
-| BillingBridge.java 8.x API | PASS | QueryProductDetailsResult used; enableAutoServiceReconnection + enablePendingPurchases(oneTime); no offer token for INAPP |
-| purchase -> verify -> grant -> consume | PASS | onPurchasesUpdated returns token without consuming; consume() is a separate call, ITEM_NOT_OWNED treated as OK |
-| reconcile / pending / errors | PASS | listUnconsumed returns only PURCHASED; PENDING rejected with "pending:"; cancel/not-ready/product-not-found reject JS |
-| merged release manifest | PASS | BILLING, CAMERA, RECORD_AUDIO, COARSE/FINE location; 8 uses-feature all required=false (portrait, camera*, mic, location*); versionCode 12 |
-| full e2e (23 suites) | PASS | 23/23 (payment, earnings, admin included) |
+| proguard-rules.pro vs classes | PASS | covers Capacitor core/plugins (annotations), app.radiusmeet.android.**, @JavascriptInterface, billingclient. No npm Capacitor plugins (capacitor.plugins.json is []) |
+| minified APK (dexdump) | PASS | BillingBridge, JsBridge, MainActivity, com.getcapacitor Plugin/Bridge/BridgeActivity/PluginCall/MessageHandler, BillingClient all present; JsBridge.purchase/consume/listUnconsumed keep their names and the @JavascriptInterface annotation |
+| vc13 .aab mapping | PASS | BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map (8.5 MB) |
+| foreground reconcile (onAppForegroundWith) | PASS | 30 s throttle covered in e2e; only runs when the native bridge is present |
+| full e2e (23 suites) | PASS | 23/23 |
 | e2e:backend | PASS | 23/23 |
 | test:rules | PASS | 34 pass, 0 fail |
 | typecheck (tsc --noEmit) | PASS | |
