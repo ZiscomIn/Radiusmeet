@@ -1,121 +1,125 @@
 {
-  "base": "http://127.0.0.1:53671",
-  "at": "2026-12-03T17:02:56.595Z",
+  "base": "http://127.0.0.1:8083",
+  "at": "2026-12-03T17:32:51.008Z",
   "results": [
     {
       "suite": "presence",
       "status": "pass",
-      "ms": 2962
+      "ms": 4409
     },
     {
       "suite": "dailyfree",
       "status": "pass",
-      "ms": 736
+      "ms": 794
     },
     {
       "suite": "chatsync",
       "status": "pass",
-      "ms": 337
+      "ms": 452
     },
     {
       "suite": "auth",
       "status": "pass",
-      "ms": 10
+      "ms": 12
     },
     {
       "suite": "profile",
       "status": "pass",
-      "ms": 59
+      "ms": 109
     },
     {
       "suite": "discover",
       "status": "pass",
-      "ms": 238
+      "ms": 357
     },
     {
       "suite": "radius",
       "status": "pass",
-      "ms": 63696
+      "ms": 64613
     },
     {
       "suite": "chat",
       "status": "pass",
-      "ms": 1473
+      "ms": 1915
     },
     {
       "suite": "paywall",
       "status": "pass",
-      "ms": 349
+      "ms": 742
     },
     {
       "suite": "gifts",
       "status": "pass",
-      "ms": 503
+      "ms": 499
     },
     {
       "suite": "video",
       "status": "pass",
-      "ms": 3001
+      "ms": 2405
     },
     {
       "suite": "audio",
       "status": "pass",
-      "ms": 1653
+      "ms": 1781
     },
     {
       "suite": "webrtc",
       "status": "pass",
-      "ms": 532
+      "ms": 856
     },
     {
       "suite": "payment",
       "status": "pass",
-      "ms": 1808
+      "ms": 1893
     },
     {
       "suite": "paymentSignedOut",
       "status": "pass",
-      "ms": 418
+      "ms": 1387
     },
     {
       "suite": "forgotPassword",
-      "status": "pass",
-      "ms": 2674
+      "status": "fail",
+      "ms": 11311,
+      "error": "page.waitForFunction: Timeout 10000ms exceeded.",
+      "screenshot": "D:\\chat app\\RadiusMeet-app\\screenshots\\e2e\\FAIL_forgotPassword.png"
     },
     {
       "suite": "paymentReview",
       "status": "pass",
-      "ms": 1273
+      "ms": 1646
     },
     {
       "suite": "earnings",
       "status": "pass",
-      "ms": 20
+      "ms": 57
     },
     {
       "suite": "admin",
       "status": "pass",
-      "ms": 30
+      "ms": 68
     },
     {
       "suite": "isolation",
       "status": "pass",
-      "ms": 440
+      "ms": 163
     },
     {
       "suite": "safety",
       "status": "pass",
-      "ms": 16274
+      "ms": 3147
     },
     {
       "suite": "rating",
       "status": "pass",
-      "ms": 2067
+      "ms": 1237
     },
     {
       "suite": "ui",
-      "status": "pass",
-      "ms": 36714
+      "status": "fail",
+      "ms": 2258,
+      "error": "/discover console errors: Failed to load resource: net::ERR_INTERNET_DISCONNECTED | Failed to load resource: net::ERR_INTERNET_DISCONNECTED | [2026-12-03T17:32:49.045Z]  @firebase/firestore: Firestore (11.10.0): Could not reach Cloud Firestore backend. Connection failed 1 times. Most recent error: FirebaseError: [code=unavailable]: The operation could not be completed\nThis typically indicates that your device does not have a healthy Internet connection at the moment. The client will operate in offline mode until it is able to successfully connect to the backend. | Failed to load resource: net::ERR_INTERNET_DISCONNECTED",
+      "screenshot": "D:\\chat app\\RadiusMeet-app\\screenshots\\e2e\\FAIL_ui.png"
     }
   ]
 }

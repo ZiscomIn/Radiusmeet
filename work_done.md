@@ -53,3 +53,9 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [ ] Bad-word filter (####)
 - [ ] Meet-place invite (small fee; the other person agrees or declines)
 - [ ] Share profile link + QR code (install first, then opens the profile)
+
+## Approved 2026-12-03 (evening)
+- [ ] Radius: default 20 km, search around current location or home area, start wide while the app is new
+- [ ] "Demo profile" labels + Founding member badge and welcome for the first 500 users
+- [ ] Labelled "RadiusMeet Buddy 🤖" AI companion (later)
+- [ ] ⭐ Star VIP at $499/month; the owner's profile is Star

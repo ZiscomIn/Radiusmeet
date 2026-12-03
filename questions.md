@@ -28,22 +28,4 @@ Things only you can do or decide. Tick them off (`[x]`) when done, or write your
 Only questions still waiting on you are here. Answered ones move to `resume_notes.md` as tasks.
 Write your answer after **Answer:**.
 
-1. **Star: your profile and the price (from your answer on the meet-place fee).** You said Star is for you and for VIP members who pay about $500, unlimited until reported. Earlier (idea 6) we decided: you use a normal Bronze profile, and Star costs $99/month to start.
-   - **Suggestion:** Star = VIP at **$499/month** (your price) through Play, unlimited chat/calls/meet invites, limited after reports (1 report = hidden from that person; more reports = limited account, as decided). **Your own profile: Star too**, but shown exactly like a paying VIP (no "admin" label, no earnings from chats with you), so nobody sees it as an owner perk. Meet invites: 10 credits for everyone else, refunded if declined or unanswered in 48 h; Gold/Diamond 2 free a month. OK?
-   - **Answer:**
-
-2. **Radius search: city list for travel mode.** Travel mode and offline city names use a built-in list of about 50 big cities. Make it bigger?
-   - **Suggestion:** start with these 50 and add cities when users ask.
-   - **Answer:**
-
-3. **Radius search: when to ask for location.** Right now it's asked on Discover (with the reason) and there's an optional button in Setup. Also ask on first launch?
-   - **Suggestion:** no, keep it on Discover only, where the reason makes sense.
-   - **Answer:**
-
-4. **Radius search: small towns.** If no listed city is within 80 km, Setup asks free OpenStreetMap for the town name, sending only the rounded ~1 km point. Keep it, or never send anything off the phone?
-   - **Suggestion:** keep it; it only sees the rounded point and helps small towns show a real name.
-   - **Answer:**
-
-5. **Radius search: location card for everyone.** The "Allow location" card only shows for people whose typed city isn't in the built-in list. Show it once to everyone?
-   - **Suggestion:** yes, once for everyone: the middle of a typed city can be far from where someone really is, and the saved spot is still only a rounded ~1 km area.
-   - **Answer:**
+_No questions waiting right now._
