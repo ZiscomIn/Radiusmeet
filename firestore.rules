@@ -256,13 +256,19 @@ service cloud.firestore {
       allow read: if signedIn();
       allow create: if isMe(uid)
         && exists(/databases/$(database)/documents/profiles/$(uid))
-        && request.resource.data.keys().hasOnly(['n', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['n', 'createdAt', 'creditsGranted'])
+        && request.resource.data.get('creditsGranted', true) == true
         && request.resource.data.n is int && request.resource.data.n >= 1 && request.resource.data.n <= 500
         && request.resource.data.createdAt is int
         && getAfter(counterPath()).data.count == request.resource.data.n
         && ((!exists(counterPath()) && request.resource.data.n == 1)
             || (exists(counterPath()) && get(counterPath()).data.count + 1 == request.resource.data.n));
-      allow update, delete: if false;
+      // BUG-036: rows from before the flag may set creditsGranted false/missing -> true, once.
+      allow update: if isMe(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['creditsGranted'])
+        && resource.data.get('creditsGranted', false) != true
+        && request.resource.data.creditsGranted == true;
+      allow delete: if false;
     }
 
     match /{document=**} {

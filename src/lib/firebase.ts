@@ -237,7 +237,9 @@ export async function updateMyFirebaseProfile(fields: {
  * the rules only let grow by one, together with my own foundingMembers/{uid} row).
  * Returns my member number, null when all places are taken, or throws (try again later).
  */
-export async function claimFirebaseFoundingPlace(maxPlaces: number): Promise<number | null> {
+export async function claimFirebaseFoundingPlace(
+  maxPlaces: number,
+): Promise<{ n: number | null; grantCredits: boolean }> {
   const firestore = getFirebaseDb();
   const uid = getFirebaseCurrentUser()?.uid;
   if (!firestore || !uid) throw new Error("not signed in");
@@ -245,15 +247,21 @@ export async function claimFirebaseFoundingPlace(maxPlaces: number): Promise<num
   const mineRef = doc(firestore, "foundingMembers", uid);
   const n = await runTransaction(firestore, async (tx) => {
     const mine = await tx.get(mineRef);
-    if (mine.exists()) return Number(mine.get("n"));
+    if (mine.exists()) {
+      // BUG-036: the welcome credits are granted once per account (flag on the server row),
+      // so a reinstall / cleared app data does not grant them again.
+      if (mine.get("creditsGranted") === true) return { n: Number(mine.get("n")), grantCredits: false };
+      tx.update(mineRef, { creditsGranted: true });
+      return { n: Number(mine.get("n")), grantCredits: true };
+    }
     const counter = await tx.get(counterRef);
     const count = counter.exists() ? Number(counter.get("count") ?? 0) : 0;
-    if (count >= maxPlaces) return null;
+    if (count >= maxPlaces) return { n: null, grantCredits: false };
     tx.set(counterRef, { count: count + 1 });
-    tx.set(mineRef, { n: count + 1, createdAt: Date.now() });
-    return count + 1;
+    tx.set(mineRef, { n: count + 1, createdAt: Date.now(), creditsGranted: true });
+    return { n: count + 1, grantCredits: true };
   });
-  if (n != null) {
+  if (n.n != null) {
     // Shown to others as a badge; the rules allow it only with a foundingMembers row.
     await updateDoc(doc(firestore, PROFILES, uid), { foundingMember: true }).catch(() => undefined);
   }

@@ -1906,7 +1906,7 @@ export function localFoundingCount(): number {
  * Record the founding result for the signed-in account (once) and give the welcome credits
  * when it got a place. `n` = member number, or null when the limit was already reached.
  */
-export function recordFounding(n: number | null, city: string, source: "device" | "server"):
+export function recordFounding(n: number | null, city: string, source: "device" | "server", grantCredits = true):
   { granted: boolean; n: number | null } {
   const s = read();
   const id = s.sessionUserId;
@@ -1916,7 +1916,7 @@ export function recordFounding(n: number | null, city: string, source: "device" 
   if (prev) return { granted: false, n: prev.n };
   s.founding[id] = { n, city, welcomeSeen: n == null, source };
   let granted = false;
-  if (n != null) {
+  if (n != null && grantCredits) {
     const w = ensureWallet(s, id);
     if (!w.foundingBonusGranted) {
       w.credits += ECONOMY.foundingMemberCredits;

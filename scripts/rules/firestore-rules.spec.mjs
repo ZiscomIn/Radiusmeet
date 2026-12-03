@@ -346,6 +346,24 @@ describe("task 50: founding members counter", () => {
     await assertFails(deleteDoc(doc(db(A), "foundingMembers", A)));
     await assertFails(deleteDoc(doc(db(A), "meta", "founding")));
   });
+  test("BUG-036: creditsGranted set once by the owner, never back", async () => {
+    await assertSucceeds(claim(db(A), A, 1)); // old row without the flag
+    await assertFails(updateDoc(doc(db(B), "foundingMembers", A), { creditsGranted: true }));
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: "yes" }));
+    await assertSucceeds(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: true }));
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: false }));
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: true, n: 1 }));
+    const fb = db(B);
+    const b = writeBatch(fb);
+    b.set(doc(fb, "meta", "founding"), { count: 2 });
+    b.set(doc(fb, "foundingMembers", B), { n: 2, createdAt: 1, creditsGranted: false });
+    await assertFails(b.commit()); // created with false
+    const b2 = writeBatch(fb);
+    b2.set(doc(fb, "meta", "founding"), { count: 2 });
+    b2.set(doc(fb, "foundingMembers", B), { n: 2, createdAt: 1, creditsGranted: true });
+    await assertSucceeds(b2.commit());
+    await assertFails(updateDoc(doc(db(B), "foundingMembers", B), { creditsGranted: true })); // already set
+  });
   test("needs a profile and stops at 500", async () => {
     await assertFails(claim(db("noProfile"), "noProfile", 1));
     await seed(async (f) => setDoc(doc(f, "meta", "founding"), { count: 500 }));

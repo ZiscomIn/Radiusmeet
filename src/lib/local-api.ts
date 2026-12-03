@@ -638,7 +638,8 @@ async function checkFounding(profile: { userId: string; area?: string; geohash?:
     const limit = ECONOMY.foundingMemberLimit;
     if (await isBackendActive()) {
       try {
-        recordFounding(await claimFirebaseFoundingPlace(limit), city, "server");
+        const r = await claimFirebaseFoundingPlace(limit);
+        recordFounding(r.n, city, "server", r.grantCredits);
       } catch (e) {
         console.warn("Founding member check failed (will retry):", e);
       }
