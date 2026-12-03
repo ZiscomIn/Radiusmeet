@@ -5,7 +5,20 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-03 (run 15, task 47 Forgot password)
+## Last run: 2026-12-03 (run 16, BUG-035 re-check: Play Billing 8.3.0, optional features, versionCode 12)
+Browser + code/manifest review only; nothing installed on the phone. Real Play purchase not provable here.
+| Area | Result | Notes |
+|---|---|---|
+| BillingBridge.java 8.x API | PASS | QueryProductDetailsResult used; enableAutoServiceReconnection + enablePendingPurchases(oneTime); no offer token for INAPP |
+| purchase -> verify -> grant -> consume | PASS | onPurchasesUpdated returns token without consuming; consume() is a separate call, ITEM_NOT_OWNED treated as OK |
+| reconcile / pending / errors | PASS | listUnconsumed returns only PURCHASED; PENDING rejected with "pending:"; cancel/not-ready/product-not-found reject JS |
+| merged release manifest | PASS | BILLING, CAMERA, RECORD_AUDIO, COARSE/FINE location; 8 uses-feature all required=false (portrait, camera*, mic, location*); versionCode 12 |
+| full e2e (23 suites) | PASS | 23/23 (payment, earnings, admin included) |
+| e2e:backend | PASS | 23/23 |
+| test:rules | PASS | 34 pass, 0 fail |
+| typecheck (tsc --noEmit) | PASS | |
+
+## Previous run: 2026-12-03 (run 15, task 47 Forgot password)
 Browser only, Firebase reset endpoint mocked (no real emails sent).
 | Area | Result | Notes |
 |---|---|---|
