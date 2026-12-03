@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, dailyfree, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
+ * Suites: presence, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -294,6 +294,123 @@ const suites = {
       }
     } finally {
       await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    }
+  },
+
+  // BUG-037: the wallet is mirrored to Firestore (here an in-memory server in the test process,
+  // shared by two browser contexts = two phones). Buy -> clear storage -> sign in -> balance back;
+  // two phones spending at once don't fork; offline changes are pushed later; never below 0.
+  async walletsync(page) {
+    const server = { docs: {}, rows: {}, puts: 0 };
+    const browser = page.context().browser();
+    const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page2 = await ctx2.newPage();
+    for (const c of [page.context(), ctx2]) {
+      await c.exposeFunction("__wsGet", (uid) => server.docs[uid] ?? null);
+      await c.exposeFunction("__wsPut", (uid, expect, d, rows) => {
+        const cur = server.docs[uid];
+        if ((cur?.version ?? 0) !== expect || d.version !== expect + 1) return false;
+        const r = (server.rows[uid] ??= {});
+        if (rows.some((x) => r[x.id])) return "row-exists";
+        const v = rows.find((x) => x.id === `v${d.version}`);
+        if (!v || v.data.credits !== d.credits - (cur?.credits ?? 0) || d.credits < 0) return "bad";
+        for (const x of rows) r[x.id] = x.data;
+        server.docs[uid] = d;
+        server.puts++;
+        return true;
+      });
+    }
+    await page2.goto(`${BASE}/login`);
+    await page2.waitForLoadState("networkidle").catch(() => {});
+    const install = async (p) => inApp(p, async ({ api }) => {
+      window.__wsUid = "uidW";
+      api.__setWalletRemoteImpl({
+        myUid: async () => window.__wsUid,
+        async commit(uid, plan) {
+          if (window.__wsOffline) throw new Error("offline");
+          for (let i = 0; i < 8; i++) {
+            const cur = await window.__wsGet(uid);
+            const { write, rows } = plan(cur);
+            if (!write) return cur;
+            const ok = await window.__wsPut(uid, cur?.version ?? 0, write, rows);
+            if (ok === true) return write;
+            if (ok !== false) throw new Error("server refused: " + ok);
+          }
+          throw new Error("conflict");
+        },
+      });
+    });
+    const W = (p) => inApp(p, async ({ store }) => store.getWallet().credits);
+    const sync = (p, pull = true) => inApp(p, async ({ api, arg }) => api.syncWalletNow({ pull: arg }), pull);
+    try {
+      await install(page);
+      await freshUser(page, { email: "ws@t.io" });
+      const bought = await inApp(page, async ({ api, store }) => {
+        await api.noteWalletPurchase({ token: "tok/ws1", productId: "starter", credits: 100 });
+        store.addCredits(100);
+        await api.syncWalletNow();
+        return { credits: store.getWallet().credits, row: api.purchaseRowId("tok/ws1") };
+      });
+      assert(bought.credits === 100, `bought ${bought.credits}`);
+      assert(server.docs.uidW?.credits === 100 && server.docs.uidW.creditsPurchased === 100, `server ${JSON.stringify(server.docs.uidW)}`);
+      assert(server.rows.uidW[bought.row]?.type === "purchase", "purchase ledger row keyed by the token");
+      const rowsAfterBuy = Object.keys(server.rows.uidW).length;
+
+      // Clear all app data, sign in again (new local account slot): the server copy comes back.
+      const back = await inApp(page, async ({ store }) => { localStorage.clear(); return store.getWallet().credits; });
+      assert(back === 0, "storage cleared");
+      await install(page);
+      await freshUser(page, { email: "ws@t.io" });
+      assert(await sync(page), "sync after sign-in");
+      assert((await W(page)) === 100, `balance after clear + sign in: ${await W(page)}`);
+      assert(Object.keys(server.rows.uidW).length === rowsAfterBuy, "fresh device must not re-record the purchase");
+
+      // Phone 2 signs in to the same account.
+      await install(page2);
+      await freshUser(page2, { email: "ws@t.io" });
+      assert(await sync(page2), "phone 2 sync");
+      assert((await W(page2)) === 100, `phone 2 balance ${await W(page2)}`);
+
+      // Both spend before either syncs: 10 on phone 1, 20 on phone 2 -> 70 everywhere.
+      const spend = (p, n) => inApp(p, async ({ store, arg }) => store.spendCredits(arg).ok, n);
+      await inApp(page, async () => { window.__wsOffline = true; });
+      await inApp(page2, async () => { window.__wsOffline = true; });
+      assert((await spend(page, 10)) && (await spend(page2, 20)), "spends");
+      await inApp(page, async () => { window.__wsOffline = false; });
+      await inApp(page2, async () => { window.__wsOffline = false; });
+      assert((await sync(page)) && (await sync(page2)) && (await sync(page)), "sync after offline");
+      assert(server.docs.uidW.credits === 70, `server after two phones: ${server.docs.uidW.credits}`);
+      assert((await W(page)) === 70 && (await W(page2)) === 70, `phones ${await W(page)} / ${await W(page2)}`);
+
+      // Both spend everything offline: the server stays at 0, never negative.
+      await inApp(page, async () => { window.__wsOffline = true; });
+      await inApp(page2, async () => { window.__wsOffline = true; });
+      assert((await spend(page, 70)) && (await spend(page2, 70)), "spend all");
+      await inApp(page, async () => { window.__wsOffline = false; });
+      await inApp(page2, async () => { window.__wsOffline = false; });
+      await sync(page); await sync(page2); await sync(page);
+      assert(server.docs.uidW.credits === 0 && (await W(page)) === 0 && (await W(page2)) === 0, `never negative: ${server.docs.uidW.credits}`);
+      for (const [id, row] of Object.entries(server.rows.uidW)) {
+        if (id.startsWith("v")) assert(row.type === "delta" && `v${row.version}` === id, `ledger row ${id}`);
+      }
+
+      // Earnings from another phone's spend (Firestore spendLedger) are not counted twice.
+      const earn = await inApp(page, async ({ store }) => {
+        const before = store.getWalletSyncSnapshot().vals.earningsBase;
+        store.applyRemoteEarning({ id: "sp-x", spenderUid: "uidM", kind: "gift", tokens: 50, share: 5, createdAt: Date.now() });
+        const s = store.getWalletSyncSnapshot();
+        return { before, base: s.vals.earningsBase, earnings: s.earnings };
+      });
+      assert(earn.base === earn.before && earn.earnings === earn.before + 5, `earnings split ${JSON.stringify(earn)}`);
+
+      // Not signed in to Firebase: nothing is sent.
+      const puts = server.puts;
+      await inApp(page, async ({ store }) => { window.__wsUid = null; store.addCredits(5); });
+      assert(!(await sync(page)), "no sync when signed out of Firebase");
+      assert(server.puts === puts, "signed-out change must stay local");
+    } finally {
+      for (const p of [page, page2]) await inApp(p, async ({ api }) => api.__setWalletRemoteImpl(null)).catch(() => {});
+      await ctx2.close();
     }
   },
 

@@ -59,12 +59,51 @@ service cloud.firestore {
       allow delete: if isMe(userId) || isAdmin();
     }
 
+    // BUG-037: client-written wallet mirror (Spark, no server; interim until task 30). The owner
+    // writes it; every change bumps version by 1 and needs its append-only ledger row v{version}
+    // whose credits delta matches; more creditsPurchased needs a new purchase row (p_<token>,
+    // create-only, so one token is recorded once). A tampering client could still invent rows.
     match /wallets/{userId} {
+      function walletKeys() {
+        return ['credits', 'freeTexts', 'earningsBase', 'creditsSpent', 'creditsPurchased', 'hasPlan',
+          'womanBonusGranted', 'foundingBonusGranted', 'dailyDay', 'dailyStreak', 'claims', 'earnings',
+          'withdrawable', 'version', 'lastCommit', 'lastPurchase', 'updatedAt'];
+      }
+      function ledgerPath(id) { return /databases/$(database)/documents/wallets/$(userId)/ledger/$(id); }
+      function walletOk(oldCredits, oldPurchased, oldVersion, oldLastPurchase) {
+        let d = request.resource.data;
+        let row = getAfter(ledgerPath('v' + string(d.version)));
+        return d.keys().hasOnly(walletKeys())
+          && d.credits is number && d.credits >= 0
+          && d.freeTexts is number && d.freeTexts >= 0
+          && d.creditsSpent is number && d.creditsSpent >= 0
+          && d.creditsPurchased is int && d.creditsPurchased >= oldPurchased
+          && d.earningsBase is number
+          && d.hasPlan is bool && d.claims is map
+          && d.version is int && d.version == oldVersion + 1
+          && d.lastCommit is string && d.lastPurchase is string
+          && row != null && row.data.type == 'delta' && row.data.version == d.version
+          && row.data.credits == d.credits - oldCredits
+          && (d.creditsPurchased == oldPurchased
+              || (d.lastPurchase != oldLastPurchase && d.lastPurchase.matches('^p_.+')
+                  && existsAfter(ledgerPath(d.lastPurchase))
+                  && !exists(ledgerPath(d.lastPurchase))));
+      }
       allow read: if isMe(userId) || isAdmin();
-      allow write: if false;
+      allow create: if isMe(userId) && walletOk(0, 0, 0, '');
+      allow update: if isMe(userId)
+        && walletOk(resource.data.credits, resource.data.creditsPurchased, resource.data.version, resource.data.lastPurchase);
+      allow delete: if false;
       match /ledger/{entryId} {
         allow read: if isMe(userId) || isAdmin();
-        allow write: if false;
+        // Append-only, and only together with the wallet change that uses it.
+        allow create: if isMe(userId)
+          && request.resource.data.type in ['delta', 'purchase']
+          && (request.resource.data.type == 'delta'
+              ? entryId == 'v' + string(request.resource.data.version)
+              : entryId.matches('^p_.+') && request.resource.data.credits is int && request.resource.data.credits > 0)
+          && getAfter(/databases/$(database)/documents/wallets/$(userId)).data.version == request.resource.data.version;
+        allow update, delete: if false;
       }
     }
 

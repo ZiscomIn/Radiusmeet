@@ -3,6 +3,7 @@
  * - Always keeps a local copy on the phone (works offline / before Firebase is hooked up).
  * - When Firebase config is filled in, also syncs profiles and loads live users.
  */
+import { installWalletSync, noteWalletPurchase, syncWalletNow } from "@/lib/wallet-sync";
 import {
   addCredits,
   adminGrantCreditsToEmail,
@@ -118,6 +119,7 @@ import {
 import { remoteChat, remoteChatUid } from "@/lib/chat-remote";
 // e2e: reach chat-remote through the app's own module graph (BUG-032).
 export { __setRemoteChatImpl, conversationIdFor } from "@/lib/chat-remote";
+export { __setWalletRemoteImpl, syncWalletNow, noteWalletPurchase, purchaseRowId } from "@/lib/wallet-sync";
 import { isAdminEmail, isAdminPhone } from "@/lib/admin";
 import {
   CREDIT_PACKS,
@@ -224,6 +226,22 @@ setLedgerListener((entry) => {
 function legacyAdmin(email?: string | null, phone?: string | null) {
   if (isBackendConfigured()) return false;
   return isAdminEmail(email) || isAdminPhone(phone);
+}
+
+installWalletSync();
+let lastWalletPull = 0;
+let remoteEarnPulled = false;
+/** BUG-037: pull/push the Firestore wallet mirror (Firebase on, Functions backend off). Max ~4 s. */
+async function pullWallet() {
+  if (isBackendConfigured() || Date.now() - lastWalletPull < 15_000) return;
+  lastWalletPull = Date.now();
+  const timeout = new Promise<boolean>((res) => setTimeout(() => res(false), 4_000));
+  const ok = await Promise.race([syncWalletNow({ pull: true }), timeout]);
+  if (ok && !remoteEarnPulled) {
+    remoteEarnPulled = true;
+    // Earnings from men on other phones (Firestore spendLedger) on a fresh device.
+    void syncRemoteEarnings().catch(() => {});
+  }
 }
 
 let lastBackendSync = 0;
@@ -557,6 +575,10 @@ export async function getMe() {
   // Task 29: a selfie warning that ran out bans the account; task 8: daily login reward.
   if (profile) {
     enforceSelfieDeadlines();
+    profile = getProfile();
+  }
+  if (profile) {
+    await pullWallet();
     profile = getProfile();
   }
   if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
@@ -2076,8 +2098,12 @@ export async function purchaseCredits(args: { data: { packId: PackId } }) {
     };
   }
 
+  // BUG-037: ledger row for this purchase (id from the token) goes with the next wallet sync.
+  await noteWalletPurchase({ token: result.purchaseToken, productId: result.productId ?? pack?.playProductId ?? args.data.packId, credits: result.creditsGranted });
   addCredits(result.creditsGranted);
   if (result.source === "play" && result.purchaseToken) {
+    // Best effort: get it onto the server before consuming (stays on the phone + retried if not).
+    await Promise.race([syncWalletNow(), new Promise((res) => setTimeout(res, 8_000))]);
     // BUG-007: consume only after the credits are in the wallet.
     await consumeNativePurchase(result.purchaseToken);
   }

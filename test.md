@@ -5,7 +5,20 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-04 (run 19, BUG-036 re-check + wallet sync audit)
+## Last run: 2026-12-04 (run 20, BUG-037 wallet mirror re-check)
+Browser + emulator + mock Firestore only; nothing installed on the phone. Real two-phone Firestore sync not proven.
+| Area | Result | Notes |
+|---|---|---|
+| BUG-037 walletsync suite | PASS | two phones don't fork, offline pushed later, clamp at 0, fresh device adopts server, token recorded once |
+| code review (money) | FAIL | BUG-038: purchase made before the first successful sync on a fresh device is wiped by "server wins" |
+| rules (emulator) | PASS | other user's wallet, version skip, wrong delta, reused token, creditsPurchased w/o p_ row, ledger update/delete all refused; credits/earningsBase still client-trusted (known interim, task 30) |
+| linked: payment, paymentReview, earnings, gifts, video/audio/webrtc, founding, admin, dailyfree | PASS | both runs |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 42/42 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 19, BUG-036 re-check + wallet sync audit)
 Browser + emulator only; nothing installed on the phone.
 | Area | Result | Notes |
 |---|---|---|
@@ -68,12 +81,13 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 | logcat | WARN | React #418 hydration error at start; Firestore permission-denied (expected after a local session switch, not a bug) |
 
 ## Open bugs (newest first)
-- [ ] **BUG-037** (HIGH, live Play build, real money) In backend mode the wallet is not synced to the server: credits, spend history, earnings and withdrawable balance exist only in the phone's localStorage (`src/lib/local-store.ts` header "Everything lives in localStorage on this device", load/save at ~294-312). `firebase.ts` only carries creditsSpent/creditsEarned stats on the profile, never the balance. Play purchases are consumed after granting (`billing.ts` consume), so `listUnconsumed` cannot restore them. Result: a user who bought credits, or a creator with unpaid earnings, loses all of it after clearing app data, reinstalling or signing in on another phone. Suggested fix without a paid server (task 30 blocked, Spark only): (1) mirror the wallet to `wallets/{uid}` in Firestore (credits, earnings, withdrawable, plus an append-only `wallets/{uid}/ledger` of purchases keyed by purchaseToken/orderId) and load it on sign-in, server copy wins over an empty local store; rules: owner read, writes only as ledger-consistent deltas, purchase rows unique per token (cannot fully stop a tampering client without a server, so state that). (2) Interim: support restores by orderId from Play Console. (3) Real fix stays task 30 (server-verified purchases + server-held balance). Tell users in the wallet/terms that credits are tied to the account once synced.
+- [ ] **BUG-038** (HIGH, found 2026-12-04) Purchase lost on a fresh device / cleared data if it happens before the first successful wallet sync. `src/lib/wallet-sync.ts` syncOnce: `if (!base && server) return { write: null, rows: [] }` adopts the server copy and `applyWalletSync` overwrites local credits (merge(server, cur, snap) with cur==snap = server), even though `st.purchases` is non-empty. syncWalletNow still resolves true, so `purchaseCredits` consumes the Play purchase; the next sync writes the p_ row with creditsPurchased +0. Credits gone, purchase consumed. Trigger: pullWallet in getMe timed out (4 s) / failed, then the user buys. Fix: when there is no base but there are pending purchases, apply them on top of the server copy (credits += p.credits, creditsPurchased += p.credits, hasPlan) in the same transaction; add an e2e case (fresh device, remote offline, buy, back online).
 
 
 
 
 ## Fixed
+- [x] **BUG-037** (HIGH, fixed 2026-12-04, client-trusted interim until task 30) Wallet mirrored to Firestore when signed in to Firebase (Functions backend off): new `src/lib/wallet-sync.ts` writes `wallets/{uid}` (credits, freeTexts, earningsBase, spent, purchased, hasPlan, woman/founding flags, daily day+streak, earnings claims, earnings/withdrawable info, version) + append-only `wallets/{uid}/ledger` (`v{n}` delta row per change, `p_<purchaseToken>` per purchase) on every store write (debounced), as a delta on top of the server copy in a transaction (two phones don't fork, credits clamp at 0); fresh device / cleared data adopts the server copy (getMe pulls it before founding/daily); offline changes are pushed on retry/online. Earnings from other phones stay in the Firestore spendLedger (not double counted). `local-store.ts`: write listener, `getWalletSyncSnapshot`/`applyWalletSync`; `purchaseCredits` records the token before granting and syncs before consume. Rules: owner only, version+1 with matching ledger delta, creditsPurchased up only with a new purchase row (token once), ledger create-only, admin reads; 3 rules tests. New e2e `walletsync`. Purchases consumed before this fix can't be restored automatically.
 - [x] **BUG-036** (LOW, fixed 2026-12-04) Founding member 20 credits could be granted again after clearing app data / reinstalling while signed in (only the device wallet flag `foundingBonusGranted` remembered it; wallets do not sync from the server). Now `foundingMembers/{uid}.creditsGranted` is set in the same transaction as the grant (`firebase.ts` claimFirebaseFoundingPlace returns `{ n, grantCredits }`; older rows without the flag get it set once); `recordFounding` (`local-store.ts`) only adds credits when `grantCredits`. Rules: created with creditsGranted true or absent; owner may update only that key, missing/false to true, never back. New rules test. Local mode stays per device.
 - [x] **BUG-035** (HIGH, blocks Play upload, fixed 2026-12-03) Play Console rejected vc11: Play Billing Library 7.1.1 < required 8.0.0. `android/app/build.gradle` now uses billing 8.3.0 (versionCode 12); `BillingBridge.java` reads `QueryProductDetailsResult.getProductDetailsList()` and enables `enableAutoServiceReconnection()` (already used queryPurchasesAsync + PendingPurchasesParams). Manifest adds optional uses-feature for camera.autofocus/camera.any/location.gps/location.network/screen.portrait (portrait lock implied a required portrait screen). Signed `release/RadiusMeet-2.0.0-vc12.aab`.
 - [x] **BUG-034** (HIGH, fixed 2026-12-03, needs phone check) `android/app/src/main/AndroidManifest.xml` declares ACCESS_COARSE_LOCATION + ACCESS_FINE_LOCATION (foreground only, location feature optional); Capacitor's BridgeWebChromeClient.onGeolocationPermissionsShowPrompt asks for both at runtime (user can pick "Approximate" on Android 12+) and grants the WebView. Rebuilt and installed on the phone.

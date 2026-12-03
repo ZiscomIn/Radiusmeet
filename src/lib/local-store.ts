@@ -1,6 +1,7 @@
 /**
  * Phone-only storage. Everything lives in localStorage on this device.
  * Delete the app / clear site data → profile is gone. No backend.
+ * BUG-037: when signed in to Firebase the wallet is also mirrored to Firestore (wallet-sync.ts).
  */
 
 import { encodeGeohash, findCity, isValidGeohash, nearestCity } from "@/lib/geo";
@@ -310,6 +311,17 @@ function read(): Store {
 function write(s: Store) {
   if (typeof localStorage === "undefined") return;
   localStorage.setItem(KEY, JSON.stringify(s));
+  try {
+    storeWriteListener?.();
+  } catch {
+    /* sync never breaks a local write */
+  }
+}
+
+/** BUG-037: wallet-sync.ts listens to every store write (it debounces and diffs the wallet). */
+let storeWriteListener: (() => void) | null = null;
+export function setStoreWriteListener(fn: (() => void) | null) {
+  storeWriteListener = fn;
 }
 
 function uid() {
@@ -651,6 +663,88 @@ export function setWalletFromServer(server: {
   w.womanBonusGranted = true; // server grants the welcome credits in backend mode
   s.wallets[id] = w;
   write(s);
+}
+
+// ---------- BUG-037: wallet mirror to Firestore (see wallet-sync.ts) ----------
+
+/** The synced wallet values. earningsBase = earnings minus those that came from other phones' spends. */
+export type WalletSyncVals = {
+  credits: number;
+  freeTexts: number;
+  earningsBase: number;
+  creditsSpent: number;
+  creditsPurchased: number;
+  hasPlan: boolean;
+  womanBonusGranted: boolean;
+  foundingBonusGranted: boolean;
+  dailyDay: string;
+  dailyStreak: number;
+};
+export type WalletSyncSnapshot = {
+  userId: string;
+  vals: WalletSyncVals;
+  /** spendId -> claimedBy (withdraw / convert reservations of earnings rows). */
+  claims: Record<string, string>;
+  earnings: number;
+  withdrawable: number;
+};
+
+/** Earnings rows from spends made on another phone (Firestore spendLedger), not in my own ledger. */
+function remoteEarnSum(s: Store, id: string): number {
+  const mine = new Set((s.spendLedger ?? []).map((e) => e.id));
+  const sum = (s.earningsLedger[id] ?? [])
+    .filter((e) => e.spendId && !mine.has(e.spendId))
+    .reduce((a, e) => a + e.amount, 0);
+  return Math.round(sum * 100) / 100;
+}
+
+export function getWalletSyncSnapshot(): WalletSyncSnapshot | null {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return null;
+  const w = ensureWallet(s, id);
+  const claims: Record<string, string> = {};
+  for (const e of s.earningsLedger[id] ?? []) if (e.spendId && e.claimedBy) claims[e.spendId] = e.claimedBy;
+  const d = s.dailyRewards?.[id];
+  return {
+    userId: id,
+    vals: {
+      credits: w.credits,
+      freeTexts: w.freeTexts,
+      earningsBase: Math.round(((w.earnings || 0) - remoteEarnSum(s, id)) * 100) / 100,
+      creditsSpent: w.creditsSpent || 0,
+      creditsPurchased: w.creditsPurchased || 0,
+      hasPlan: Boolean(w.hasPlan),
+      womanBonusGranted: Boolean(w.womanBonusGranted),
+      foundingBonusGranted: Boolean(w.foundingBonusGranted),
+      dailyDay: d?.lastDay ?? "",
+      dailyStreak: d?.streak ?? 0,
+    },
+    claims,
+    earnings: w.earnings || 0,
+    withdrawable: getEligibleEarnings(id),
+  };
+}
+
+/** Write merged server values into the local wallet of `userId` (only if still signed in as them). */
+export function applyWalletSync(userId: string, v: WalletSyncVals, claims: Record<string, string>) {
+  const s = read();
+  if (s.sessionUserId !== userId) return;
+  const w = ensureWallet(s, userId);
+  w.credits = v.credits;
+  w.freeTexts = v.freeTexts;
+  w.earnings = Math.round((v.earningsBase + remoteEarnSum(s, userId)) * 100) / 100;
+  w.creditsSpent = v.creditsSpent;
+  w.creditsPurchased = v.creditsPurchased;
+  w.hasPlan = v.hasPlan;
+  w.womanBonusGranted = v.womanBonusGranted;
+  w.foundingBonusGranted = v.foundingBonusGranted;
+  if (v.dailyDay) (s.dailyRewards ??= {})[userId] = { lastDay: v.dailyDay, streak: v.dailyStreak };
+  for (const e of s.earningsLedger[userId] ?? []) {
+    if (e.spendId && !e.claimedBy && claims[e.spendId]) e.claimedBy = claims[e.spendId];
+  }
+  s.wallets[userId] = w;
+  localStorage.setItem(KEY, JSON.stringify(s)); // no write listener: this IS the sync
 }
 
 /** Set or clear the admin flag on the current profile (backend mode: from the custom claim). */
@@ -1378,7 +1472,10 @@ export function unlockMessage(messageId: number):
 }
 
 export function clearAllLocalData() {
-  if (typeof localStorage !== "undefined") localStorage.removeItem(KEY);
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(KEY);
+    localStorage.removeItem("radiusmeet.walletSync.v1"); // BUG-037: base goes with the wallet
+  }
 }
 
 

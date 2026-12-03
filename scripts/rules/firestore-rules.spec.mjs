@@ -121,6 +121,7 @@ describe("task 37: radius search location privacy", () => {
 describe("money data is server-only", () => {
   test("wallets / purchases / withdraw / support can't be written by clients", async () => {
     await assertFails(setDoc(doc(db(A), "wallets", A), { credits: 99999 }));
+    await assertFails(setDoc(doc(db(B), "wallets", A), { credits: 99999 }));
     await assertFails(setDoc(doc(db(A), "wallets", A, "ledger", "x"), { amount: 1 }));
     await assertFails(setDoc(doc(db(A), "purchases", "p"), { uid: A }));
     await assertFails(setDoc(doc(db(A), "withdrawRequests", "w"), { userId: A }));
@@ -131,6 +132,55 @@ describe("money data is server-only", () => {
     await assertSucceeds(getDoc(doc(db(A), "wallets", A)));
     await assertFails(getDoc(doc(db(B), "wallets", A)));
     await assertSucceeds(getDoc(doc(db(C, { admin: true }), "wallets", A)));
+  });
+});
+
+// BUG-037: client-written wallet mirror with an append-only ledger.
+describe("wallet mirror (BUG-037)", () => {
+  const W = (o = {}) => ({
+    credits: 0, freeTexts: 3, earningsBase: 0, creditsSpent: 0, creditsPurchased: 0, hasPlan: false,
+    womanBonusGranted: false, foundingBonusGranted: false, dailyDay: "", dailyStreak: 0, claims: {},
+    earnings: 0, withdrawable: 0, version: 1, lastCommit: "c1", lastPurchase: "", updatedAt: 1, ...o,
+  });
+  const delta = (version, credits, o = {}) => ({ type: "delta", version, commitId: "c", at: 1, credits, creditsPurchased: 0, creditsSpent: 0, earningsBase: 0, freeTexts: 0, ...o });
+  function commit(fdb, uid, wallet, rows) {
+    const b = writeBatch(fdb);
+    for (const [id, data] of rows) b.set(doc(fdb, "wallets", uid, "ledger", id), data);
+    b.set(doc(fdb, "wallets", uid), wallet);
+    return b.commit();
+  }
+  const buy = (fdb, prev, token, version) => commit(fdb, A, W({ credits: prev + 100, creditsPurchased: 100 * (version - 1), hasPlan: true, version, lastPurchase: `p_${token}` }),
+    [[`v${version}`, delta(version, 100)], [`p_${token}`, { type: "purchase", productId: "starter", credits: 100, version, at: 1 }]]);
+
+  test("owner creates + updates with matching ledger rows; others can't", async () => {
+    await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
+    await assertFails(commit(db(B), A, W({ credits: 5, version: 2 }), [["v2", delta(2, 0)]]));
+    await assertSucceeds(buy(db(A), 5, "tok1", 2));
+    await assertSucceeds(getDoc(doc(db(A), "wallets", A, "ledger", "p_tok1")));
+    await assertFails(getDoc(doc(db(B), "wallets", A, "ledger", "p_tok1")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "wallets", A, "ledger", "v2")));
+  });
+  test("refused: no ledger row, wrong delta, version skip, negative, unknown keys, reuse of a token", async () => {
+    await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
+    await assertFails(setDoc(doc(db(A), "wallets", A), W({ credits: 900, version: 2 })));
+    await assertFails(commit(db(A), A, W({ credits: 900, version: 2 }), [["v2", delta(2, 1)]]));
+    await assertFails(commit(db(A), A, W({ credits: 5, version: 3 }), [["v3", delta(3, 0)]]));
+    await assertFails(commit(db(A), A, W({ credits: -1, version: 2 }), [["v2", delta(2, -6)]]));
+    await assertFails(commit(db(A), A, W({ credits: 5, version: 2, admin: true }), [["v2", delta(2, 0)]]));
+    // More purchased credits without a new purchase row.
+    await assertFails(commit(db(A), A, W({ credits: 105, creditsPurchased: 100, version: 2 }), [["v2", delta(2, 100)]]));
+    await assertSucceeds(buy(db(A), 5, "tok1", 2));
+    // Same token again: the row exists, create-only.
+    await assertFails(buy(db(A), 105, "tok1", 3));
+    await assertSucceeds(buy(db(A), 105, "tok2", 3));
+  });
+  test("ledger is append-only", async () => {
+    await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
+    await assertFails(updateDoc(doc(db(A), "wallets", A, "ledger", "v1"), { credits: 500 }));
+    await assertFails(deleteDoc(doc(db(A), "wallets", A, "ledger", "v1")));
+    await assertFails(deleteDoc(doc(db(A), "wallets", A)));
+    // A loose ledger row without the wallet change.
+    await assertFails(setDoc(doc(db(A), "wallets", A, "ledger", "v9"), delta(9, 1)));
   });
 });
 
