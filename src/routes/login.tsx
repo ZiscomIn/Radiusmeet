@@ -1,7 +1,14 @@
 import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
 import { BrandScreen } from "@/components/brand-screen";
-import { getSessionUserId, isFirebaseConfigured, signIn, signUp } from "@/lib/local-api";
-import { useState } from "react";
+import {
+  getSessionUserId,
+  isFirebaseConfigured,
+  requestPasswordReset,
+  resetCooldownLeft,
+  signIn,
+  signUp,
+} from "@/lib/local-api";
+import { useEffect, useState } from "react";
 
 export const Route = createFileRoute("/login")({ component: Login });
 
@@ -12,6 +19,7 @@ function Login() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [forgot, setForgot] = useState(false);
 
   // Session is local (this phone only)
   if (getSessionUserId()) return <Navigate to="/discover" />;
@@ -84,6 +92,16 @@ function Login() {
           />
         </label>
         {error ? <p className="text-sm text-primary">{error}</p> : null}
+        {mode === "in" ? (
+          <button
+            type="button"
+            data-testid="forgot-open"
+            onClick={() => setForgot(true)}
+            className="block text-sm text-muted underline"
+          >
+            Forgot password?
+          </button>
+        ) : null}
         <button
           type="submit"
           disabled={busy}
@@ -97,6 +115,76 @@ function Login() {
             : "Firebase not configured yet — account stays on this phone. After download, paste Firebase keys in src/lib/firebase.ts to enable live users."}
         </p>
       </form>
+      {forgot ? <ForgotPassword initialEmail={email} onClose={() => setForgot(false)} /> : null}
     </main>
+  );
+}
+
+/** Task 47: "Forgot password?" panel. Neutral success message, clear errors, 60 s cooldown. */
+function ForgotPassword({ initialEmail, onClose }: { initialEmail: string; onClose: () => void }) {
+  const online = isFirebaseConfigured();
+  const [email, setEmail] = useState(initialEmail);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [left, setLeft] = useState(() => resetCooldownLeft());
+
+  useEffect(() => {
+    if (left <= 0) return;
+    const t = setTimeout(() => setLeft(resetCooldownLeft()), 1000);
+    return () => clearTimeout(t);
+  }, [left]);
+
+  async function onSend(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await requestPasswordReset(email);
+      setMsg(r.ok ? { ok: true, text: r.message } : { ok: false, text: r.error });
+    } finally {
+      setBusy(false);
+      setLeft(resetCooldownLeft());
+    }
+  }
+
+  return (
+    <section data-testid="forgot-panel" className="relative mt-6 space-y-3 rounded-2xl border border-border bg-surface p-4">
+      <p className="font-semibold text-fg">Reset your password</p>
+      {!online ? (
+        <p data-testid="forgot-local-note" className="text-sm text-muted">
+          Password reset needs the online account. This account is stored on this phone only, so it
+          can't be reset by email.
+        </p>
+      ) : (
+        <form className="space-y-3" onSubmit={onSend} noValidate>
+          <p className="text-sm text-muted">Enter your account email and we'll send you a link to set a new password.</p>
+          <input
+            type="email"
+            data-testid="forgot-email"
+            autoComplete="email"
+            aria-label="Email for password reset"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="w-full rounded-2xl border border-border bg-bg px-4 py-3"
+          />
+          {msg ? (
+            <p data-testid="forgot-msg" role="status" className={`text-sm ${msg.ok ? "text-fg" : "text-primary"}`}>
+              {msg.text}
+            </p>
+          ) : null}
+          <button
+            type="submit"
+            data-testid="forgot-send"
+            disabled={busy || left > 0}
+            className="w-full rounded-full bg-primary py-3 font-semibold text-primary-fg disabled:opacity-50"
+          >
+            {busy ? "Sending…" : left > 0 ? `Send again in ${left} s` : "Send reset link"}
+          </button>
+        </form>
+      )}
+      <button type="button" onClick={onClose} className="text-sm text-muted underline">
+        Back to sign in
+      </button>
+    </section>
   );
 }

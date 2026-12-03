@@ -5,18 +5,43 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-03 (run 11, recheck BUG-030..032 on Redmi Note 8 Pro + browser suites)
-Fresh `cap:build` + `assembleDebug`, installed over the debug app (adb cipzvgfa49g6wgoj), driven over WebView DevTools. Phone test session was set up by editing the local store (copied a test profile), since adb taps are blocked on MIUI.
+## Last run: 2026-12-03 (run 15, task 47 Forgot password)
+Browser only, Firebase reset endpoint mocked (no real emails sent).
 | Area | Result | Notes |
 |---|---|---|
-| build/install | PASS | cap:build + assembleDebug + install OK |
-| wallet sheet error (BUG-030, phone) | PASS | Buy with Play -> "This pack isn't available right now, try again later." inside the sheet; Cancel closes the sheet and clears it; balance unchanged (210), no free credits |
-| wallet connect-fee text (BUG-030) | PASS | "If nobody answers or the video never connects, the connect fee is refunded." |
-| verify-email Sign out (BUG-031, phone) | PASS | Sign out -> /login, session cleared |
-| e2e own fresh server (BUG-032) | PASS 21/21 (WARN) | 1st try aborted before any suite: "App not reachable" right after "own dev server on ..." (BUG-033); 2nd try 21/21 incl. chatsync |
-| e2e:backend | PASS 21/21 | |
-| test:rules | PASS 31/31 | |
-| linked: login/sign-up gate, ban screen, chats, chatsync, paywall, calls/refunds, payment | PASS | covered by auth, safety, chat, chatsync, paywall, video, audio, webrtc, rating, payment* suites |
+| forgotPassword suite | PASS | 4/4 runs; unknown email gets same neutral message as known; cooldown, invalid email, offline covered |
+| no email-exists leak | PASS | code review: auth/user-not-found mapped to the neutral success message; no other message names the account |
+| linked: auth, login/sign-up, verify email, setup, admin | PASS | auth/profile/admin suites pass in all runs |
+| full e2e x3 (23 suites) | PASS | 23/23 each time; radius flake ("Worldwide should need Silver") did not recur |
+| e2e:backend | PASS | 23/23 |
+| test:rules | PASS | exit 0 |
+| typecheck (tsc --noEmit) | PASS | |
+
+## Previous run: 2026-12-03 (run 14, BUG-034 re-check, Redmi cipzvgfa49g6wgoj, fixed debug APK + full e2e)
+Driven over WebView DevTools (adb forward). No device screenshots (user on the phone).
+| Area | Result | Notes |
+|---|---|---|
+| location ask card | PASS | reset consent; needed an unlisted area (Koramangala is a known city, so the card stays hidden) |
+| Android location permission prompt | PASS | BUG-034 fixed: tapped Allow location, user granted within ~5 s; FINE+COARSE granted=true (USER_SET), consent "granted", card gone |
+| stored profile after GPS | PASS | geohash "ttqwbd" (6 chars), lat/lng null, country IN |
+| no decimal coords in storage | PASS | localStorage/sessionStorage regex scan clean; IndexedDB only firebase-heartbeat-database, firebaseLocalStorageDb |
+| Discover distances | PASS | "About 40 km away" (rounded). Only sample cards nearby; their km is synthetic per id, so real member-to-member distance not proven on device |
+| full e2e (22 suites) | PASS | all pass incl. webrtc (1031 ms); fixer's flake did not recur |
+
+## Previous run: 2026-12-03 (run 13, task 37 Radius search, Redmi phone cipzvgfa49g6wgoj, debug APK)
+Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission grants. No device screenshots taken because the user was using the phone.
+| Area | Result | Notes |
+|---|---|---|
+| build: cap:build + assembleDebug + install | PASS | |
+| Discover radius picker (2..100 km, My country) | PASS | header text and aria-pressed update |
+| Worldwide locked for non-Silver | PASS | "(Silver)" label, msg "Worldwide unlocks at the Silver badge.", radius unchanged |
+| location ask card | PASS | shown only when there is no geohash (a known typed city hides it); "Not now" saves declined |
+| Android location permission prompt | FAIL | BUG-034: no prompt, "Timeout expired", falls back to city |
+| "X km away" / city on cards | PASS | sample cards show "About 30 km away" / "Under 2 km away" + city |
+| woman hide options (/me) | PASS | hide distance saved; man then sees her city with no distance; travel mode select disabled for Bronze |
+| no exact lat/lng in storage | PASS | localStorage/sessionStorage: no decimal coords, profiles lat/lng null; cookies empty; IndexedDB only firebase dbs. GPS path never ran (BUG-034) |
+| smoke: chat send, profile, wallet | PASS | |
+| logcat | WARN | React #418 hydration error at start; Firestore permission-denied (expected after a local session switch, not a bug) |
 
 ## Open bugs (newest first)
 
@@ -24,6 +49,7 @@ Fresh `cap:build` + `assembleDebug`, installed over the debug app (adb cipzvgfa4
 
 
 ## Fixed
+- [x] **BUG-034** (HIGH, fixed 2026-12-03, needs phone check) `android/app/src/main/AndroidManifest.xml` declares ACCESS_COARSE_LOCATION + ACCESS_FINE_LOCATION (foreground only, location feature optional); Capacitor's BridgeWebChromeClient.onGeolocationPermissionsShowPrompt asks for both at runtime (user can pick "Approximate" on Android 12+) and grants the WebView. Rebuilt and installed on the phone.
 - [x] **BUG-033** (LOW, test-only, fixed 2026-12-03) `scripts/e2e/run-e2e.mjs`: `startOwnServer` polls `/login` and needs 3 good checks in a row (or a 200 after a good check) before use; the pre-suite reachability check retries for ~15 s.
 - [x] **BUG-032** (LOW, test-only, fixed 2026-12-03) `src/lib/local-api.ts` re-exports `__setRemoteChatImpl`/`conversationIdFor`; `chatsync` uses them via `api` (same module instance as the app). `scripts/e2e/run-e2e.mjs` without `E2E_BASE_URL` starts its own fresh dev server on a free port and stops only that one; `ui` suite waits up to 15 s for a route to paint.
 - [x] **BUG-031** (LOW, fixed 2026-12-03) `VerifyEmailScreen` (`src/components/app-gate.tsx`) has a Sign out button (`signOutAll` -> /login, testid `verify-email-signout`).

@@ -3,37 +3,47 @@
 Things only you can do or decide. Tick them off (`[x]`) when done, or write your answer under the item.
 
 ## Tasks for you
-- [ ] **PayPal API details (later, when you're ready):** a PayPal Business account (free), then Client ID + Secret from developer.paypal.com. Used to send payouts to girls abroad. Send them to me privately; never paste them into these files.
-- [ ] **Play Console → Monetize → In-app products:** create 3 managed products with these exact IDs:
-  `radiusmeet_credits_starter` (40 credits, $4.99), `radiusmeet_credits_plus` (120, $9.99), `radiusmeet_credits_night` (300, $19.99).
-- [ ] **Play Console → License testing:** add your Gmail as a license tester, so you can make test purchases without being charged.
-- [ ] Upload a build to the **Internal testing** track. Play Billing only works on an app installed from Play.
-- [ ] On a real phone, check by hand: buy a pack, cancel a purchase, and a video call between 2 phones.
 
-### Phone testing
-- [ ] On the Redmi: Settings → Additional settings → Developer options → turn on **"USB debugging (Security settings)"** (MIUI asks you to sign in to a Mi account). This lets the tester tap buttons and Allow/Deny camera permission by itself. Otherwise, tap Allow on the camera dialog when the tester asks.
+### To publish: do these in order (tick `[x]` when done)
+1. [x] (rules published by hand in the Firebase console, 2026-12-03; CLI login still needed later for the server) **Firebase login:** in Claude Code type `! firebase login` and sign in with the Google account that owns the Firebase project. Then tell me; I deploy the security rules (free Spark plan). Without them, chats between real members show "Not delivered".
+2. [x] (done 2026-12-03: admin already set for your email; you reset the password and signed in) **Make yourself admin:** sign up in the app with your admin email. Then Firebase console → Project settings → Service accounts → "Generate new private key". Save the file outside the project folder (never in git) and tell me its path; I run the `set-admin` script.
+3. [x] (done 2026-12-03: saved in .env.local, git-ignored) **TURN server (calls on mobile data):** make a free account at metered.ca (no card), create a TURN app, and send me the URL, username and password privately (not in these files).
+4. [ ] (AFTER the Internal testing upload: Play needs a build with the BILLING permission first) **Play Console → Monetize → In-app products:** create 3 managed products with these exact IDs:
+   `radiusmeet_credits_starter` (40 credits, $4.99), `radiusmeet_credits_plus` (120, $9.99), `radiusmeet_credits_night` (300, $19.99).
+5. [ ] **Play Console → each product → Prices:** India ₹149 / ₹349 / ₹749; other countries stay $4.99 / $9.99 / $19.99.
+6. [x] (already set for the whole account) **Play Console → Settings → License testing:** add your Gmail, so test purchases are free.
+7. [ ] **Google Cloud:** enable the **Google Play Android Developer API** (free) and give the server's service account access in Play Console → Users and permissions.
+8. [ ] **Phone:** on the Redmi, Settings → Additional settings → Developer options → turn on **"USB debugging (Security settings)"** (needs a Mi account sign-in). Or tap Allow on the camera/mic dialog when the tester asks.
+9. [ ] **OK the release steps** (tell me "go"): I commit the work, build the release version with the backend on, and clear the test data on your phone.
+10. [ ] **Upload to Internal testing** in Play Console (I give you the file and the steps). Play Billing only works on an app installed from Play.
+11. [ ] **Check by hand on two phones:** chat, send a gift, voice + video call on Wi-Fi and on mobile data, buy a pack, cancel a purchase.
+12. [ ] **Publish** (Play Console → Production). I help with the store listing and privacy form if you want.
 
-### Setup (free only)
-- [ ] On this PC: `firebase login` (free). Then I deploy the security rules for you (the free Spark plan allows it). Without them, chats between real members show "Not delivered".
-- [ ] Make yourself admin: sign up in the app with your admin email, then download a service-account key (Firebase → Project settings → Service accounts; keep it private, never in git) and I run the `set-admin` script.
-- [ ] TURN server for calls on mobile data: free metered.ca account (no card). Send me the URL, username and password.
-- [ ] Free **Brevo** account (brevo.com, no card, 300 emails/day) for email notifications. Later.
-- [ ] Google Cloud: enable the **Google Play Android Developer API** (free) and give the server's service account access in Play Console → Users and permissions.
+### Later (not needed to publish)
+- [ ] (optional, 2 min) Firebase console → Authentication → **Templates** → Password reset: set the sender name to "RadiusMeet" and edit the text if you like (free).
+- [ ] **PayPal API details:** a PayPal Business account (free), then Client ID + Secret from developer.paypal.com, for payouts abroad. Send them privately; never paste them into these files.
+- [ ] Free **Brevo** account (brevo.com, no card, 300 emails/day) for email notifications.
 
 ## Questions (please answer)
 Only questions still waiting on you are here. Answered ones move to `resume_notes.md` as tasks.
 Write your answer after **Answer:**.
 
-1. **How does your other game take payments for free?** Most likely one of these:
-   (a) it adds the coins **on the phone** right after Google Play says "paid", with no server check. That's free, but a hacker can fake purchases and give themselves coins;
-   (b) it uses a free service like **RevenueCat** (free up to $2,500/month of revenue), which checks Play purchases for you, or Play's own "store page" in a game engine (Unity IAP etc.).
-   - **Suggestion:** tell me the folder of the other game on this PC (or its name/engine) and I'll check exactly how it works and copy the free approach. For RadiusMeet I'd still check purchases somewhere, because tokens here are worth real money (girls withdraw them). The cheapest safe option is the free **Cloudflare Workers** plan (no card), which also keeps hackers from faking earnings.
+1. **Star: your profile and the price (from your answer on the meet-place fee).** You said Star is for you and for VIP members who pay about $500, unlimited until reported. Earlier (idea 6) we decided: you use a normal Bronze profile, and Star costs $99/month to start.
+   - **Suggestion:** Star = VIP at **$499/month** (your price) through Play, unlimited chat/calls/meet invites, limited after reports (1 report = hidden from that person; more reports = limited account, as decided). **Your own profile: Star too**, but shown exactly like a paying VIP (no "admin" label, no earnings from chats with you), so nobody sees it as an owner perk. Meet invites: 10 credits for everyone else, refunded if declined or unanswered in 48 h; Gold/Diamond 2 free a month. OK?
    - **Answer:**
 
-2. **Pack prices in India:** you said 40 tokens for $4.99 (about ₹450) is too much. Google Play lets you set a **separate price for each country**, so India can be cheaper without changing other countries.
-   - **Suggestion:** India: 40 tokens ₹149, 120 tokens ₹349, 300 tokens ₹749. Other countries stay $4.99 / $9.99 / $19.99. Same tokens everywhere, only the price differs. No fake fee line; Google adds GST itself. Girls' 10% is worked out from what was actually paid (after Google's 15%), so earnings stay fair. OK, or do you want other ₹ prices?
+2. **Radius search: city list for travel mode.** Travel mode and offline city names use a built-in list of about 50 big cities. Make it bigger?
+   - **Suggestion:** start with these 50 and add cities when users ask.
    - **Answer:**
 
-3. **Paying girls in India:** PayPal **doesn't allow payments between two Indian PayPal accounts** (it stopped domestic payments in India in 2021). So PayPal works only for girls in other countries.
-   - **Suggestion:** for India, pay by **UPI** by hand from your phone using the "Ready to pay" list (free, instant); add an automatic UPI payout service later (Razorpay/Cashfree Payouts need a business KYC). PayPal Payouts for girls abroad. Safety against hackers: money is **never sent automatically**. Auto-approval only moves a request into "Ready to pay", and you press Pay. Each payout also needs a verified phone and email, a payout account that can't be changed within 7 days of a withdraw, and records that match.
+3. **Radius search: when to ask for location.** Right now it's asked on Discover (with the reason) and there's an optional button in Setup. Also ask on first launch?
+   - **Suggestion:** no, keep it on Discover only, where the reason makes sense.
+   - **Answer:**
+
+4. **Radius search: small towns.** If no listed city is within 80 km, Setup asks free OpenStreetMap for the town name, sending only the rounded ~1 km point. Keep it, or never send anything off the phone?
+   - **Suggestion:** keep it; it only sees the rounded point and helps small towns show a real name.
+   - **Answer:**
+
+5. **Radius search: location card for everyone.** The "Allow location" card only shows for people whose typed city isn't in the built-in list. Show it once to everyone?
+   - **Suggestion:** yes, once for everyone: the middle of a typed city can be far from where someone really is, and the saved spot is still only a rounded ~1 km area.
    - **Answer:**

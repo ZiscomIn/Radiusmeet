@@ -22,6 +22,21 @@ service cloud.firestore {
           ? !request.resource.data.keys().hasAny(adminKeys())
           : !request.resource.data.diff(resource.data).affectedKeys().hasAny(adminKeys());
       }
+      // Task 37: only a rounded ~1 km area (6-char geohash) may be stored, never exact coordinates
+      // (old docs may keep theirs until the next save, which clears them). Hide options: women only.
+      function unchangedOrNull(k) {
+        return !(k in request.resource.data) || request.resource.data[k] == null
+          || (resource != null && k in resource.data && request.resource.data[k] == resource.data[k]);
+      }
+      function locationOk() {
+        let d = request.resource.data;
+        return unchangedOrNull('lat') && unchangedOrNull('lng')
+          && (!('geohash' in d) || d.geohash == null
+              || (d.geohash is string && d.geohash.matches('^[0-9bcdefghjkmnpqrstuvwxyz]{6}$')))
+          && (!('country' in d) || d.country == null || (d.country is string && d.country.matches('^[A-Z]{2}$')))
+          && (!('hideDistance' in d) || d.hideDistance == false || (d.hideDistance == true && d.gender == 'woman'))
+          && (!('hideNearby' in d) || d.hideNearby == false || (d.hideNearby == true && d.gender == 'woman'));
+      }
       allow read: if signedIn();
       // Admin may change only the admin fields on anyone's profile.
       allow update: if isAdmin() && resource != null
@@ -36,7 +51,8 @@ service cloud.firestore {
         // Online status (task 7d) and user status (task 13).
         && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt is int)
         && (!('status' in request.resource.data)
-            || request.resource.data.status in ['available', 'looking', 'busy', 'away']);
+            || request.resource.data.status in ['available', 'looking', 'busy', 'away'])
+        && locationOk();
       allow delete: if isMe(userId) || isAdmin();
     }
 

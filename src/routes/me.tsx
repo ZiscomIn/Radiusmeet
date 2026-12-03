@@ -10,6 +10,8 @@ import {
   contactSupport,
   convertEarnings,
   getMe,
+  getLocationSettings,
+  setLocationSettings,
   listMySupport,
   requestWithdraw,
   saveSelfie,
@@ -49,6 +51,73 @@ function StatusPicker({ current }: { current: UserStatus | null }) {
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** Task 37: location privacy (women) and travel mode (Silver+). */
+function LocationBox() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["location-settings"], queryFn: () => getLocationSettings() });
+  const [msg, setMsg] = useState<string | null>(null);
+  const set = useMutation({
+    mutationFn: (data: { hideDistance?: boolean; hideNearby?: boolean; travelCity?: string | null }) =>
+      setLocationSettings({ data }),
+    onSuccess: async (r) => {
+      setMsg(r.ok ? "Saved." : r.message);
+      await qc.invalidateQueries({ queryKey: ["location-settings"] });
+      await qc.invalidateQueries({ queryKey: ["discover"] });
+    },
+  });
+  const s = q.data;
+  if (!s) return null;
+  return (
+    <div className="mt-4" data-testid="location-box">
+      <p className="text-sm font-medium">Location</p>
+      <p className="mt-1 text-xs text-muted">
+        {s.hasArea ? "Only a rounded ~1 km area is stored." : "Using the city you typed."} Others see your city and a
+        rounded distance, never your exact spot.
+      </p>
+      {s.isWoman ? (
+        <div className="mt-2 space-y-1 text-xs">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              data-testid="hide-distance"
+              checked={s.hideDistance}
+              onChange={(e) => set.mutate({ hideDistance: e.target.checked })}
+            />
+            Hide my distance (show my city only)
+          </label>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              data-testid="hide-nearby"
+              checked={s.hideNearby}
+              onChange={(e) => set.mutate({ hideNearby: e.target.checked })}
+            />
+            Don't show me to people within 2 km
+          </label>
+        </div>
+      ) : null}
+      <label className="mt-2 block text-xs">
+        <span className="text-muted">Travel mode {s.canTravel ? "" : "(Silver badge and up)"}</span>
+        <select
+          data-testid="travel-city"
+          disabled={!s.canTravel || set.isPending}
+          value={s.travelCity ?? ""}
+          onChange={(e) => set.mutate({ travelCity: e.target.value || null })}
+          className="mt-1 block w-full rounded-2xl border border-border bg-bg px-3 py-2"
+        >
+          <option value="">Off (use my own area)</option>
+          {s.cities.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      </label>
+      {msg ? <p className="mt-1 text-xs text-muted">{msg}</p> : null}
     </div>
   );
 }
@@ -188,6 +257,7 @@ function Me() {
             ) : null}
 
             <StatusPicker current={(p.status as UserStatus | null) ?? null} />
+            <LocationBox />
 
             {p.gender === "woman" && !p.is_admin ? (
               <EarningsBox usd={w?.eligible_usd ?? 0} tokens={w?.eligible_earnings ?? 0} lifetime={w?.earnings ?? 0} onMsg={setMsg} />

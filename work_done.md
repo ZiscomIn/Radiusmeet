@@ -17,6 +17,7 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [x] Daily free messages: girls 50, boys 10 (on when the paywall switch is on); boys always pay for gifts; girls get 3 free gifts a day
 - [x] Men ↔ women only (no woman↔woman or man↔man)
 - [x] Reports → hidden from the reporters + admin notified with badge; ban button shows badge; block-from-certain-users
+- [x] Radius search: 2 km … 100 km, my country, worldwide (private rounded location; worldwide/travel from Silver)
 - [ ] Empty Discover: recently active women, wider search, "notify me when someone comes online"
 - [ ] "Looking for" field (Marriage / Long-term friendship / Chat) + notification preferences (own time zone)
 - [ ] Push notifications on the phone + email fallback (immediate / once per person / off, per type)
@@ -32,6 +33,7 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [ ] ⭐ Star as a "Featured profile" (verified + highly rated; real users can earn it later)
 
 ## Sign-up & verification
+- [x] "Forgot password?" on login (reset link by email)
 - [ ] Phone number verification (SMS code)
 - [x] Email verification; only one admin account
 - [x] Selfie at sign-up; the admin reviews later, with a 2-day warning before auto-ban
@@ -40,3 +42,14 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [ ] New-user alerts + stats dashboard (joined today / 30 days / total, active today, men/women, revenue)
 - [ ] Two admin profiles (Support + personal) with a quick switch; offline support handling
 - [x] Automated support (FAQ bot, auto tickets) when the admin is away
+
+## Approved ideas, batch 6 (2026-12-03)
+- [ ] "Fair use & rules" page, with the refund rules (fees deducted, no refund if fees are higher)
+- [ ] Automatic selfie check (free, on the phone; admin sees only risky ones)
+- [ ] "Who viewed my profile" + Silver notification perks
+- [ ] Contact sharing with a safety tip; women can hide numbers from new chats; spam flagging
+- [ ] Founder/welcome messages, milestones, "Suggest a feature" / "You asked, we built it"
+- [ ] ⭐ Star as a paid VIP subscription; the owner uses a normal Bronze profile
+- [ ] Bad-word filter (####)
+- [ ] Meet-place invite (small fee; the other person agrees or declines)
+- [ ] Share profile link + QR code (install first, then opens the profile)

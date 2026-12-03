@@ -3,6 +3,7 @@
  * Delete the app / clear site data → profile is gone. No backend.
  */
 
+import { encodeGeohash, findCity, isValidGeohash, nearestCity } from "@/lib/geo";
 import {
   BADGE_INFO,
   BATCH3,
@@ -38,9 +39,20 @@ export type LocalProfile = {
   smoke: "no" | "sometimes" | "yes" | "prefer_not";
   drink: "no" | "sometimes" | "yes" | "prefer_not";
   area: string;
+  /** Task 37: always null now. Exact coordinates are never stored (only `geohash`). */
   lat: number | null;
   lng: number | null;
   searchRadiusKm: number;
+  /** Task 37: rounded ~1 km area (6-char geohash). */
+  geohash?: string | null;
+  /** Task 37: ISO country code, for "My country". */
+  country?: string | null;
+  /** Task 37 (women): show the city only, no distance. */
+  hideDistance?: boolean;
+  /** Task 37 (women): don't show me to people within 2 km. */
+  hideNearby?: boolean;
+  /** Task 37: travel mode city (Silver+), device only. */
+  travelCity?: string | null;
   /** Set for admin accounts */
   isAdmin?: boolean;
   /** Last time the app was open for this account, ms (task 7d). */
@@ -400,6 +412,32 @@ export function touchLocalPresence(now = Date.now()): LocalProfile | null {
   return { ...p };
 }
 
+/** Task 37: update my rounded area / country / privacy / travel city. */
+export function setLocalLocationPrefs(fields: {
+  geohash?: string | null;
+  country?: string | null;
+  area?: string;
+  hideDistance?: boolean;
+  hideNearby?: boolean;
+  travelCity?: string | null;
+}): LocalProfile | null {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  if (!p) return null;
+  if (fields.geohash !== undefined) p.geohash = fields.geohash && isValidGeohash(fields.geohash) ? fields.geohash : null;
+  if (fields.country !== undefined) p.country = fields.country;
+  if (fields.area !== undefined && fields.area.trim()) p.area = fields.area.trim();
+  const woman = p.gender === "woman";
+  if (fields.hideDistance !== undefined) p.hideDistance = woman && fields.hideDistance;
+  if (fields.hideNearby !== undefined) p.hideNearby = woman && fields.hideNearby;
+  if (fields.travelCity !== undefined) p.travelCity = fields.travelCity;
+  p.lat = null;
+  p.lng = null;
+  write(s);
+  return { ...p };
+}
+
 /** Set my status (task 13). */
 export function setLocalStatus(status: UserStatus): LocalProfile | null {
   const s = read();
@@ -440,9 +478,25 @@ export function saveLocalProfile(
     smoke: data.smoke,
     drink: data.drink,
     area: data.area,
-    lat: data.lat,
-    lng: data.lng,
+    // Task 37: exact coordinates are turned into a ~1 km geohash and dropped.
+    lat: null,
+    lng: null,
     searchRadiusKm: data.searchRadiusKm,
+    geohash:
+      data.lat != null && data.lng != null
+        ? encodeGeohash(data.lat, data.lng)
+        : data.geohash !== undefined
+          ? data.geohash && isValidGeohash(data.geohash) ? data.geohash : null
+          : (s.profiles[userId]?.geohash ?? null),
+    country:
+      data.country !== undefined
+        ? data.country
+        : data.lat != null && data.lng != null
+          ? (nearestCity(encodeGeohash(data.lat, data.lng))?.country ?? s.profiles[userId]?.country ?? null)
+          : (s.profiles[userId]?.country ?? findCity(data.area || "")?.country ?? null),
+    hideDistance: data.gender === "woman" ? (data.hideDistance ?? s.profiles[userId]?.hideDistance ?? false) : false,
+    hideNearby: data.gender === "woman" ? (data.hideNearby ?? s.profiles[userId]?.hideNearby ?? false) : false,
+    travelCity: data.travelCity !== undefined ? data.travelCity : (s.profiles[userId]?.travelCity ?? null),
     isAdmin: data.isAdmin,
     // Keep presence + status across profile edits.
     lastActiveAt: data.lastActiveAt ?? s.profiles[userId]?.lastActiveAt,

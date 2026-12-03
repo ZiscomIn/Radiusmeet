@@ -5,6 +5,7 @@ import { AppGate } from "@/components/app-gate";
 import { HOBBY_OPTIONS, type SmokeDrink } from "@/lib/economy";
 import { saveProfile, saveSelfie } from "@/lib/local-api";
 import { SelfieCapture } from "@/components/selfie-capture";
+import { getRoundedPosition, nearestCity, RADIUS_CHOICES, setLocationConsent } from "@/lib/geo";
 import { getProfile, getSessionAccount, localSignOut } from "@/lib/local-store";
 
 export const Route = createFileRoute("/setup")({
@@ -15,11 +16,7 @@ export const Route = createFileRoute("/setup")({
   ),
 });
 
-const RADIUS_OPTIONS = [
-  { km: 20, label: "20 km" },
-  { km: 50, label: "50 km" },
-  { km: 100, label: "100 km" },
-] as const;
+const RADIUS_OPTIONS = RADIUS_CHOICES.flatMap((r) => (typeof r.id === "number" ? [{ km: r.id, label: r.label }] : []));
 
 function Setup() {
   const navigate = useNavigate();
@@ -37,7 +34,7 @@ function Setup() {
   const [smoke, setSmoke] = useState<SmokeDrink>("no");
   const [drink, setDrink] = useState<SmokeDrink>("no");
   const [area, setArea] = useState("");
-  const [radiusKm, setRadiusKm] = useState<20 | 50 | 100>(50);
+  const [radiusKm, setRadiusKm] = useState<number>(50);
   const [lat, setLat] = useState<number | null>(null);
   const [lng, setLng] = useState<number | null>(null);
   const [locStatus, setLocStatus] = useState<string | null>(null);
@@ -101,60 +98,39 @@ function Setup() {
     setHobbies((prev) => (prev.includes(h) ? prev.filter((x) => x !== h) : [...prev, h]));
   }
 
+  // Task 37: only a rounded ~1 km area (geohash cell centre) is used, never the exact spot.
   function useMyLocation() {
-    if (!navigator.geolocation) {
-      setLocStatus("Location not supported on this device.");
-      return;
-    }
-    setLocStatus("Getting location…");
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const latitude = pos.coords.latitude;
-        const longitude = pos.coords.longitude;
-        setLat(latitude);
-        setLng(longitude);
-        setLocStatus("Looking up area name…");
+    setLocStatus("Getting your approximate area…");
+    getRoundedPosition()
+      .then(async (pos) => {
+        setLocationConsent("granted");
+        setLat(pos.lat);
+        setLng(pos.lng);
+        const city = nearestCity(pos.geohash);
+        if (city) {
+          if (!area.trim()) setArea(city.name);
+          setLocStatus(`Approximate area saved (${city.name}). Only a rounded ~1 km area is stored.`);
+          return;
+        }
         try {
-          // Free OpenStreetMap Nominatim reverse geocode (no API key)
+          // Free OpenStreetMap lookup with the rounded cell centre only (no API key).
           const res = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?lat=${latitude}&lon=${longitude}&format=json&zoom=12`,
+            `https://nominatim.openstreetmap.org/reverse?lat=${pos.lat}&lon=${pos.lng}&format=json&zoom=10`,
             { headers: { Accept: "application/json" } },
           );
-          if (res.ok) {
-            const data = await res.json();
-            const a = data.address || {};
-            const place =
-              a.suburb ||
-              a.neighbourhood ||
-              a.city_district ||
-              a.town ||
-              a.city ||
-              a.village ||
-              a.county ||
-              a.state ||
-              "";
-            const region = a.city || a.town || a.state || "";
-            const label = [place, region].filter(Boolean).filter((v, i, arr) => arr.indexOf(v) === i).join(", ");
-            if (label) {
-              setArea(label);
-              setLocStatus("Location detected and filled.");
-            } else {
-              setLocStatus("Location saved. Please type your area name.");
-            }
-          } else {
-            setLocStatus("Location saved. Please type your area name.");
-          }
+          const a = res.ok ? ((await res.json()).address ?? {}) : {};
+          const label = a.city || a.town || a.county || a.state || "";
+          if (label && !area.trim()) setArea(label);
+          setLocStatus(label ? "Approximate area saved." : "Approximate area saved. Please type your city.");
         } catch {
-          setLocStatus("Location saved. Please type your area name.");
+          setLocStatus("Approximate area saved. Please type your city.");
         }
-      },
-      () => {
-        setLocStatus("Could not get location. You can still type your area.");
+      })
+      .catch(() => {
+        setLocStatus("Could not get location. You can still type your city.");
         setLat(null);
         setLng(null);
-      },
-      { enableHighAccuracy: false, timeout: 12000 },
-    );
+      });
   }
 
   const smokeDrinkOpts: { id: SmokeDrink; label: string }[] = [
@@ -415,7 +391,7 @@ function Setup() {
             </div>
           </div>
           <button type="button" onClick={useMyLocation} className="w-full rounded-full border border-border py-2.5 text-sm">
-            Use my current location (optional)
+            Use my approximate location (optional, rounded to ~1 km)
           </button>
           {locStatus ? <p className="text-xs text-muted">{locStatus}</p> : null}
         </div>

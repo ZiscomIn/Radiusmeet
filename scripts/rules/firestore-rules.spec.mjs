@@ -93,6 +93,31 @@ describe("profiles", () => {
   });
 });
 
+describe("task 37: radius search location privacy", () => {
+  test("only a 6-char geohash, never exact coordinates", async () => {
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B), profile(B, { geohash: "ttnfv2", country: "IN" })));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { lat: 28.6139, lng: 77.209 })));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { lat: 12.97 }));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { geohash: "ttnfv2xyz" })));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { geohash: "ttnfa2" })));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { country: "India" })));
+    await assertSucceeds(updateDoc(doc(db(B), "profiles", B), { geohash: null, country: null }));
+  });
+  test("old exact coordinates may stay until re-saved, but can't be changed", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", D), profile(D, { lat: 1.5, lng: 2.5 })));
+    await assertSucceeds(updateDoc(doc(db(D), "profiles", D), { lastActiveAt: 5 }));
+    await assertFails(updateDoc(doc(db(D), "profiles", D), { lat: 1.6 }));
+    await assertSucceeds(updateDoc(doc(db(D), "profiles", D), { lat: null, lng: null }));
+  });
+  test("hide distance / hide from people within 2 km: women only", async () => {
+    await assertSucceeds(updateDoc(doc(db(B), "profiles", B), { hideDistance: true, hideNearby: true }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { hideDistance: true }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { hideNearby: true }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { hideDistance: false, hideNearby: false }));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { hideNearby: "yes" }));
+  });
+});
+
 describe("money data is server-only", () => {
   test("wallets / purchases / withdraw / support can't be written by clients", async () => {
     await assertFails(setDoc(doc(db(A), "wallets", A), { credits: 99999 }));

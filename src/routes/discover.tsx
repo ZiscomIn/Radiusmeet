@@ -1,9 +1,10 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
-import { badgeChip, listDiscover, openChat } from "@/lib/local-api";
+import { badgeChip, listDiscover, openChat, refreshMyArea, setDiscoverRadius } from "@/lib/local-api";
+import { getLocationConsent, RADIUS_CHOICES, setLocationConsent, WIDEN_TO_KM, type RadiusChoice } from "@/lib/geo";
 import { statusLabel } from "@/lib/presence";
 
 export const Route = createFileRoute("/discover")({
@@ -16,8 +17,47 @@ export const Route = createFileRoute("/discover")({
 
 function Discover() {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const q = useQuery({ queryKey: ["discover"], queryFn: () => listDiscover() });
   const [i, setI] = useState(0);
+  const [consent, setConsent] = useState(() => getLocationConsent());
+  const [locMsg, setLocMsg] = useState<string | null>(null);
+  const [radiusMsg, setRadiusMsg] = useState<string | null>(null);
+
+  // Task 37: the rounded area is refreshed only while the app is open (never in the background).
+  useEffect(() => {
+    if (getLocationConsent() !== "granted") return;
+    void refreshMyArea().then((r) => {
+      if (r.ok) void qc.invalidateQueries({ queryKey: ["discover"] });
+    });
+  }, [qc]);
+
+  async function allowLocation() {
+    setLocMsg("Getting your approximate area…");
+    const r = await refreshMyArea();
+    if (r.ok) {
+      setLocationConsent("granted");
+      setConsent("granted");
+      setLocMsg(null);
+      await qc.invalidateQueries({ queryKey: ["discover"] });
+    } else {
+      setLocMsg(`${r.message ?? "Could not get location."} Discover uses your city instead.`);
+    }
+  }
+  function declineLocation() {
+    setLocationConsent("declined");
+    setConsent("declined");
+  }
+  async function pickRadius(r: RadiusChoice) {
+    const res = setDiscoverRadius({ data: { radius: r } });
+    if (!res.ok) {
+      setRadiusMsg(res.message);
+      return;
+    }
+    setRadiusMsg(null);
+    setI(0);
+    await qc.invalidateQueries({ queryKey: ["discover"] });
+  }
   const [limitMsg, setLimitMsg] = useState<string | null>(null);
   const open = useMutation({
     mutationFn: (p: { peerId: string; peerKind: "sample" | "user" }) => openChat({ data: p }),
@@ -37,7 +77,9 @@ function Discover() {
   const people = q.data?.people ?? [];
   const person = people[i];
   const area = q.data?.area ?? "";
-  const radiusKm = q.data?.radiusKm ?? 50;
+  const radius = q.data?.radius ?? 50;
+  const radiusText =
+    radius === "world" ? "worldwide" : radius === "country" ? "in my country" : `within ${radius} km`;
   const onlineCount = q.data?.onlineCount ?? 0;
   const offlineCount = q.data?.offlineCount ?? 0;
 
@@ -45,9 +87,59 @@ function Discover() {
     <div className="px-5">
       <p className="text-sm text-muted">
         {area
-          ? `Around ${area} · within ${radiusKm} km`
+          ? `Around ${area} · ${radiusText}`
           : "Set your area in setup to find people nearby."}
       </p>
+      <div data-testid="radius-picker" className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+        {RADIUS_CHOICES.map((r) => {
+          const locked = r.silver && !q.data?.canWorldwide;
+          return (
+            <button
+              key={String(r.id)}
+              type="button"
+              data-radius={String(r.id)}
+              aria-pressed={radius === r.id}
+              onClick={() => void pickRadius(r.id)}
+              className={`shrink-0 rounded-full px-3 py-1 text-xs ${
+                radius === r.id ? "bg-primary text-primary-fg" : "border border-border bg-bg text-fg"
+              } ${locked ? "opacity-60" : ""}`}
+            >
+              {r.label}
+              {locked ? " (Silver)" : ""}
+            </button>
+          );
+        })}
+      </div>
+      {radiusMsg ? (
+        <p data-testid="radius-msg" className="mt-1 text-xs text-gold">
+          {radiusMsg}
+        </p>
+      ) : null}
+      {consent === null && !q.isPending && !q.data?.hasLocation ? (
+        <div data-testid="location-ask" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs">
+          <p className="text-fg">
+            Find people near you? We use your location only while the app is open and keep just a rounded
+            ~1 km area. Others see "about X km away" and your city, never your exact spot or a map pin.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-fg" onClick={() => void allowLocation()}>
+              Allow location
+            </button>
+            <button type="button" className="rounded-full border border-border px-3 py-1" onClick={declineLocation}>
+              Not now
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {locMsg ? <p className="mt-1 text-xs text-muted">{locMsg}</p> : null}
+      {!q.isPending && q.data?.suggestWiden ? (
+        <p data-testid="widen-offer" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs">
+          Only a few people this close.{" "}
+          <button type="button" className="font-semibold text-gold underline" onClick={() => void pickRadius(WIDEN_TO_KM)}>
+            Widen to {WIDEN_TO_KM} km?
+          </button>
+        </p>
+      ) : null}
       {limitMsg ? (
         <p className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-gold">
           {limitMsg}{" "}
@@ -63,7 +155,7 @@ function Discover() {
           ) : (
             <span>No online members yet</span>
           )}
-          {offlineCount > 0 ? <span> · {offlineCount} nearby</span> : null}
+          {offlineCount > 0 ? <span> · {offlineCount} more {radius === "world" ? "worldwide" : "nearby"}</span> : null}
         </p>
       ) : null}
 
@@ -115,9 +207,15 @@ function Discover() {
               </p>
               <p className="text-gold">{person.tagline}</p>
               {person.distanceLabel ? (
-                <p className="mt-1 text-sm text-fg/90">{person.distanceLabel}</p>
+                <p data-testid="discover-distance" className="mt-1 text-sm text-fg/90">
+                  {person.distanceLabel}
+                </p>
               ) : null}
-              {person.area ? <p className="text-xs text-muted">{person.area}</p> : null}
+              {person.area ? (
+                <p data-testid="discover-city" className="text-xs text-muted">
+                  {person.area}
+                </p>
+              ) : null}
               {person.kind === "sample" ? (
                 <p className="mt-1 text-xs tracking-wide text-muted uppercase">
                   Offline profile · say hi anytime

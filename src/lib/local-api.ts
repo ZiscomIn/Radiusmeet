@@ -67,6 +67,7 @@ import {
   convertEarningsToTokens,
   enforceSelfieDeadlines,
   getBadge,
+  setLocalLocationPrefs,
   getDailyRewardState,
   hiddenPeerIdsForMe,
   isWomanReplyFree,
@@ -147,6 +148,7 @@ import {
 } from "@/lib/backend";
 import {
   firebaseSignIn,
+  firebaseSendPasswordReset,
   getFirebaseProfile,
   updateMyFirebaseProfile,
   firebaseSignOut,
@@ -154,10 +156,31 @@ import {
   getFirebaseCurrentUser,
   isFirebaseConfigured,
   listFirebaseProfilesNearby,
+  listFirebaseProfilesByScope,
   saveFirebaseProfile,
   needsEmailVerification,
 } from "@/lib/firebase";
 export { recheckEmailVerified, resendVerificationEmail } from "@/lib/firebase";
+import {
+  CITIES,
+  FEW_PEOPLE,
+  HIDE_NEARBY_KM,
+  WIDEN_TO_KM,
+  cityGeohash,
+  distanceLabel,
+  findCity,
+  geohashDistanceKm,
+  geohashQueryPrefixes,
+  getLocationConsent,
+  getRoundedPosition,
+  hasSilverOrAbove,
+  isRadiusChoice,
+  isValidGeohash,
+  nearestCity,
+  sampleDistanceKm,
+  snapRadius,
+  type RadiusChoice,
+} from "@/lib/geo";
 
 // ---------- backend sync (only when VITE_RADIUSMEET_BACKEND=on and signed in to Firebase) ----------
 
@@ -318,6 +341,54 @@ export async function signIn(email: string, password: string): Promise<{ ok: tru
     }
   }
   return localSignIn(email, password);
+}
+
+// ---------- Task 47: forgot password ----------
+export const RESET_COOLDOWN_MS = 60_000;
+const RESET_KEY = "radiusmeet.pwReset.lastAt";
+export const RESET_SENT_MESSAGE = "If an account exists for this email, we've sent a reset link. Check your inbox and spam folder.";
+
+/** Seconds left before another reset email may be requested (0 = allowed). */
+export function resetCooldownLeft(now = Date.now()): number {
+  const last = Number(localStorage.getItem(RESET_KEY) || 0);
+  const left = last + RESET_COOLDOWN_MS - now;
+  return left > 0 ? Math.ceil(left / 1000) : 0;
+}
+
+export async function requestPasswordReset(
+  email: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string; local?: boolean }> {
+  if (!isFirebaseConfigured()) {
+    return {
+      ok: false,
+      local: true,
+      error: "Password reset needs an online account. This account is stored on this phone only, so it can't be reset by email.",
+    };
+  }
+  const e = email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return { ok: false, error: "Enter a valid email address." };
+  const left = resetCooldownLeft();
+  if (left > 0) return { ok: false, error: `Please wait ${left} s before asking for another link.` };
+  if (typeof navigator !== "undefined" && navigator.onLine === false)
+    return { ok: false, error: "You're offline. Connect to the internet and try again." };
+  try {
+    await firebaseSendPasswordReset(e);
+  } catch (err: unknown) {
+    const code = String((err as { code?: string })?.code || "");
+    if (code === "auth/invalid-email" || code === "auth/missing-email") return { ok: false, error: "Enter a valid email address." };
+    if (code === "auth/too-many-requests") {
+      localStorage.setItem(RESET_KEY, String(Date.now()));
+      return { ok: false, error: "Too many requests. Please wait a few minutes and try again." };
+    }
+    if (code === "auth/network-request-failed") return { ok: false, error: "You're offline. Connect to the internet and try again." };
+    // user-not-found: same neutral answer as success, so we never reveal if the email exists.
+    if (code !== "auth/user-not-found") {
+      console.warn("password reset failed", err);
+      return { ok: false, error: "Couldn't send the reset link right now. Please try again later." };
+    }
+  }
+  localStorage.setItem(RESET_KEY, String(Date.now()));
+  return { ok: true, message: RESET_SENT_MESSAGE };
 }
 
 export async function signOutAll() {
@@ -619,6 +690,10 @@ async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getP
     lat: local.lat,
     lng: local.lng,
     searchRadiusKm: local.searchRadiusKm,
+    geohash: local.geohash ?? null,
+    country: local.country ?? null,
+    hideDistance: Boolean(local.hideDistance),
+    hideNearby: Boolean(local.hideNearby),
     phone: local.phone,
     hobbies: local.hobbies,
     smoke: local.smoke,
@@ -691,13 +766,144 @@ async function memberPresence(peerId: string): Promise<{ online: boolean; status
   return { online: isOnlineAt(last), status: isUserStatus(status) ? status : null };
 }
 
-export async function listDiscover() {
+// ---------- Task 37: radius search ----------
+
+const RADIUS_KEY = "radiusmeet.discoverRadius.v1";
+function readRadiusChoice(): RadiusChoice | null {
+  if (typeof localStorage === "undefined") return null;
+  const raw = localStorage.getItem(RADIUS_KEY);
+  if (raw == null) return null;
+  const v = /^\d+$/.test(raw) ? Number(raw) : raw;
+  return isRadiusChoice(v) ? v : null;
+}
+
+/** Can I use Worldwide + travel mode? (Silver badge or higher, Star, admin.) */
+export function canUseWorldwide(): boolean {
+  const me = getProfile();
+  if (!me) return false;
+  const b = getBadge(me.userId);
+  return hasSilverOrAbove(b.badge, b.star || Boolean(me.star), Boolean(me.isAdmin));
+}
+
+/** Save the Discover radius (device). Worldwide needs Silver+. */
+export function setDiscoverRadius(args: { data: { radius: RadiusChoice } }) {
+  const r = args.data.radius;
+  if (!isRadiusChoice(r)) return { ok: false as const, message: "Unknown radius" };
+  if (r === "world" && !canUseWorldwide()) return { ok: false as const, message: "Worldwide unlocks at the Silver badge." };
+  localStorage.setItem(RADIUS_KEY, String(r));
+  return { ok: true as const, radius: r };
+}
+
+/** The area my search starts from: travel city (Silver+), my rounded area, else my typed city. */
+function mySearchCentre(me: NonNullable<ReturnType<typeof getProfile>>): { geohash: string | null; country: string | null; city: string } {
+  if (me.travelCity && canUseWorldwide()) {
+    const c = findCity(me.travelCity);
+    if (c) return { geohash: cityGeohash(c), country: c.country, city: c.name };
+  }
+  if (me.geohash && isValidGeohash(me.geohash)) {
+    return { geohash: me.geohash, country: me.country ?? nearestCity(me.geohash)?.country ?? null, city: me.area || "" };
+  }
+  const c = findCity(me.area || "");
+  return { geohash: c ? cityGeohash(c) : null, country: me.country ?? c?.country ?? null, city: me.area || "" };
+}
+
+/** My location / privacy settings, for the profile page. */
+export function getLocationSettings() {
+  const me = getProfile();
+  return {
+    hasArea: Boolean(me?.geohash),
+    area: me?.area ?? "",
+    country: me?.country ?? null,
+    isWoman: me?.gender === "woman",
+    hideDistance: Boolean(me?.hideDistance),
+    hideNearby: Boolean(me?.hideNearby),
+    travelCity: me?.travelCity ?? null,
+    canTravel: canUseWorldwide(),
+    consent: getLocationConsent(),
+    cities: CITIES.map((c) => c.name),
+  };
+}
+
+/** Save privacy (women) / travel city (Silver+). Syncs the shared fields to Firestore. */
+export async function setLocationSettings(args: {
+  data: { hideDistance?: boolean; hideNearby?: boolean; travelCity?: string | null };
+}) {
+  const d = args.data;
+  if (d.travelCity) {
+    if (!canUseWorldwide()) return { ok: false as const, message: "Travel mode unlocks at the Silver badge." };
+    if (!findCity(d.travelCity)) return { ok: false as const, message: "Pick a city from the list." };
+  }
+  const p = setLocalLocationPrefs({
+    hideDistance: d.hideDistance,
+    hideNearby: d.hideNearby,
+    travelCity: d.travelCity === undefined ? undefined : d.travelCity ? findCity(d.travelCity)!.name : null,
+  });
+  if (!p) return { ok: false as const, message: "Not signed in" };
+  if (isFirebaseConfigured() && (d.hideDistance !== undefined || d.hideNearby !== undefined)) {
+    await updateMyFirebaseProfile({ hideDistance: Boolean(p.hideDistance), hideNearby: Boolean(p.hideNearby) }).catch((e) =>
+      console.warn("location privacy sync failed", e),
+    );
+  }
+  return { ok: true as const };
+}
+
+/**
+ * Save my rounded area (already a 6-char geohash; exact coordinates never reach here).
+ * Called once after the user allows location, then on each app open (only while it's open).
+ */
+export async function updateMyArea(args: { data: { geohash: string; area?: string } }) {
+  if (!isValidGeohash(args.data.geohash)) return { ok: false as const, message: "Bad area" };
+  const city = nearestCity(args.data.geohash);
+  const p = setLocalLocationPrefs({
+    geohash: args.data.geohash,
+    country: city?.country ?? getProfile()?.country ?? null,
+    area: args.data.area,
+  });
+  if (!p) return { ok: false as const, message: "Not signed in" };
+  if (isFirebaseConfigured()) {
+    await updateMyFirebaseProfile({ geohash: p.geohash ?? null, country: p.country ?? null, area: p.area }).catch((e) =>
+      console.warn("area sync failed", e),
+    );
+  }
+  return { ok: true as const, geohash: p.geohash, country: p.country ?? null };
+}
+
+/** Ask once (with a reason), then refresh the rounded area while the app is open. */
+export async function refreshMyArea(): Promise<{ ok: boolean; message?: string }> {
+  try {
+    const pos = await getRoundedPosition();
+    await updateMyArea({ data: { geohash: pos.geohash } });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, message: (e as Error).message };
+  }
+}
+
+export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) {
+  const empty = {
+    people: [],
+    area: "",
+    radiusKm: 50,
+    radius: 50 as RadiusChoice,
+    onlineCount: 0,
+    offlineCount: 0,
+    hasLocation: false,
+    canWorldwide: false,
+    suggestWiden: false,
+    country: null as string | null,
+  };
   const meOrNull = getProfile();
-  if (!meOrNull) return { people: [], area: "", radiusKm: 50, onlineCount: 0, offlineCount: 0 };
+  if (!meOrNull) return empty;
   const me = meOrNull;
 
-  const radiusKm = me.searchRadiusKm || 50;
-  const myArea = me.area || "";
+  const canWorldwide = canUseWorldwide();
+  let radius: RadiusChoice = args?.data?.radius ?? readRadiusChoice() ?? snapRadius(me.searchRadiusKm);
+  if (!isRadiusChoice(radius)) radius = 50;
+  if (radius === "world" && !canWorldwide) radius = "country";
+  const radiusKm = typeof radius === "number" ? radius : radius === "country" ? 5000 : 40000;
+  const centre = mySearchCentre(me);
+  const myArea = centre.city || me.area || "";
+  const myCountry = centre.country;
 
   function genderMatches(gender: string) {
     // Task 20: men <-> women only (whatever "seeking" says).
@@ -708,11 +914,38 @@ export async function listDiscover() {
     return true;
   }
 
-  // --- Live Firebase users (real people) on top ---
-  let live: Array<{
+  function areaMatches(area: string) {
+    if (!myArea) return true;
+    const a = normalizeArea(area || "");
+    const b = normalizeArea(myArea);
+    return !a || !b || a === b || a.includes(b) || b.includes(a);
+  }
+
+  /**
+   * Where someone is, as others may see it. null = leave them out of this search.
+   * Distance is between rounded cells; women may hide it, or hide from people within 2 km.
+   */
+  function placeOf(p: { geohash?: string | null; country?: string | null; area?: string; hideDistance?: boolean; hideNearby?: boolean }) {
+    const theirHash = p.geohash && isValidGeohash(p.geohash) ? p.geohash : null;
+    const km = theirHash && centre.geohash ? geohashDistanceKm(centre.geohash, theirHash) : null;
+    if (p.hideNearby && km != null && km < HIDE_NEARBY_KM) return null;
+    if (typeof radius === "number") {
+      if (km != null) {
+        if (km > radius) return null;
+      } else if (!areaMatches(p.area || "")) return null; // no rounded area yet: same typed city
+    } else if (radius === "country") {
+      const theirCountry = p.country ?? (theirHash ? nearestCity(theirHash)?.country : findCity(p.area || "")?.country) ?? null;
+      if (myCountry && theirCountry ? myCountry !== theirCountry : !areaMatches(p.area || "")) return null;
+    }
+    const label = p.hideDistance ? null : distanceLabel(km);
+    return { km: p.hideDistance ? null : km, label };
+  }
+
+  type Person = {
     id: string;
-    kind: "user";
+    kind: "user" | "sample";
     online: boolean;
+    lastActiveAt: number;
     status: UserStatus | null;
     name: string;
     age: number;
@@ -722,33 +955,44 @@ export async function listDiscover() {
     tagline: string;
     photo: string | null;
     area: string;
-    distanceLabel: string;
+    distanceLabel: string | null;
     distanceKm: number | null;
     badge: SpenderBadge | null;
     star: boolean;
-  }> = [];
+  };
+
+  // --- Live Firebase users (real people) ---
+  let live: Person[] = [];
   const hidden = hiddenPeerIdsForMe();
 
-  if (isFirebaseConfigured() && myArea) {
+  if (isFirebaseConfigured() && (myArea || centre.geohash || radius === "world")) {
     try {
       const fbUser = getFirebaseCurrentUser();
-      const rows = await listFirebaseProfilesNearby({
-        myUserId: fbUser?.uid ?? me.userId,
-        area: myArea,
-        seeking: me.seeking,
-        limitCount: 80,
-      });
-      const myIds = new Set(
-        [me.userId, fbUser?.uid].filter(Boolean) as string[],
-      );
-      live = rows
-        .filter((p) => p.userId && !myIds.has(p.userId))
-        .filter((p) => (p.email || "").toLowerCase() !== (me.email || "").toLowerCase())
-        .filter((p) => genderMatches(p.gender) && !hidden.has(p.userId) && !(p as { banned?: boolean }).banned)
-        .map((p) => ({
+      const rows =
+        radius === "world"
+          ? await listFirebaseProfilesByScope({ kind: "world" })
+          : radius === "country" && myCountry
+            ? await listFirebaseProfilesByScope({ kind: "country", country: myCountry })
+            : typeof radius === "number" && centre.geohash
+              ? await listFirebaseProfilesByScope({ kind: "near", prefixes: geohashQueryPrefixes(centre.geohash, radius) })
+              : await listFirebaseProfilesNearby({
+                  myUserId: fbUser?.uid ?? me.userId,
+                  area: myArea,
+                  seeking: me.seeking,
+                  limitCount: 80,
+                });
+      const myIds = new Set([me.userId, fbUser?.uid].filter(Boolean) as string[]);
+      for (const p of rows) {
+        if (!p.userId || myIds.has(p.userId)) continue;
+        if ((p.email || "").toLowerCase() === (me.email || "").toLowerCase()) continue;
+        if (!genderMatches(p.gender) || hidden.has(p.userId) || (p as { banned?: boolean }).banned) continue;
+        const place = placeOf(p);
+        if (!place) continue;
+        live.push({
           id: p.userId,
-          kind: "user" as const,
+          kind: "user",
           online: isOnlineAt(p.lastActiveAt),
+          lastActiveAt: p.lastActiveAt ?? 0,
           status: isUserStatus(p.status) ? p.status : null,
           name: p.displayName,
           age: p.age,
@@ -757,30 +1001,30 @@ export async function listDiscover() {
           hue: 0,
           tagline: "On RadiusMeet",
           photo: p.photoData,
-          area: p.area || myArea,
-          distanceLabel: p.area || "Same area",
-          distanceKm: null as number | null,
+          area: p.area || "",
+          distanceLabel: place.label,
+          distanceKm: place.km,
           badge: (["bronze", "silver", "gold", "diamond"] as const).find((b) => b === (p as { badge?: string }).badge) ?? null,
           star: Boolean((p as { star?: boolean }).star),
-        }));
+        });
+      }
     } catch (err) {
       console.warn("Firebase discover failed:", err);
     }
   }
 
-  // --- Other accounts on this device (sign up test user, then admin, both appear) ---
-  const localOthers = listOtherLocalProfiles()
-    .filter((p) => genderMatches(p.gender) && !hidden.has(p.userId) && !p.banned)
-    .filter((p) => {
-      if (!myArea) return true;
-      const a = normalizeArea(p.area || "");
-      const b = normalizeArea(myArea);
-      return !a || !b || a === b || a.includes(b) || b.includes(a);
-    })
-    .map((p) => ({
+  // --- Other accounts on this device ---
+  const localOthers: Person[] = [];
+  for (const p of listOtherLocalProfiles()) {
+    if (!genderMatches(p.gender) || hidden.has(p.userId) || p.banned) continue;
+    if (live.some((l) => l.id === p.userId)) continue;
+    const place = placeOf(p);
+    if (!place) continue;
+    localOthers.push({
       id: p.userId,
-      kind: "user" as const,
+      kind: "user",
       online: isOnlineAt(p.lastActiveAt),
+      lastActiveAt: p.lastActiveAt ?? 0,
       status: p.status ?? null,
       name: p.displayName,
       age: p.age,
@@ -790,13 +1034,14 @@ export async function listDiscover() {
       tagline: p.isAdmin ? "Admin" : "On this device",
       photo: p.photoData ?? p.photos?.[0] ?? null,
       area: p.area || myArea || "Nearby",
-      distanceLabel: "Same device",
-      distanceKm: null as number | null,
+      distanceLabel: place.label ?? (place.km == null && !p.hideDistance ? "Same device" : null),
+      distanceKm: place.km,
       badge: p.isAdmin ? null : getBadge(p.userId).badge,
       star: Boolean(p.star),
-    }));
+    });
+  }
 
-  // --- Offline dummies (~20) so the feed is never empty ---
+  // --- Offline sample profiles, each at a stable fake distance ---
   const seed = normalizeArea(myArea)
     .split("")
     .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
@@ -806,18 +1051,15 @@ export async function listDiscover() {
     const hb = (b.id.charCodeAt(2) * 17 + seed) % 997;
     return ha - hb;
   });
-
-  const offlineCount = Math.min(20, shuffled.length);
-  const samples = shuffled.slice(0, offlineCount).map((s, idx) => {
-    const fakeKm =
-      radiusKm <= 20 ? 1 + (idx % 12) : radiusKm <= 50 ? 2 + ((idx * 3) % 40) : 5 + ((idx * 5) % 80);
-    const capped = Math.min(fakeKm, Math.max(1, radiusKm - 1));
-    // Same rule as getSampleReplyTiming / isSampleOnline (stable per peer id)
-    const appearsOnline = isSampleOnline(s.id);
-    return {
+  const samples: Person[] = shuffled
+    .slice(0, 20)
+    .map((s) => ({ s, km: sampleDistanceKm(s.id) }))
+    .filter(({ km }) => typeof radius !== "number" || km <= radius)
+    .map(({ s, km }) => ({
       id: s.id,
       kind: "sample" as const,
-      online: appearsOnline,
+      online: isSampleOnline(s.id),
+      lastActiveAt: 0,
       status: sampleStatus(s.id),
       name: s.display_name,
       age: s.age,
@@ -825,33 +1067,36 @@ export async function listDiscover() {
       bio: s.bio,
       hue: s.hue,
       tagline: s.tagline,
-      photo: null as string | null,
+      photo: null,
       area: myArea || "Nearby",
-      distanceLabel: `About ${capped} km away`,
-      distanceKm: capped as number | null,
-      badge: null as SpenderBadge | null,
+      distanceLabel: distanceLabel(km),
+      distanceKm: km,
+      badge: null,
       star: false,
-    };
-  });
+    }));
 
-  // Online samples first, then offline, then real live users already at front
+  // Order: online first, then recently active. Star / Diamond first inside each (task 27).
+  const rank = (p: Person) => (p.star ? 2 : p.badge === "diamond" ? 1 : 0);
+  const byActivity = (a: Person, b: Person) => rank(b) - rank(a) || b.lastActiveAt - a.lastActiveAt;
+  const members = [...live, ...localOthers];
+  const onlineMembers = members.filter((p) => p.online).sort(byActivity);
+  const offlineMembers = members.filter((p) => !p.online).sort(byActivity);
   const onlineSamples = samples.filter((p) => p.online);
   const offlineSamples = samples.filter((p) => !p.online);
-  // Live Firebase + same-device accounts first, then online dummies, then offline dummies
-  // Members: online first (task 7d), then everyone else.
-  // Task 27: Star and Diamond members are shown first.
-  const rank = (p: { star: boolean; badge: SpenderBadge | null }) => (p.star ? 2 : p.badge === "diamond" ? 1 : 0);
-  const members = [...live, ...localOthers].sort((a, b) => rank(b) - rank(a));
-  const onlineMembers = members.filter((p) => p.online);
-  const offlineMembers = members.filter((p) => !p.online);
   const people = [...onlineMembers, ...onlineSamples, ...offlineMembers, ...offlineSamples];
 
   return {
     people,
     area: myArea,
     radiusKm,
+    radius,
     onlineCount: onlineMembers.length + onlineSamples.length,
     offlineCount: offlineMembers.length + offlineSamples.length,
+    hasLocation: Boolean(centre.geohash),
+    canWorldwide,
+    // Few people nearby: offer "Widen to 25 km?".
+    suggestWiden: typeof radius === "number" && radius < WIDEN_TO_KM && people.length < FEW_PEOPLE,
+    country: myCountry,
   };
 }
 

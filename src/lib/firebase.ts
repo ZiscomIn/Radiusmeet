@@ -19,6 +19,7 @@ import {
   signOut as fbSignOut,
   onAuthStateChanged,
   sendEmailVerification,
+  sendPasswordResetEmail,
   type Auth,
   type User,
 } from "firebase/auth";
@@ -33,6 +34,7 @@ import {
   where,
   getDocs,
   limit,
+  orderBy,
   type Firestore,
 } from "firebase/firestore";
 
@@ -87,9 +89,15 @@ export type FirebaseProfile = {
   bio: string;
   photoData: string | null;
   area: string;
+  /** Task 37: always null (exact coordinates are never stored). */
   lat: number | null;
   lng: number | null;
   searchRadiusKm: number;
+  /** Task 37: rounded ~1 km area (6-char geohash), the only location others can read. */
+  geohash?: string | null;
+  country?: string | null;
+  hideDistance?: boolean;
+  hideNearby?: boolean;
   phone?: string;
   hobbies?: string[];
   smoke?: string;
@@ -121,6 +129,13 @@ export async function firebaseSignIn(email: string, password: string) {
   if (!a) throw new Error("Firebase is not configured yet.");
   const cred = await signInWithEmailAndPassword(a, email.trim(), password);
   return cred.user;
+}
+
+/** Task 47: password reset email (free on Spark). Throws Firebase errors (code: auth/...). */
+export async function firebaseSendPasswordReset(email: string) {
+  const a = getFirebaseAuth();
+  if (!a) throw new Error("Firebase is not configured yet.");
+  await sendPasswordResetEmail(a, email.trim());
 }
 
 export async function firebaseSignOut() {
@@ -179,6 +194,9 @@ export async function saveFirebaseProfile(
     ref,
     {
       ...profile,
+      // Task 37: never send exact coordinates (also clears old ones).
+      lat: null,
+      lng: null,
       // Avoid huge base64 photos in free tier if very large
       photoData:
         profile.photoData && profile.photoData.length > 400_000
@@ -191,7 +209,15 @@ export async function saveFirebaseProfile(
 }
 
 /** Update a few fields of my existing profile doc (no-op if it doesn't exist yet). */
-export async function updateMyFirebaseProfile(fields: { lastActiveAt?: number; status?: string }): Promise<void> {
+export async function updateMyFirebaseProfile(fields: {
+  lastActiveAt?: number;
+  status?: string;
+  geohash?: string | null;
+  country?: string | null;
+  area?: string;
+  hideDistance?: boolean;
+  hideNearby?: boolean;
+}): Promise<void> {
   const firestore = getFirebaseDb();
   const uid = getFirebaseCurrentUser()?.uid;
   if (!firestore || !uid) return;
@@ -242,6 +268,33 @@ export async function listFirebaseProfilesNearby(opts: {
     rows.push(p);
   });
   return rows;
+}
+
+/**
+ * Task 37: people by rounded area (free Spark plan: plain range queries on `geohash`).
+ * near: the 3x3 geohash cells around me (up to 9 small queries), filtered by distance later.
+ * country: same `country` code. world: most recently active.
+ */
+export async function listFirebaseProfilesByScope(
+  scope: { kind: "near"; prefixes: string[] } | { kind: "country"; country: string } | { kind: "world" },
+  limitEach = 40,
+): Promise<FirebaseProfile[]> {
+  const firestore = getFirebaseDb();
+  if (!firestore) return [];
+  const col = collection(firestore, PROFILES);
+  const queries =
+    scope.kind === "near"
+      ? scope.prefixes.map((p) => query(col, where("geohash", ">=", p), where("geohash", "<", p + "~"), limit(limitEach)))
+      : scope.kind === "country"
+        ? [query(col, where("country", "==", scope.country), limit(100))]
+        : [query(col, orderBy("lastActiveAt", "desc"), limit(100))];
+  const snaps = await Promise.all(queries.map((q) => getDocs(q)));
+  const seen = new Map<string, FirebaseProfile>();
+  for (const snap of snaps) snap.forEach((d) => {
+    const p = d.data() as FirebaseProfile;
+    if (p?.userId) seen.set(p.userId, p);
+  });
+  return [...seen.values()];
 }
 
 /** Suggested Firestore rules (paste in Firebase Console → Firestore → Rules) */

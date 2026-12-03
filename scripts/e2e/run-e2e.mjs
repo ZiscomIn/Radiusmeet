@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, dailyfree, chatsync, auth, profile, discover, chat, paywall, gifts, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
+ * Suites: presence, dailyfree, chatsync, auth, profile, discover, radius, chat, paywall, gifts, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -464,6 +464,116 @@ const suites = {
     if (firstOffline >= 0) assert(d.people.slice(firstOffline).every((p) => !p.online), "online people not sorted first");
   },
 
+  // Task 37: radius search. Rounded ~1 km areas only, rounded distances, women's privacy options,
+  // Worldwide + travel mode from Silver up, "Widen to 25 km?", men <-> women only.
+  async radius(page) {
+    const place = async (email, gender, lat, lng, prefs = {}) => {
+      await freshUser(page, { email, gender, seeking: gender === "man" ? "women" : "men" });
+      return inApp(page, async ({ store, arg }) => {
+        const geo = await import("/src/lib/geo.ts");
+        store.setLocalLocationPrefs({ geohash: geo.encodeGeohash(arg.lat, arg.lng), country: arg.country, area: arg.area, ...arg.prefs });
+        return store.getSessionUserId();
+      }, { lat, lng, prefs, country: lat > 40 ? "GB" : "IN", area: lat > 40 ? "London" : lat < 20 ? "Mumbai" : "Delhi" });
+    };
+    const ids = {
+      w1: await place("rw1@t.io", "woman", 28.615, 77.21, { hideNearby: true }), // ~0.5 km, hides from <2 km
+      w2: await place("rw2@t.io", "woman", 28.68, 77.21, { hideDistance: true }), // ~8 km, city only
+      w5: await place("rw5@t.io", "woman", 28.655, 77.21), // ~5 km
+      w3: await place("rw3@t.io", "woman", 19.08, 72.88), // Mumbai
+      w4: await place("rw4@t.io", "woman", 51.51, -0.13), // London
+      m1: await place("rm1@t.io", "man", 28.611, 77.211), // a man next door: never shown to a man
+    };
+    await place("rme@t.io", "man", 28.61, 77.21);
+    const r = await inApp(page, async ({ api, store, arg }) => {
+      const ids = arg;
+      const at = async (radius) => {
+        const d = await api.listDiscover({ data: { radius } });
+        return { radius: d.radius, ids: d.people.map((p) => p.id), people: d.people, suggestWiden: d.suggestWiden, n: d.people.length };
+      };
+      const r10 = await at(10), r2 = await at(2), country = await at("country");
+      const worldLocked = api.setDiscoverRadius({ data: { radius: "world" } });
+      const worldAsFree = await at("world");
+      const travelLocked = await api.setLocationSettings({ data: { travelCity: "London" } });
+      const menHide = await api.setLocationSettings({ data: { hideDistance: true, hideNearby: true } });
+      const meP = store.getProfile();
+      store.setLocalAdminFlag?.(true);
+      const p = store.getProfile();
+      if (!p.isAdmin) store.saveLocalProfile({ ...p, isAdmin: true });
+      const world = await at("world");
+      const travel = await api.setLocationSettings({ data: { travelCity: "London" } });
+      const travel10 = await at(10);
+      await api.setLocationSettings({ data: { travelCity: null } });
+      // Exact coordinates are dropped on save.
+      store.saveLocalProfile({ ...store.getProfile(), lat: 28.613912, lng: 77.209023 });
+      const saved = store.getProfile();
+      const raw = localStorage.getItem(Object.keys(localStorage).find((k) => localStorage.getItem(k)?.includes(saved.userId) && localStorage.getItem(k)?.includes("geohash")) ?? "") ?? "";
+      return {
+        r10, r2, country, worldLocked, worldAsFree, travelLocked, menHide, menStored: [meP.hideDistance, meP.hideNearby],
+        world, travel, travel10, savedLat: saved.lat, savedHash: saved.geohash, rawHasExact: raw.includes("28.613912"), ids,
+      };
+    }, ids);
+    const lbl = (res, id) => res.people.find((p) => p.id === id);
+    assert(!r.r10.ids.includes(r.ids.w1), "a woman hiding from people within 2 km was shown");
+    assert(r.r10.ids.includes(r.ids.w2) && lbl(r.r10, r.ids.w2).distanceLabel == null, "hide distance: should show city only");
+    assert(lbl(r.r10, r.ids.w2).area === "Delhi", "city should still be shown when distance is hidden");
+    assert(r.r10.ids.includes(r.ids.w5) && /^About [4-6] km away$/.test(lbl(r.r10, r.ids.w5).distanceLabel), `rounded distance wrong: ${lbl(r.r10, r.ids.w5)?.distanceLabel}`);
+    assert(!r.r10.ids.includes(r.ids.w3) && !r.r10.ids.includes(r.ids.w4), "10 km should not include other cities");
+    assert(!r.r10.ids.includes(r.ids.m1) && r.r10.people.every((p) => p.gender === "woman"), "men <-> women only broken");
+    assert(r.r10.people.every((p) => p.distanceLabel == null || /^(Under 2 km away|About \d+ km away)$/.test(p.distanceLabel)), "distance label not rounded");
+    assert(r.r10.people.every((p) => p.distanceKm == null || p.distanceKm <= 10), "someone beyond 10 km in a 10 km search");
+    assert(!r.r2.ids.includes(r.ids.w5), "2 km search includes someone ~5 km away");
+    assert(r.r2.suggestWiden === r.r2.n < 5, "Widen to 25 km offer wrong");
+    assert(r.country.ids.includes(r.ids.w3) && !r.country.ids.includes(r.ids.w4), "My country scope wrong");
+    assert(!r.worldLocked.ok && r.worldAsFree.radius === "country", "Worldwide should need Silver");
+    assert(!r.travelLocked.ok, "travel mode should need Silver");
+    assert(r.menStored.join() === "false,false", "hide options should be women only");
+    assert(r.world.radius === "world" && r.world.ids.includes(r.ids.w4), "Worldwide (Silver+) should include London");
+    assert(r.travel.ok && r.travel10.ids.includes(r.ids.w4) && !r.travel10.ids.includes(r.ids.w5), "travel mode should search around London");
+    assert(r.savedLat === null && /^[0-9b-hjkmnp-z]{6}$/.test(r.savedHash) && !r.rawHasExact, "exact coordinates were stored");
+
+    // UI: radius picker + widen offer
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("radius-picker").waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    // The first click can land before hydration: retry until the choice is shown as picked.
+    for (let k = 0; k < 10; k++) {
+      await page.locator('[data-radius="2"]').click();
+      if (await page.locator('[data-radius="2"][aria-pressed="true"]').waitFor({ timeout: 1500 }).then(() => true, () => false)) break;
+    }
+    await page.locator('[data-radius="2"][aria-pressed="true"]').waitFor({ timeout: 10000 });
+    if (await page.getByTestId("widen-offer").isVisible().catch(() => false)) {
+      await page.getByRole("button", { name: /Widen to 25 km/ }).click();
+      await page.locator('[data-radius="25"][aria-pressed="true"]').waitFor({ timeout: 10000 });
+    }
+    const dist = await page.getByTestId("discover-distance").allInnerTexts();
+    assert(dist.every((t) => !/\d\.\d/.test(t)), "UI shows an exact distance");
+
+    // UI: ask once, with a reason; Allow stores only the rounded area.
+    await page.context().grantPermissions(["geolocation"]);
+    await page.context().setGeolocation({ latitude: 12.9716, longitude: 77.5946 });
+    await freshUser(page, { email: "rask@t.io", gender: "woman", seeking: "men" });
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("location-ask").waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    assert(/rounded ~1 km/.test(await page.getByTestId("location-ask").innerText()), "location ask has no reason");
+    await page.getByRole("button", { name: "Allow location" }).click();
+    await page.getByTestId("location-ask").waitFor({ state: "detached", timeout: 15000 });
+    const after = await inApp(page, async ({ store }) => {
+      const p = store.getProfile();
+      return { lat: p.lat, hash: p.geohash, country: p.country, consent: localStorage.getItem("radiusmeet.locationConsent.v1") };
+    });
+    assert(after.lat === null && /^tdr1/.test(after.hash || "") && after.country === "IN" && after.consent === "granted", `allow location wrong: ${JSON.stringify(after)}`);
+    // Women's privacy toggles on the profile page.
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("hide-distance").check();
+    await page.waitForFunction(async () => {
+      const s = await import("/src/lib/local-store.ts");
+      return s.getProfile()?.hideDistance === true;
+    }, null, { timeout: 10000 });
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("locationOk()"), "rules: profile location check missing");
+  },
+
   async chat(page) {
     await freshUser(page, { email: "chat@t.io" });
     const { conversationId } = await openSampleChat(page);
@@ -869,6 +979,70 @@ const suites = {
     assert(r.delta === 0, `signed-out purchase granted ${r.delta} credits locally`);
     assert(r.consumed.length === 0, "signed-out purchase was consumed");
     assert(r.pending.includes("tok-out-radiusmeet_credits_starter"), "signed-out purchase not kept in the pending queue");
+  },
+
+  async forgotPassword(page) {
+    // Task 47: "Forgot password?" on login. Firebase calls are mocked (no real email is sent).
+    await page.goto(`${BASE}/login`);
+    await page.getByText("RadiusMeet").first().waitFor();
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByTestId("forgot-open").click();
+    await page.getByTestId("forgot-panel").waitFor();
+    if (await page.getByTestId("forgot-local-note").count()) {
+      assert(/online account/i.test(await page.getByTestId("forgot-local-note").innerText()), "local note wrong");
+      return;
+    }
+    let calls = 0;
+    let reply = { status: 400, body: { error: { code: 400, message: "EMAIL_NOT_FOUND" } } };
+    await page.route(/identitytoolkit\.googleapis\.com\/.*sendOobCode/, async (route) => {
+      calls++;
+      if (reply === "offline") return route.abort("internetdisconnected");
+      await route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) });
+    });
+    const send = page.getByTestId("forgot-send");
+    const msg = async () => { await page.getByTestId("forgot-msg").waitFor(); return page.getByTestId("forgot-msg").innerText(); };
+    const NEUTRAL = /If an account exists for this email, we've sent a reset link/;
+    // invalid email: caught before any network call
+    await page.getByTestId("forgot-email").fill("not-an-email");
+    await send.click();
+    assert(/valid email/i.test(await msg()) && calls === 0, "invalid email not caught");
+    // offline
+    reply = "offline";
+    await page.getByTestId("forgot-email").fill("someone@t.io");
+    await send.click();
+    await page.waitForFunction(() => /offline/i.test(document.querySelector('[data-testid="forgot-msg"]')?.textContent || ""), null, { timeout: 10000 });
+    // too many requests
+    reply = { status: 400, body: { error: { code: 400, message: "TOO_MANY_ATTEMPTS_TRY_LATER" } } };
+    await send.click();
+    await page.waitForFunction(() => /too many/i.test(document.querySelector('[data-testid="forgot-msg"]')?.textContent || ""), null, { timeout: 10000 });
+    assert(await send.isDisabled(), "cooldown not applied after too-many-requests");
+    // unknown email -> neutral message (no hint) + cooldown
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    reply = { status: 400, body: { error: { code: 400, message: "EMAIL_NOT_FOUND" } } };
+    const r1 = await inApp(page, async () => {
+      const api = await import("/src/lib/local-api.ts");
+      return api.requestPasswordReset("nobody@t.io");
+    });
+    assert(r1.ok && NEUTRAL.test(r1.message), "unknown email should get the neutral message: " + JSON.stringify(r1));
+    // known email -> exactly the same message
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    reply = { status: 200, body: { email: "someone@t.io" } };
+    const r2 = await inApp(page, async () => (await import("/src/lib/local-api.ts")).requestPasswordReset("someone@t.io"));
+    assert(r2.ok && r2.message === r1.message, "known and unknown emails must get the same message");
+    const r3 = await inApp(page, async () => (await import("/src/lib/local-api.ts")).requestPasswordReset("someone@t.io"));
+    assert(!r3.ok && /wait \d+ s/.test(r3.error), "cooldown should block a second request: " + JSON.stringify(r3));
+    // UI path: success message + countdown button
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    await page.reload();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByTestId("forgot-open").click();
+    await page.getByTestId("forgot-email").fill("someone@t.io");
+    await page.getByTestId("forgot-send").click();
+    assert(NEUTRAL.test(await msg()), "UI did not show the neutral message");
+    assert(/Send again in \d+ s/.test(await page.getByTestId("forgot-send").innerText()), "UI cooldown countdown missing");
+    await page.unroute(/identitytoolkit/);
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
   },
 
   async paymentReview(page) {
