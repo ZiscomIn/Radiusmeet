@@ -85,11 +85,66 @@ export type NativeBilling = {
   listUnconsumed?: () => Promise<Array<{ purchaseToken: string; productId: string }>>;
 };
 
+type NativeIface = Record<string, (...args: string[]) => void>;
+type BillingWindow = {
+  RadiusMeetBilling?: NativeBilling;
+  RadiusMeetBillingNative?: NativeIface;
+  __rmBillingResolve?: (id: string, data: unknown) => void;
+  __rmBillingReject?: (id: string, msg: string) => void;
+  Capacitor?: { isNativePlatform?: () => boolean };
+};
+
+/** True inside the Capacitor Android/iOS app (never use the sandbox grant there, BUG-026). */
+export function isNativeApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const w = window as unknown as BillingWindow;
+  try {
+    return !!w.Capacitor?.isNativePlatform?.();
+  } catch {
+    return false;
+  }
+}
+
+/** Wrap the Java JS interface (android BillingBridge.java) in Promises as window.RadiusMeetBilling. */
+function installFromNativeInterface(w: BillingWindow): NativeBilling | null {
+  const n = w.RadiusMeetBillingNative;
+  if (!n) return null;
+  const pending: Record<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }> = {};
+  w.__rmBillingResolve = (id, data) => {
+    pending[id]?.resolve(data);
+    delete pending[id];
+  };
+  w.__rmBillingReject = (id, msg) => {
+    pending[id]?.reject(new Error(msg || "error"));
+    delete pending[id];
+  };
+  const call = <T,>(method: string, args: string[]) =>
+    new Promise<T>((resolve, reject) => {
+      const id = `cb_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+      pending[id] = { resolve: resolve as (v: unknown) => void, reject };
+      try {
+        n[method](...args, id);
+      } catch (e) {
+        delete pending[id];
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  const bridge: NativeBilling = {
+    purchase: (productId) => call("purchase", [productId]),
+    consume: (token) => call("consume", [token]),
+    listUnconsumed: () => call("listUnconsumed", []),
+  };
+  w.RadiusMeetBilling = bridge;
+  return bridge;
+}
+
 export function getNativeBilling(): NativeBilling | null {
   if (typeof window === "undefined") return null;
-  const w = window as unknown as { RadiusMeetBilling?: NativeBilling };
-  return w.RadiusMeetBilling ?? null;
+  const w = window as unknown as BillingWindow;
+  return w.RadiusMeetBilling ?? installFromNativeInterface(w);
 }
+
+export const PURCHASES_UNAVAILABLE = "Purchases unavailable";
 
 /** Consume a Play purchase after the credits were granted. Errors are swallowed (retry later). */
 export async function consumeNativePurchase(purchaseToken: string): Promise<boolean> {
@@ -133,6 +188,11 @@ export async function purchasePack(packId: PackId): Promise<PurchaseResult> {
       if (/cancel/i.test(msg)) return { ok: false, reason: "cancelled", message: msg };
       return { ok: false, reason: "error", message: msg };
     }
+  }
+
+  // Native app without the Play bridge: never hand out free credits (BUG-026)
+  if (isNativeApp()) {
+    return { ok: false, reason: "unavailable", message: PURCHASES_UNAVAILABLE };
   }
 
   // Sandbox (web preview / before Android bridge is wired)

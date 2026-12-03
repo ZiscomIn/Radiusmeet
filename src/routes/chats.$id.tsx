@@ -82,17 +82,20 @@ function Thread() {
       await refresh(); // show user's message immediately
 
       // Realistic typing delay for sample peers (online = fast, offline = few minutes)
+      // Scheduled outside the mutation so Send unlocks once the message is saved (BUG-028).
       if (res.willReply) {
         const peerId = q.data?.peerId ?? "";
-        const timing = peerId
-          ? getSampleReplyTiming(peerId)
-          : { waitBeforeTypingMs: 1000, typingMs: 2000, online: false };
-        await new Promise((r) => setTimeout(r, timing.waitBeforeTypingMs));
-        setIsPeerTyping(true);
-        await new Promise((r) => setTimeout(r, timing.typingMs));
-        await deliverSampleReply({ data: { conversationId: id } });
-        setIsPeerTyping(false);
-        await refresh();
+        void (async () => {
+          const timing = peerId
+            ? await getSampleReplyTiming(peerId)
+            : { waitBeforeTypingMs: 1000, typingMs: 2000, online: false };
+          await new Promise((r) => setTimeout(r, timing.waitBeforeTypingMs));
+          setIsPeerTyping(true);
+          await new Promise((r) => setTimeout(r, timing.typingMs));
+          await deliverSampleReply({ data: { conversationId: id } });
+          setIsPeerTyping(false);
+          await refresh();
+        })();
       }
     },
   });

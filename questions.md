@@ -11,7 +11,7 @@ Things only you can do or decide. Tick them off (`[x]`) when done, or write your
 - [ ] On a real phone, check by hand: buy a pack, cancel a purchase, and a video call between 2 phones.
 
 ### Phone testing
-- [ ] Install **JDK 21** (the Android build needs it; only JDK 17 is on this PC). Say "install it" and I'll run `winget install EclipseAdoptium.Temurin.21.JDK` and point the project at it.
+- [ ] On the Redmi: Settings → Additional settings → Developer options → turn on **"USB debugging (Security settings)"** (MIUI asks you to sign in to a Mi account). This lets the tester tap buttons and Allow/Deny camera permission by itself. Otherwise, tap Allow on the camera dialog when the tester asks.
 
 ### Setup (free only)
 - [ ] On this PC: `firebase login` (free). Then I deploy the security rules for you (the free Spark plan allows it). Without them, chats between real members show "Not delivered".
@@ -30,18 +30,10 @@ Write your answer after **Answer:**.
    - **Suggestion:** tell me the folder of the other game on this PC (or its name/engine) and I'll check exactly how it works and copy the free approach. For RadiusMeet I'd still check purchases somewhere, because tokens here are worth real money (girls withdraw them). The cheapest safe option is the free **Cloudflare Workers** plan (no card), which also keeps hackers from faking earnings.
    - **Answer:**
 
-2. **Pricing and Google's 15%: don't add a fake "taxes and fees" line.** Labelling part of the price as "taxes" when it isn't is misleading, and it's against Google Play's rules and consumer law. Real taxes (GST in India) are already added and shown by Google itself on the payment screen.
-   - **Suggestion:** set the pack prices so they already cover Google's 15% (e.g. 40 tokens for $4.99, as now). The buyer sees one honest price, and you keep 85%. Girls (and boys) earn 10% of **your** share (after the 15%), as you said. No extra fee line.
+2. **Pack prices in India:** you said 40 tokens for $4.99 (about ₹450) is too much. Google Play lets you set a **separate price for each country**, so India can be cheaper without changing other countries.
+   - **Suggestion:** India: 40 tokens ₹149, 120 tokens ₹349, 300 tokens ₹749. Other countries stay $4.99 / $9.99 / $19.99. Same tokens everywhere, only the price differs. No fake fee line; Google adds GST itself. Girls' 10% is worked out from what was actually paid (after Google's 15%), so earnings stay fair. OK, or do you want other ₹ prices?
    - **Answer:**
 
 3. **Paying girls in India:** PayPal **doesn't allow payments between two Indian PayPal accounts** (it stopped domestic payments in India in 2021). So PayPal works only for girls in other countries.
    - **Suggestion:** for India, pay by **UPI** by hand from your phone using the "Ready to pay" list (free, instant); add an automatic UPI payout service later (Razorpay/Cashfree Payouts need a business KYC). PayPal Payouts for girls abroad. Safety against hackers: money is **never sent automatically**. Auto-approval only moves a request into "Ready to pay", and you press Pay. Each payout also needs a verified phone and email, a payout account that can't be changed within 7 days of a withdraw, and records that match.
-   - **Answer:**
-
-4. **Star profile: how should it look so girls trust it?** You don't want it to look like an "admin" or an odd one out.
-   - **Suggestion:** make ⭐ **Star** mean **"Featured profile: verified identity and highly rated"**, not "member" or "official". Then:
-     - you get it, and later real users can earn it too (verified + good ratings + active), so it looks like an achievement girls want to chat with, not a staff account;
-     - **don't** put "chat with Star profiles is free" on the payment page (it would mark it as special and, if other users earn Star, it can't stay free). Keep your free chatting as a hidden admin perk (from idea 7);
-     - the Terms say in general: "Earnings come only from paid chats, gifts and calls; free messages and promotional chats don't earn". That's honest and doesn't single you out;
-     - the Star badge is gold, and Star profiles are shown first in Discover.
    - **Answer:**

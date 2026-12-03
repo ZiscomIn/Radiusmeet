@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isNativeApp } from "@/lib/billing";
 
 /** Task 29: random pose, so an old photo can't be used. */
 export const SELFIE_POSES = [
@@ -44,7 +45,13 @@ export function SelfieCapture({ onCapture, busy }: { onCapture: (data: string, p
         }
         setReady(true);
       })
-      .catch(() => setError("Allow the camera to take your selfie."));
+      .catch(() =>
+        setError(
+          isNativeApp()
+            ? "Allow the camera in app settings (Settings → Apps → RadiusMeet → Permissions) to take your selfie."
+            : "Allow the camera to take your selfie.",
+        ),
+      );
     return () => {
       stopped = true;
       stream?.getTracks().forEach((t) => t.stop());

@@ -29,6 +29,7 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [x] Convert earnings to tokens at the buyer price
 - [ ] Daily login reward (works without the backend; hidden in the live build until the free server): 2 credits/day for men, +5 for a 7-day streak
 - [x] Badges: Bronze / Silver / Gold / Diamond + ⭐ Star (pack bonus only without the backend for now)
+- [ ] ⭐ Star as a "Featured profile" (verified + highly rated; real users can earn it later)
 
 ## Sign-up & verification
 - [ ] Phone number verification (SMS code)

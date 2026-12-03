@@ -110,6 +110,8 @@ import {
   type SpenderBadge,
 } from "@/lib/economy";
 import { remoteChat, remoteChatUid } from "@/lib/chat-remote";
+// e2e: reach chat-remote through the app's own module graph (BUG-032).
+export { __setRemoteChatImpl, conversationIdFor } from "@/lib/chat-remote";
 import { isAdminEmail, isAdminPhone } from "@/lib/admin";
 import {
   CREDIT_PACKS,
@@ -590,40 +592,63 @@ export async function saveProfile(args: {
   });
 
   if (isFirebaseConfigured()) {
-    const fbUser = getFirebaseCurrentUser();
-    const userId = fbUser?.uid ?? local.userId;
     try {
-      await saveFirebaseProfile({
-        userId,
-        email: d.email.trim(),
-        displayName: local.displayName,
-        age: local.age,
-        gender: local.gender,
-        seeking: local.seeking,
-        bio: local.bio,
-        photoData: local.photoData,
-        area: local.area,
-        lat: local.lat,
-        lng: local.lng,
-        searchRadiusKm: local.searchRadiusKm,
-        phone: local.phone,
-        hobbies: local.hobbies,
-        smoke: local.smoke,
-        drink: local.drink,
-        photosCount: local.photos.length,
-        isAdmin: admin,
-        creditsSpent: 0,
-        creditsEarned: 0,
-        lastActiveAt: Date.now(),
-        ...(local.status ? { status: local.status } : {}),
-        ...(admin ? {} : { badge: getBadge(local.userId).badge }),
-      } as any);
+      await uploadProfileToFirebase(local, admin);
     } catch (err) {
       console.warn("Firebase profile sync failed (local profile still saved):", err);
     }
   }
 
   return { ok: true as const };
+}
+
+/** Upload my local profile to Firestore (setup, and again after the email is verified). */
+async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getProfile>>, admin: boolean) {
+  const fbUser = getFirebaseCurrentUser();
+  const userId = fbUser?.uid ?? local.userId;
+  await saveFirebaseProfile({
+    userId,
+    email: local.email,
+    displayName: local.displayName,
+    age: local.age,
+    gender: local.gender,
+    seeking: local.seeking,
+    bio: local.bio,
+    photoData: local.photoData,
+    area: local.area,
+    lat: local.lat,
+    lng: local.lng,
+    searchRadiusKm: local.searchRadiusKm,
+    phone: local.phone,
+    hobbies: local.hobbies,
+    smoke: local.smoke,
+    drink: local.drink,
+    photosCount: local.photos.length,
+    isAdmin: admin,
+    creditsSpent: 0,
+    creditsEarned: 0,
+    lastActiveAt: Date.now(),
+    ...(local.status ? { status: local.status } : {}),
+    ...(admin ? {} : { badge: getBadge(local.userId).badge }),
+  } as any);
+}
+
+/**
+ * After "I verified my email": Firestore refused the profile and selfie while the email was
+ * unverified, so upload them again now (the ID token was refreshed by recheckEmailVerified).
+ */
+export async function resyncAfterEmailVerified() {
+  if (!isFirebaseConfigured() || !getFirebaseCurrentUser()) return;
+  const local = getProfile();
+  if (!local || !local.displayName) return;
+  await uploadProfileToFirebase(local, Boolean(local.isAdmin)).catch((e) =>
+    console.warn("profile re-sync after email verification failed", e),
+  );
+  if (local.selfie) {
+    await batch3Remote()
+      .saveSelfie(local.selfie.data, local.selfie.pose)
+      .catch((e) => console.warn("selfie re-sync after email verification failed", e));
+  }
 }
 
 // ---------- online status (task 7d) + user status (task 13) ----------
@@ -1422,7 +1447,8 @@ export async function unlockChatMessage(args: { data: { messageId: number } }) {
 }
 
 export type CallKind = "video" | "audio";
-export type CallOutcome = "no_answer" | "cancelled" | "ended";
+/** no_media: camera/mic could not start, the connect fee is refunded (BUG-027). */
+export type CallOutcome = "no_answer" | "cancelled" | "ended" | "no_media";
 
 function callRates(kind: CallKind) {
   return kind === "audio"
@@ -1588,7 +1614,7 @@ export async function endVideoCall(args: {
 
   let body: string;
   let refunded = 0;
-  if (outcome === "no_answer") {
+  if (outcome === "no_answer" || outcome === "no_media") {
     if (pending != null && fee > 0) {
       refundCredits(fee);
       refunded = fee;
@@ -1601,7 +1627,12 @@ export async function endVideoCall(args: {
         });
       }
     }
-    body = refunded > 0
+    if (outcome === "no_media") {
+      const what = kind === "audio" ? "microphone" : "camera/microphone";
+      body = refunded > 0
+        ? `${icon} ${callName} didn't start (no ${what} access) · ${plural(refunded)} refunded`
+        : `${icon} ${callName} didn't start (no ${what} access)`;
+    } else body = refunded > 0
       ? `${icon} No answer${peer} · rang ${dur} · ${plural(refunded)} refunded`
       : `${icon} No answer${peer} · rang ${dur}`;
   } else if (outcome === "cancelled") {

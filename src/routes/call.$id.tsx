@@ -14,6 +14,7 @@ import {
   type CallOutcome,
 } from "@/lib/local-api";
 import { ECONOMY } from "@/lib/economy";
+import { isNativeApp } from "@/lib/billing";
 import {
   answerIncomingCall,
   realCallUid,
@@ -271,11 +272,41 @@ function Call() {
         setCameraReady(true);
         if (!cancelled) void connectReal(stream);
       } catch {
+        if (cancelled) return;
         setCameraError(
-          audioOnly
-            ? "Allow microphone access (browser address bar → site settings)."
-            : "Allow camera access (browser address bar → site settings). Works best on phone or Chrome/Edge.",
+          isNativeApp()
+            ? audioOnly
+              ? "Allow the microphone in app settings (Settings → Apps → RadiusMeet → Permissions)."
+              : "Allow the camera and microphone in app settings (Settings → Apps → RadiusMeet → Permissions)."
+            : audioOnly
+              ? "Allow microphone access (browser address bar → site settings)."
+              : "Allow camera access (browser address bar → site settings). Works best on phone or Chrome/Edge.",
         );
+        // No media stream: stop ringing and refund the connect fee (BUG-027).
+        if (!endedRef.current) {
+          endedRef.current = true;
+          setEnding(true);
+          setPhase("ended");
+          void sessionRef.current?.hangUp(isCallee ? "ended" : "cancelled");
+          void endVideoCall({
+            data: {
+              conversationId: id,
+              durationSeconds: 0,
+              creditsUsed: 0,
+              peerName: q.data?.peer?.name,
+              outcome: isCallee ? "ended" : "no_media",
+              kind: callKind,
+            },
+          }).then(() => {
+            void qc.invalidateQueries({ queryKey: ["chat", id] });
+            void qc.invalidateQueries({ queryKey: ["me"] });
+            void qc.invalidateQueries({ queryKey: ["inbox"] });
+            // Leave the error on screen a moment, then back to the chat (summary message there).
+            setTimeout(() => {
+              if (!cancelled) void navigate({ to: "/chats/$id", params: { id } });
+            }, 4000);
+          });
+        }
       }
     })();
     return () => {

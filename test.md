@@ -5,37 +5,33 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-03 (run 7, re-check BUG-025, local mode on dev server :8082) — 21 suites: 21 PASS · test:rules 31/31 PASS
-Phone (Redmi Note 8 Pro): NOT RUN. Real Play charges / Firebase Functions not provable from a browser (Play bridge mocked).
-Backend-on run (`npm run e2e:backend`, VITE_RADIUSMEET_BACKEND=on, Firebase not deployed): 21/21 PASS incl. payment (BUG-025 test fix confirmed). Note: the :8080 dev server serves stale code (chatsync fails there, duplicate module copies) — environment issue, not an app bug; tests run against fresh :8082.
-| Suite | Result | Notes |
+## Last run: 2026-12-03 (run 11, recheck BUG-030..032 on Redmi Note 8 Pro + browser suites)
+Fresh `cap:build` + `assembleDebug`, installed over the debug app (adb cipzvgfa49g6wgoj), driven over WebView DevTools. Phone test session was set up by editing the local store (copied a test profile), since adb taps are blocked on MIUI.
+| Area | Result | Notes |
 |---|---|---|
-| presence | PASS | |
-| dailyfree | PASS | |
-| chatsync | PASS | |
-| auth | PASS | |
-| profile | PASS | |
-| discover | PASS | |
-| chat | PASS | |
-| paywall | PASS | |
-| gifts | PASS | |
-| video | PASS | |
-| audio | PASS | |
-| webrtc | PASS | |
-| payment | PASS | backend-on: FAIL, test-only (BUG-025) |
-| paymentSignedOut | PASS | BUG-022/023 |
-| paymentReview | PASS | BUG-024 |
-| earnings | PASS | |
-| admin | PASS | |
-| isolation | PASS | |
-| safety | PASS | |
-| rating | PASS | |
-| ui | PASS | |
+| build/install | PASS | cap:build + assembleDebug + install OK |
+| wallet sheet error (BUG-030, phone) | PASS | Buy with Play -> "This pack isn't available right now, try again later." inside the sheet; Cancel closes the sheet and clears it; balance unchanged (210), no free credits |
+| wallet connect-fee text (BUG-030) | PASS | "If nobody answers or the video never connects, the connect fee is refunded." |
+| verify-email Sign out (BUG-031, phone) | PASS | Sign out -> /login, session cleared |
+| e2e own fresh server (BUG-032) | PASS 21/21 (WARN) | 1st try aborted before any suite: "App not reachable" right after "own dev server on ..." (BUG-033); 2nd try 21/21 incl. chatsync |
+| e2e:backend | PASS 21/21 | |
+| test:rules | PASS 31/31 | |
+| linked: login/sign-up gate, ban screen, chats, chatsync, paywall, calls/refunds, payment | PASS | covered by auth, safety, chat, chatsync, paywall, video, audio, webrtc, rating, payment* suites |
 
 ## Open bugs (newest first)
 
 
+
+
 ## Fixed
+- [x] **BUG-033** (LOW, test-only, fixed 2026-12-03) `scripts/e2e/run-e2e.mjs`: `startOwnServer` polls `/login` and needs 3 good checks in a row (or a 200 after a good check) before use; the pre-suite reachability check retries for ~15 s.
+- [x] **BUG-032** (LOW, test-only, fixed 2026-12-03) `src/lib/local-api.ts` re-exports `__setRemoteChatImpl`/`conversationIdFor`; `chatsync` uses them via `api` (same module instance as the app). `scripts/e2e/run-e2e.mjs` without `E2E_BASE_URL` starts its own fresh dev server on a free port and stops only that one; `ui` suite waits up to 15 s for a route to paint.
+- [x] **BUG-031** (LOW, fixed 2026-12-03) `VerifyEmailScreen` (`src/components/app-gate.tsx`) has a Sign out button (`signOutAll` -> /login, testid `verify-email-signout`).
+- [x] **BUG-030** (MEDIUM, fixed 2026-12-03) `src/routes/wallet.tsx`: purchase errors show inside the confirm sheet; raw Play errors become "This pack isn't available right now, try again later."; cancelled stays quiet; pending/unavailable keep our own wording. Video terms now say the connect fee is refunded if nobody answers or the video never connects.
+- [x] **BUG-029** (LOW, fixed 2026-12-03) `android:screenOrientation="portrait"` on MainActivity (`android/app/src/main/AndroidManifest.xml`).
+- [x] **BUG-028** (MEDIUM, fixed 2026-12-03) `src/routes/chats.$id.tsx` `send.onSuccess`: the sample auto-reply (wait, typing, deliver) runs in a detached async task, so `send.isPending` ends once the message is saved and Send unlocks right away.
+- [x] **BUG-027** (CRITICAL, fixed 2026-12-03, needs phone check) Manifest adds CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS (+ optional camera/mic features); Capacitor's BridgeWebChromeClient.onPermissionRequest then asks at runtime and grants the WebView. In the app, selfie/call errors say "Allow ... in app settings (Settings → Apps → RadiusMeet → Permissions)" (`isNativeApp()`). If the call screen gets no media stream, the call ends with new outcome `no_media`, which refunds the connect fee (`endVideoCall`, `src/lib/local-api.ts`; `src/routes/call.$id.tsx`). Also: "I verified my email" now refreshes the ID token and re-uploads the profile + selfie to Firestore (`resyncAfterEmailVerified`).
+- [x] **BUG-026** (CRITICAL, fixed 2026-12-03, needs phone check) Play Billing wired: `android/app/src/main/java/app/radiusmeet/android/BillingBridge.java` (Java port of the .kt, Capacitor plugin registered in MainActivity before the WebView loads, exposes `RadiusMeetBillingNative`), `com.android.billingclient:billing:7.1.1` in `android/app/build.gradle`; `src/lib/billing.ts` builds the Promise wrapper `window.RadiusMeetBilling` from it. In a native (Capacitor) build without the bridge, `purchasePack` returns `unavailable` "Purchases unavailable" and the wallet disables the buy button; no sandbox grant. `assembleDebug` builds.
 - [x] **BUG-025** (LOW, test-only, fixed 2026-12-03) `payment` suite (`scripts/e2e/run-e2e.mjs`) now branches the native Play part: backend on + signed out expects `pending` and no consume; local mode keeps the `source === "play"` checks. New `npm run e2e:backend` (`scripts/e2e/backend-on.mjs`) runs the full suite on a backend-on server on :8083 and stops it after.
 - [x] **BUG-024** (HIGH, 2026-12-03) `retryPendingPurchases` (`src/lib/local-api.ts`, core in `retryPendingPurchasesWith`) no longer drops purchases the server refuses (permission-denied / invalid-argument / other errors): they stay queued as `needsReview` (error + time, `src/lib/backend.ts`), retry at most once per day, are consumed only when granted, and show in Admin "Payments needing review" (device queue + Firestore `purchases` not yet granted). New e2e `paymentReview` (mocked Play bridge + server).
 - [x] **BUG-023** (2026-12-03) Login intro text follows the mode: Firebase configured = "account saved online", local = "stays on this phone only" (`src/routes/login.tsx`). e2e `paymentSignedOut` checks it.

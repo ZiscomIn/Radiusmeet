@@ -2,7 +2,7 @@
 /**
  * RadiusMeet end-to-end tester.
  *
- * Runs against the dev server (`npm run dev`, default http://127.0.0.1:8080) in a real
+ * Without E2E_BASE_URL it starts its own fresh dev server on a free port (stopped after) in a real
  * Chromium with a FAKE camera + microphone, so video/audio calls can be exercised.
  *
  *   node scripts/e2e/run-e2e.mjs                 # all suites
@@ -18,8 +18,47 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
+import net from "node:net";
+import { spawn, spawnSync } from "node:child_process";
 
-const BASE = (process.env.E2E_BASE_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
+// No E2E_BASE_URL: start our own fresh dev server on a free port and stop only that one (BUG-032).
+let ownServer = null;
+function stopOwnServer() {
+  if (!ownServer || ownServer.exitCode !== null) return;
+  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(ownServer.pid), "/T", "/F"], { stdio: "ignore" });
+  else ownServer.kill("SIGTERM");
+}
+async function startOwnServer() {
+  const port = await new Promise((res, rej) => {
+    const s = net.createServer();
+    s.once("error", rej);
+    s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); });
+  });
+  const root = path.resolve(import.meta.dirname, "../..");
+  const bin = path.join(root, "node_modules", ".bin");
+  const url = `http://127.0.0.1:${port}`;
+  ownServer = spawn(process.execPath, [path.join(root, "scripts/with-app-env.mjs"), "vite", "dev", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    { cwd: root, env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH }, stdio: ["ignore", "pipe", "inherit"] });
+  ownServer.stdout.on("data", (d) => { if (process.env.E2E_SERVER_LOG) process.stdout.write(d); });
+  process.on("exit", stopOwnServer);
+  process.on("SIGINT", () => { stopOwnServer(); process.exit(130); });
+  // BUG-033: Vite can answer once then restart (dep optimizing); need 3 good checks in a row or a 200 on /login.
+  let good = 0;
+  for (let i = 0; i < 120 && ownServer.exitCode === null; i++) {
+    let ok = false, ready = false;
+    try {
+      const r = await fetch(url + "/login");
+      ok = r.status < 500; ready = r.status === 200 && good >= 1;
+    } catch {}
+    good = ok ? good + 1 : 0;
+    if (ready || good >= 3) { console.log(`e2e: own dev server on ${url}`); return url; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  stopOwnServer();
+  console.error("e2e: dev server did not start on " + url);
+  process.exit(1);
+}
+const BASE = (process.env.E2E_BASE_URL || (await startOwnServer())).replace(/\/$/, "");
 const OUT = path.resolve("screenshots/e2e");
 fs.mkdirSync(OUT, { recursive: true });
 const onlyArg = process.argv.find((a) => a.startsWith("--only"));
@@ -267,7 +306,8 @@ const suites = {
     const r = await inApp(
       page,
       async ({ store, api, arg }) => {
-        const rc = await import("/src/lib/chat-remote.ts");
+        // Same module instance local-api uses (a direct import can be a 2nd copy after HMR).
+        const rc = api;
         // In-memory "Firestore" shared by both accounts; `who` = uid of the signed-in device.
         const fsm = { convs: {}, msgs: {}, inboxW: [], msgW: [], sends: 0, who: null };
         const uidOf = { [arg.A]: "uidA", [arg.B]: "uidB" };
@@ -1131,6 +1171,8 @@ const suites = {
       await page.goto(`${BASE}${r}`);
       await page.waitForLoadState("networkidle").catch(() => {});
       await page.waitForTimeout(800);
+      // A fresh server can still be compiling the route: give it time to paint.
+      await page.waitForFunction(() => document.body.innerText.trim().length > 20, null, { timeout: 15000 }).catch(() => {});
       const text = (await page.locator("body").innerText()).trim();
       await page.screenshot({ path: path.join(OUT, `route${r.replace(/\//g, "_")}.png`) });
       assert(text.length > 20, `${r} rendered blank`);
@@ -1149,7 +1191,11 @@ const browser = await chromium.launch({
   args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
 });
 try {
-  const probe = await fetch(BASE).catch(() => null);
+  let probe = null; // BUG-033: retry for ~15 s
+  for (let i = 0; i < 15 && !probe; i++) {
+    probe = await fetch(BASE).catch(() => null);
+    if (!probe) await new Promise((r) => setTimeout(r, 1000));
+  }
   if (!probe) throw new Error(`App not reachable at ${BASE}. Start it with: npm run dev`);
 
   for (const [name, fn] of Object.entries(suites)) {

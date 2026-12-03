@@ -7,6 +7,7 @@ import {
   getSessionUserId,
   heartbeatPresence,
   recheckEmailVerified,
+  resyncAfterEmailVerified,
   resendVerificationEmail,
   signOutAll,
 } from "@/lib/local-api";
@@ -95,7 +96,12 @@ export function AppGate({ children }: { children: React.ReactNode }) {
   }
   // Task 31: verify the email first (Firebase accounts only).
   if (me.data?.needs_email_verification && pathname !== "/setup") {
-    return <VerifyEmailScreen onDone={() => void qc.invalidateQueries({ queryKey: ["me"] })} />;
+    return <VerifyEmailScreen
+        onDone={() => void qc.invalidateQueries({ queryKey: ["me"] })}
+        onSignOut={() => {
+          void signOutAll().then(() => { qc.clear(); setUserId(null); void navigate({ to: "/login" }); });
+        }}
+      />;
   }
   if (pathname === "/setup") return <>{children}</>;
   return (
@@ -137,7 +143,7 @@ function BannedScreen({ reason, onSignOut }: { reason: string; onSignOut: () => 
   );
 }
 
-function VerifyEmailScreen({ onDone }: { onDone: () => void }) {
+function VerifyEmailScreen({ onDone, onSignOut }: { onDone: () => void; onSignOut: () => void }) {
   const [note, setNote] = useState<string | null>(null);
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center gap-3 px-6 text-center" data-testid="verify-email">
@@ -150,7 +156,15 @@ function VerifyEmailScreen({ onDone }: { onDone: () => void }) {
         className="rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg"
         onClick={() =>
           void recheckEmailVerified()
-            .then((ok) => (ok ? onDone() : setNote("Not verified yet. Check your inbox and spam folder.")))
+            .then(async (ok) => {
+              if (!ok) {
+                setNote("Not verified yet. Check your inbox and spam folder.");
+                return;
+              }
+              // Re-upload the profile + selfie Firestore refused while unverified.
+              await resyncAfterEmailVerified().catch(() => undefined);
+              onDone();
+            })
             .catch(() => setNote("Could not check right now. Try again."))
         }
       >
@@ -168,6 +182,9 @@ function VerifyEmailScreen({ onDone }: { onDone: () => void }) {
         Send the link again
       </button>
       {note ? <p className="text-xs text-muted">{note}</p> : null}
+      <button type="button" className="text-sm text-muted underline" onClick={onSignOut} data-testid="verify-email-signout">
+        Sign out
+      </button>
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
-import { isNativePlayBillingAvailable } from "@/lib/billing";
+import { isNativeApp, isNativePlayBillingAvailable, PURCHASES_UNAVAILABLE } from "@/lib/billing";
 import { PACKS, getMe, purchaseCredits } from "@/lib/local-api";
 import { BATCH3, ECONOMY } from "@/lib/economy";
 import { isBackendConfigured } from "@/lib/backend";
@@ -15,18 +15,30 @@ export const Route = createFileRoute("/wallet")({
   ),
 });
 
+const FRIENDLY_PLAY_ERROR = "This pack isn't available right now, try again later.";
+
+function friendlyPurchaseError(res: { reason?: string; message?: string }): string | null {
+  if (res.reason === "cancelled") return null; // user backed out: stay quiet
+  if (res.reason === "pending" && res.message) return res.message; // our own wording
+  if (res.reason === "unavailable") return res.message || "Purchases unavailable";
+  return FRIENDLY_PLAY_ERROR;
+}
+
 function Wallet() {
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const [open, setOpen] = useState<(typeof PACKS)[number] | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const native = isNativePlayBillingAvailable();
+  // Native app without the Play bridge: no sandbox, purchases are off (BUG-026)
+  const unavailable = !native && isNativeApp();
 
   const buy = useMutation({
     mutationFn: (packId: "starter" | "plus" | "night") => purchaseCredits({ data: { packId } }),
     onSuccess: async (res) => {
       if (!res.ok) {
-        setStatus(res.message || res.reason || "Purchase failed");
+        // BUG-030: shown inside the sheet; raw Play errors become a friendly line.
+        setStatus(friendlyPurchaseError(res));
         return;
       }
       setOpen(null);
@@ -37,7 +49,7 @@ function Wallet() {
       );
       await qc.invalidateQueries({ queryKey: ["me"] });
     },
-    onError: (e: Error) => setStatus(e.message),
+    onError: () => setStatus(FRIENDLY_PLAY_ERROR),
   });
 
   const w = me.data?.wallet;
@@ -48,7 +60,7 @@ function Wallet() {
       <p className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
         <strong className="text-fg">Video terms:</strong> Placing a video call costs{" "}
         {ECONOMY.videoCallStartCredits} credits (connect fee). Per-minute rates apply only when both
-        people are connected on a live video link. Unanswered calls still use the connect fee.
+        people are connected on a live video link. If nobody answers or the video never connects, the connect fee is refunded.
       </p>
       <p className="mt-1 text-muted">
         Setup is free. A few free texts, then credits. Buy Starter to unlock reading messages, gifts, photos, and video.
@@ -108,16 +120,18 @@ function Wallet() {
         ))}
       </ul>
       <p className="mt-6 text-xs text-muted">
-        {native
+        {unavailable
+          ? `${PURCHASES_UNAVAILABLE}: Google Play Billing is not available in this app build.`
+          : native
           ? "Google Play Billing is available — purchases charge through Play and pay out to your developer account."
           : "Web/preview mode uses sandbox checkout (no real charge). On the Play Store APK, the same buttons use Google Play Billing so money goes to you."}
       </p>
-      {status ? <p className="mt-3 text-sm text-gold">{status}</p> : null}
+      {status && !open ? <p className="mt-3 text-sm text-gold">{status}</p> : null}
       {open ? (
         <div className="fixed inset-0 z-30 grid place-items-end bg-bg/70 p-4" role="dialog">
           <div className="w-full max-w-lg rounded-3xl bg-surface p-5 text-fg border border-border">
             <p className="text-sm font-semibold text-gold">
-              {native ? "Google Play" : "Google Play (sandbox)"}
+              {native || unavailable ? "Google Play" : "Google Play (sandbox)"}
             </p>
             <p className="mt-2 text-lg font-medium">
               RadiusMeet · {open.name}
@@ -127,23 +141,31 @@ function Wallet() {
             </p>
             <p className="mt-2 text-xs text-muted">Product ID: {open.playProductId}</p>
             <p className="mt-3 text-xs text-muted">
-              {native
+              {unavailable
+                ? PURCHASES_UNAVAILABLE
+                : native
                 ? "You will complete payment in the Google Play purchase sheet."
                 : "Sandbox only — no card is charged here. Wire window.RadiusMeetBilling in your Android shell for real Play purchases."}
             </p>
+            {status ? (
+              <p className="mt-3 text-sm text-gold" data-testid="wallet-sheet-status">{status}</p>
+            ) : null}
             <div className="mt-4 flex gap-2">
               <button
                 className="flex-1 rounded-full border border-border py-3"
-                onClick={() => setOpen(null)}
+                onClick={() => {
+                  setOpen(null);
+                  setStatus(null);
+                }}
               >
                 Cancel
               </button>
               <button
                 className="flex-1 rounded-full bg-primary py-3 text-primary-fg"
                 onClick={() => buy.mutate(open.id)}
-                disabled={buy.isPending}
+                disabled={buy.isPending || unavailable}
               >
-                {buy.isPending ? "Processing…" : native ? "Buy with Play" : "Add credits (sandbox)"}
+                {unavailable ? PURCHASES_UNAVAILABLE : buy.isPending ? "Processing…" : native ? "Buy with Play" : "Add credits (sandbox)"}
               </button>
             </div>
           </div>

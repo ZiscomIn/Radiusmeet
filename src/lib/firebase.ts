@@ -155,6 +155,8 @@ export async function recheckEmailVerified(): Promise<boolean> {
   const u = getFirebaseAuth()?.currentUser;
   if (!u) return true;
   await u.reload();
+  // Refresh the ID token so Firestore rules see email_verified = true right away.
+  if (u.emailVerified) await u.getIdToken(true);
   return u.emailVerified;
 }
 
