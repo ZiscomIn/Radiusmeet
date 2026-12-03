@@ -51,6 +51,7 @@ public class BillingBridge extends Plugin implements PurchasesUpdatedListener {
         billingClient = BillingClient.newBuilder(getContext())
             .setListener(this)
             .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+            .enableAutoServiceReconnection()
             .build();
         connect();
     }
@@ -84,7 +85,8 @@ public class BillingBridge extends Plugin implements PurchasesUpdatedListener {
                     .setProductType(BillingClient.ProductType.INAPP)
                     .build()))
             .build();
-        billingClient.queryProductDetailsAsync(params, (result, detailsList) -> {
+        billingClient.queryProductDetailsAsync(params, (result, queryResult) -> {
+            List<ProductDetails> detailsList = queryResult == null ? null : queryResult.getProductDetailsList();
             if (result.getResponseCode() != BillingClient.BillingResponseCode.OK || detailsList == null || detailsList.isEmpty()) {
                 pendingJsCallback = null;
                 failJs(callbackId, "Product not found: " + productId + " (" + result.getDebugMessage() + ")");
@@ -99,7 +101,7 @@ public class BillingBridge extends Plugin implements PurchasesUpdatedListener {
             BillingFlowParams flow = BillingFlowParams.newBuilder()
                 .setProductDetailsParamsList(Collections.singletonList(
                     BillingFlowParams.ProductDetailsParams.newBuilder()
-                        .setProductDetails(details) // one-time products need no offer token (Billing 7)
+                        .setProductDetails(details) // one-time products need no offer token (Billing 8)
                         .build()))
                 .build();
             act().runOnUiThread(() -> billingClient.launchBillingFlow(act(), flow));
