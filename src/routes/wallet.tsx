@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { isNativePlayBillingAvailable } from "@/lib/billing";
-import { PACKS, VIDEO_COST, getMe, purchaseCredits } from "@/lib/local-api";
-import { ECONOMY } from "@/lib/economy";
+import { PACKS, getMe, purchaseCredits } from "@/lib/local-api";
+import { BATCH3, ECONOMY } from "@/lib/economy";
+import { isBackendConfigured } from "@/lib/backend";
 
 export const Route = createFileRoute("/wallet")({
   component: () => (
@@ -57,6 +58,13 @@ function Wallet() {
         <p className="font-display text-4xl">{w?.credits ?? 0} credits</p>
         <p className="text-sm text-gold">{w?.free_texts ?? 0} free texts remaining</p>
       </div>
+      <p className="mt-3 text-xs text-muted" data-testid="wallet-everyone">
+        Men and women can both buy and spend tokens.
+        {!isBackendConfigured() ? " Gold badge: +5% tokens on every pack, Diamond: +10%." : ""}
+        {!isBackendConfigured() && me.data?.profile && me.data.profile.gender !== "woman" && !me.data.profile.is_admin
+          ? ` Daily login reward: ${BATCH3.dailyRewardMen} tokens a day, +${BATCH3.dailyStreakBonus} on every ${BATCH3.dailyStreakDays}th day in a row (streak: ${me.data.daily_reward?.streak ?? 0}).`
+          : ""}
+      </p>
       {w?.has_plan ? (
         <p className="mt-3 text-sm text-gold">Plan active — you can unlock messages, gifts, and video.</p>
       ) : (

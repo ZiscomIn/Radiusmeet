@@ -9,7 +9,6 @@ import {
   getPayoutPaypal,
   setPayoutPaypal,
   adminReplyToUser,
-  addEarnings,
   appendMessage,
   createWithdrawRequest,
   getConversation,
@@ -37,24 +36,242 @@ import {
   spendCredits,
   spendForSendText,
   freeSendsLeft,
+  freeGiftsLeftToday,
+  freeMessagesPerDay,
   nextPeerReplyShouldBeFree,
   canOpenNewChat,
   unlockMessage,
+  refundCredits,
+  setSpendListener,
+  setWalletFromServer,
+  setLocalAdminFlag,
   type Gender,
   type Seeking,
+  addLocalCallRating,
+  addLocalReport,
+  isBlockedEitherWay,
+  listBlockedPeers,
+  listLocalCallRatings,
+  listLocalReports,
+  setLocalReportStatus,
+  setPeerBlocked,
+  type ReportReason,
+  applyRemoteConversation,
+  mergeRemoteMessages,
+  setLocalUnread,
+  touchLocalPresence,
+  setLocalStatus,
+  autoCheckWithdraws,
+  canPairWith,
+  claimDailyReward,
+  convertEarningsToTokens,
+  enforceSelfieDeadlines,
+  getBadge,
+  getDailyRewardState,
+  hiddenPeerIdsForMe,
+  isWomanReplyFree,
+  listFlaggedPeople,
+  listSelfieReviews,
+  saveLocalSelfie,
+  setLedgerListener,
+  transferGiftTokens,
+  canCreditGiftTokensLocally,
+  type PayoutMethod,
+  applyRemoteEarning,
+  openLocalAutoTicket,
+  addLocalAutoSupportReply,
+  listMySupportMessages,
+  adminSetBanned,
+  adminBlockFrom,
+  adminSetStar,
+  adminReviewSelfie,
+  findUserIdByEmail,
 } from "@/lib/local-store";
-import { ECONOMY, GIFT_PRESETS } from "@/lib/economy";
+import { batch3Remote } from "@/lib/batch3-remote";
+import { faqAutoReply } from "@/lib/support-faq";
+import { isOnlineAt, isUserStatus, type UserStatus } from "@/lib/presence";
+import {
+  adminReadSafety,
+  adminSetRemoteReportStatus,
+  remoteAddCallRating,
+  remoteAddReport,
+  remoteIsBlockedEitherWay,
+  remoteSetBlocked,
+} from "@/lib/safety";
+import {
+  BADGE_INFO,
+  BATCH3,
+  ECONOMY,
+  GIFT_PRESETS,
+  badgeForSpendUsd,
+  isChatPaywallEnabled,
+  tokensToUsd,
+  type MessageKind,
+  type SpenderBadge,
+} from "@/lib/economy";
+import { remoteChat, remoteChatUid } from "@/lib/chat-remote";
 import { isAdminEmail, isAdminPhone } from "@/lib/admin";
-import { CREDIT_PACKS, purchasePack, type PackId } from "@/lib/billing";
+import {
+  CREDIT_PACKS,
+  consumeNativePurchase,
+  getNativeBilling,
+  purchasePack,
+  type PackId,
+} from "@/lib/billing";
+import {
+  addPendingPurchase,
+  adminReadShared,
+  fetchServerWallet,
+  getAdminClaim,
+  isBackendActive,
+  isBackendConfigured,
+  readPendingPurchases,
+  markPendingNeedsReview,
+  readPurchasesNeedingReview,
+  adminReadPurchasesNeedingReview,
+  REVIEW_RETRY_MS,
+  removePendingPurchase,
+  retryMyPurchases,
+  serverAdminGrantCredits,
+  serverAdminListUsers,
+  serverAdminReplySupport,
+  serverAdminSetSupportStatus,
+  serverAdminSetWithdraw,
+  serverRefundCallFee,
+  serverRequestWithdraw,
+  serverSendSupport,
+  serverSpend,
+  verifyPlayPurchase,
+} from "@/lib/backend";
 import {
   firebaseSignIn,
+  getFirebaseProfile,
+  updateMyFirebaseProfile,
   firebaseSignOut,
   firebaseSignUp,
   getFirebaseCurrentUser,
   isFirebaseConfigured,
   listFirebaseProfilesNearby,
   saveFirebaseProfile,
+  needsEmailVerification,
 } from "@/lib/firebase";
+export { recheckEmailVerified, resendVerificationEmail } from "@/lib/firebase";
+
+// ---------- backend sync (only when VITE_RADIUSMEET_BACKEND=on and signed in to Firebase) ----------
+
+/** Server calls run one at a time, so a refund never overtakes the spend it refunds. */
+let serverQueue: Promise<unknown> = Promise.resolve();
+function enqueueServer<T>(fn: () => Promise<T>): Promise<T | undefined> {
+  const next = serverQueue.then(fn).catch((e) => {
+    console.warn("RadiusMeet backend call failed:", e);
+    return undefined;
+  });
+  serverQueue = next;
+  return next;
+}
+
+// Mirror every local spend on the server wallet (the server is the source of truth).
+setSpendListener((amount, reason, ref) => {
+  if (!isBackendConfigured()) return;
+  void enqueueServer(async () => {
+    if (!(await isBackendActive())) return;
+    const r = await serverSpend(amount, reason, ref);
+    if (r.wallet) setWalletFromServer(r.wallet);
+  });
+});
+
+// Task 24: every spend on a real member is also written to Firestore (spendLedger), which the
+// receiver can read but not change. Sample and same-device peers stay local.
+setLedgerListener((entry) => {
+  if (entry.receiverKind !== "user" || getProfile(entry.receiverId)) return;
+  void batch3Remote()
+    .addLedger(entry)
+    .catch((e) => console.warn("ledger sync failed", e));
+});
+
+/** Legacy email admin only when the backend is off; with it on, only the custom claim counts. */
+function legacyAdmin(email?: string | null, phone?: string | null) {
+  if (isBackendConfigured()) return false;
+  return isAdminEmail(email) || isAdminPhone(phone);
+}
+
+let lastBackendSync = 0;
+let purchaseRetryDone = false;
+/** Pull wallet + admin claim from the server; retry any paid-but-not-granted purchases. */
+async function syncFromBackend(force = false) {
+  if (!(await isBackendActive())) return;
+  if (!force && Date.now() - lastBackendSync < 15_000) return;
+  lastBackendSync = Date.now();
+  await serverQueue;
+  try {
+    setLocalAdminFlag(await getAdminClaim());
+    const { wallet } = await fetchServerWallet();
+    setWalletFromServer(wallet);
+  } catch (e) {
+    console.warn("Wallet sync failed (showing cached wallet):", e);
+  }
+  if (!purchaseRetryDone) {
+    purchaseRetryDone = true;
+    void retryPendingPurchases();
+  }
+}
+
+/**
+ * Re-send purchases that were paid but not confirmed (app closed, network error...).
+ * Sources: the device queue + unconsumed purchases reported by Google Play on the device.
+ * The server is idempotent, so a token is never credited twice.
+ */
+export async function retryPendingPurchases() {
+  if (!(await isBackendActive())) return { ok: false as const };
+  return retryPendingPurchasesWith(retryMyPurchases);
+}
+
+/**
+ * Core of retryPendingPurchases (send fn injectable for e2e). BUG-024: a purchase the server
+ * refuses (permission-denied / invalid-argument / error) is never dropped: it stays queued,
+ * marked needsReview, is retried at most once per day, and is only consumed once granted.
+ */
+export async function retryPendingPurchasesWith(
+  send: typeof retryMyPurchases,
+  now = Date.now(),
+) {
+  const stored = readPendingPurchases();
+  const waiting = new Set(
+    stored.filter((p) => p.needsReview && now - (p.lastTriedAt ?? 0) < REVIEW_RETRY_MS).map((p) => p.purchaseToken),
+  );
+  const queue = stored
+    .filter((p) => !waiting.has(p.purchaseToken))
+    .map(({ productId, purchaseToken }) => ({ productId, purchaseToken }));
+  const native = getNativeBilling();
+  if (native?.listUnconsumed) {
+    try {
+      for (const p of await native.listUnconsumed()) {
+        if (waiting.has(p.purchaseToken)) continue;
+        if (!queue.some((q) => q.purchaseToken === p.purchaseToken)) queue.push(p);
+      }
+    } catch {
+      /* billing not ready */
+    }
+  }
+  if (queue.length === 0) return { ok: true as const, results: [] };
+  const res = await send(queue);
+  setWalletFromServer(res.wallet);
+  for (let i = 0; i < queue.length; i++) {
+    const status = res.results[i]?.status ?? "no-result";
+    const item = queue[i]!;
+    if (status === "granted") {
+      await consumeNativePurchase(item.purchaseToken);
+      removePendingPurchase(item.purchaseToken);
+    } else if (status === "cancelled") {
+      removePendingPurchase(item.purchaseToken);
+    } else if (status === "pending_payment" || status === "verify_failed") {
+      // transient: keep queued and retry normally
+    } else {
+      markPendingNeedsReview(item, status, now);
+    }
+  }
+  return { ok: true as const, results: res.results };
+}
 
 
 /** Create account: local always; Firebase when configured. */
@@ -63,13 +280,13 @@ export async function signUp(email: string, password: string): Promise<{ ok: tru
     try {
       const user = await firebaseSignUp(email, password);
       // Mirror session on device for offline-friendly profile/wallet
-      const local = localSignUp(email, password);
+      const local = await localSignUp(email, password);
       if (!local.ok) {
         // Account may already exist locally — force local session by sign-in
-        const li = localSignIn(email, password);
+        const li = await localSignIn(email, password);
         if (!li.ok) {
           // Create local slot tied to firebase uid
-          const forced = localSignUp(`${user.uid}@firebase.local`, password);
+          const forced = await localSignUp(`${user.uid}@firebase.local`, password);
           if (!forced.ok) return { ok: false, error: forced.error };
         }
       }
@@ -87,10 +304,10 @@ export async function signIn(email: string, password: string): Promise<{ ok: tru
   if (isFirebaseConfigured()) {
     try {
       await firebaseSignIn(email, password);
-      const local = localSignIn(email, password);
+      const local = await localSignIn(email, password);
       if (!local.ok) {
         // First time on this device after cloud signup
-        localSignUp(email, password);
+        await localSignUp(email, password);
       }
       return { ok: true };
     } catch (e: unknown) {
@@ -114,8 +331,6 @@ export async function signOutAll() {
 
 
 export const PACKS = CREDIT_PACKS;
-
-export const VIDEO_COST = 25;
 
 /** Offline dummy profiles (code array — no server). */
 export const DUMMY_PROFILES = [
@@ -232,11 +447,22 @@ function normalizeArea(area: string) {
 
 export async function getMe() {
   let profile = getProfile();
-  const wallet = getWallet();
   // Re-apply admin flag from current ADMIN_EMAILS (so new admin emails work without re-setup)
-  if (profile && (isAdminEmail(profile.email) || isAdminPhone(profile.phone)) && !profile.isAdmin) {
+  if (profile && legacyAdmin(profile.email, profile.phone) && !profile.isAdmin) {
     profile = saveLocalProfile({ ...profile, isAdmin: true });
   }
+  if (profile && isBackendConfigured()) {
+    await syncFromBackend();
+    profile = getProfile();
+  }
+  // Task 29: a selfie warning that ran out bans the account; task 8: daily login reward.
+  if (profile) {
+    enforceSelfieDeadlines();
+    profile = getProfile();
+  }
+  const daily = profile && !profile.banned && !isBackendConfigured() ? claimDailyReward() : null;
+  if (daily?.granted) lastDailyReward = daily;
+  const wallet = getWallet();
   if (!profile) {
     return {
       profile: null,
@@ -270,8 +496,17 @@ export async function getMe() {
       lat: profile.lat,
       lng: profile.lng,
       search_radius_km: profile.searchRadiusKm,
-      is_admin: Boolean(profile.isAdmin) || isAdminEmail(profile.email) || isAdminPhone(profile.phone),
+      is_admin: Boolean(profile.isAdmin) || legacyAdmin(profile.email, profile.phone),
+      status: profile.status ?? null,
+      ...badgeFields(profile.userId),
+      banned: Boolean(profile.banned),
+      banned_reason: profile.bannedReason ?? null,
+      has_selfie: Boolean(profile.selfie),
+      selfie_review: profile.selfieReview ?? null,
+      selfie_warn_at: profile.selfieWarnAt ?? null,
     },
+    daily_reward: { ...getDailyRewardState(), justGranted: lastDailyReward },
+    needs_email_verification: await needsEmailVerification().catch(() => false),
     wallet: {
       credits: wallet.credits,
       free_texts: wallet.freeTexts,
@@ -280,8 +515,30 @@ export async function getMe() {
       credits_spent: wallet.creditsSpent ?? 0,
       credits_purchased: wallet.creditsPurchased ?? 0,
       eligible_earnings: getEligibleEarnings(profile.userId),
+      eligible_usd: tokensToUsd(getEligibleEarnings(profile.userId)),
     },
   };
+}
+
+let lastDailyReward: { tokens: number; streak: number; bonus: boolean } | null = null;
+/** Show the daily reward note once. */
+export function takeDailyRewardNote() {
+  const r = lastDailyReward;
+  lastDailyReward = null;
+  return r;
+}
+
+/** Task 27: badge, star and the label to show. */
+function badgeFields(userId: string) {
+  const b = getBadge(userId);
+  const admin = Boolean(getProfile(userId)?.isAdmin);
+  return { badge: b.badge, star: b.star || false, badge_label: admin ? null : BADGE_INFO[b.badge].label, spent_usd_30d: b.spentUsd30d };
+}
+
+export function badgeChip(badge: SpenderBadge | null | undefined, star?: boolean) {
+  if (star) return `${BADGE_INFO.star.emoji} ${BADGE_INFO.star.label}`;
+  if (!badge) return null;
+  return `${BADGE_INFO[badge].emoji} ${BADGE_INFO[badge].label}`;
 }
 
 export async function saveProfile(args: {
@@ -311,7 +568,7 @@ export async function saveProfile(args: {
   if (!d.email?.trim() || !d.phone?.trim()) {
     throw new Error("Email and phone number are required.");
   }
-  const admin = isAdminEmail(d.email) || isAdminPhone(d.phone);
+  const admin = isBackendConfigured() ? Boolean(getProfile()?.isAdmin) : legacyAdmin(d.email, d.phone);
   const local = saveLocalProfile({
     displayName: d.displayName,
     age: d.age,
@@ -357,6 +614,9 @@ export async function saveProfile(args: {
         isAdmin: admin,
         creditsSpent: 0,
         creditsEarned: 0,
+        lastActiveAt: Date.now(),
+        ...(local.status ? { status: local.status } : {}),
+        ...(admin ? {} : { badge: getBadge(local.userId).badge }),
       } as any);
     } catch (err) {
       console.warn("Firebase profile sync failed (local profile still saved):", err);
@@ -366,14 +626,57 @@ export async function saveProfile(args: {
   return { ok: true as const };
 }
 
+// ---------- online status (task 7d) + user status (task 13) ----------
+
+/** Called every few minutes while the app is open: marks me active (local + Firestore). */
+export async function heartbeatPresence() {
+  const p = touchLocalPresence();
+  if (!p || !isFirebaseConfigured()) return;
+  await updateMyFirebaseProfile({ lastActiveAt: p.lastActiveAt! }).catch((e) => console.warn("presence sync failed", e));
+}
+
+export async function setMyStatus(args: { data: { status: UserStatus } }) {
+  if (!isUserStatus(args.data.status)) return { ok: false as const, message: "Unknown status" };
+  const p = setLocalStatus(args.data.status);
+  if (!p) return { ok: false as const, message: "Not signed in" };
+  if (isFirebaseConfigured()) {
+    await updateMyFirebaseProfile({ status: args.data.status, lastActiveAt: Date.now() }).catch((e) =>
+      console.warn("status sync failed", e),
+    );
+  }
+  return { ok: true as const, status: args.data.status };
+}
+
+/** Sample profiles: stable status for the ones that appear online. */
+function sampleStatus(peerId: string): UserStatus | null {
+  if (!isSampleOnline(peerId)) return null;
+  const seed = peerId.split("").reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7);
+  return (["available", "looking", "looking", "busy"] as const)[Math.abs(seed) % 4]!;
+}
+
+/** Online + status of a real member: same-device profile, else their Firestore profile. */
+async function memberPresence(peerId: string): Promise<{ online: boolean; status: UserStatus | null }> {
+  let last = getProfile(peerId)?.lastActiveAt;
+  let status: unknown = getProfile(peerId)?.status;
+  if (last == null && isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    const r = await getFirebaseProfile(peerId).catch(() => null);
+    last = r?.lastActiveAt;
+    status = r?.status;
+  }
+  return { online: isOnlineAt(last), status: isUserStatus(status) ? status : null };
+}
+
 export async function listDiscover() {
-  const me = getProfile();
-  if (!me) return { people: [], area: "", radiusKm: 50, onlineCount: 0, offlineCount: 0 };
+  const meOrNull = getProfile();
+  if (!meOrNull) return { people: [], area: "", radiusKm: 50, onlineCount: 0, offlineCount: 0 };
+  const me = meOrNull;
 
   const radiusKm = me.searchRadiusKm || 50;
   const myArea = me.area || "";
 
   function genderMatches(gender: string) {
+    // Task 20: men <-> women only (whatever "seeking" says).
+    if (!canPairWith(gender)) return false;
     if (me.seeking === "everyone") return true;
     if (me.seeking === "women") return gender === "woman";
     if (me.seeking === "men") return gender === "man";
@@ -384,7 +687,8 @@ export async function listDiscover() {
   let live: Array<{
     id: string;
     kind: "user";
-    online: true;
+    online: boolean;
+    status: UserStatus | null;
     name: string;
     age: number;
     gender: string;
@@ -395,7 +699,10 @@ export async function listDiscover() {
     area: string;
     distanceLabel: string;
     distanceKm: number | null;
+    badge: SpenderBadge | null;
+    star: boolean;
   }> = [];
+  const hidden = hiddenPeerIdsForMe();
 
   if (isFirebaseConfigured() && myArea) {
     try {
@@ -412,10 +719,12 @@ export async function listDiscover() {
       live = rows
         .filter((p) => p.userId && !myIds.has(p.userId))
         .filter((p) => (p.email || "").toLowerCase() !== (me.email || "").toLowerCase())
+        .filter((p) => genderMatches(p.gender) && !hidden.has(p.userId) && !(p as { banned?: boolean }).banned)
         .map((p) => ({
           id: p.userId,
           kind: "user" as const,
-          online: true as const,
+          online: isOnlineAt(p.lastActiveAt),
+          status: isUserStatus(p.status) ? p.status : null,
           name: p.displayName,
           age: p.age,
           gender: p.gender,
@@ -426,6 +735,8 @@ export async function listDiscover() {
           area: p.area || myArea,
           distanceLabel: p.area || "Same area",
           distanceKm: null as number | null,
+          badge: (["bronze", "silver", "gold", "diamond"] as const).find((b) => b === (p as { badge?: string }).badge) ?? null,
+          star: Boolean((p as { star?: boolean }).star),
         }));
     } catch (err) {
       console.warn("Firebase discover failed:", err);
@@ -434,7 +745,7 @@ export async function listDiscover() {
 
   // --- Other accounts on this device (sign up test user, then admin, both appear) ---
   const localOthers = listOtherLocalProfiles()
-    .filter((p) => genderMatches(p.gender))
+    .filter((p) => genderMatches(p.gender) && !hidden.has(p.userId) && !p.banned)
     .filter((p) => {
       if (!myArea) return true;
       const a = normalizeArea(p.area || "");
@@ -444,7 +755,8 @@ export async function listDiscover() {
     .map((p) => ({
       id: p.userId,
       kind: "user" as const,
-      online: true as const,
+      online: isOnlineAt(p.lastActiveAt),
+      status: p.status ?? null,
       name: p.displayName,
       age: p.age,
       gender: p.gender,
@@ -455,6 +767,8 @@ export async function listDiscover() {
       area: p.area || myArea || "Nearby",
       distanceLabel: "Same device",
       distanceKm: null as number | null,
+      badge: p.isAdmin ? null : getBadge(p.userId).badge,
+      star: Boolean(p.star),
     }));
 
   // --- Offline dummies (~20) so the feed is never empty ---
@@ -479,6 +793,7 @@ export async function listDiscover() {
       id: s.id,
       kind: "sample" as const,
       online: appearsOnline,
+      status: sampleStatus(s.id),
       name: s.display_name,
       age: s.age,
       gender: s.gender,
@@ -489,6 +804,8 @@ export async function listDiscover() {
       area: myArea || "Nearby",
       distanceLabel: `About ${capped} km away`,
       distanceKm: capped as number | null,
+      badge: null as SpenderBadge | null,
+      star: false,
     };
   });
 
@@ -496,20 +813,34 @@ export async function listDiscover() {
   const onlineSamples = samples.filter((p) => p.online);
   const offlineSamples = samples.filter((p) => !p.online);
   // Live Firebase + same-device accounts first, then online dummies, then offline dummies
-  const people = [...live, ...localOthers, ...onlineSamples, ...offlineSamples];
+  // Members: online first (task 7d), then everyone else.
+  // Task 27: Star and Diamond members are shown first.
+  const rank = (p: { star: boolean; badge: SpenderBadge | null }) => (p.star ? 2 : p.badge === "diamond" ? 1 : 0);
+  const members = [...live, ...localOthers].sort((a, b) => rank(b) - rank(a));
+  const onlineMembers = members.filter((p) => p.online);
+  const offlineMembers = members.filter((p) => !p.online);
+  const people = [...onlineMembers, ...onlineSamples, ...offlineMembers, ...offlineSamples];
 
   return {
     people,
     area: myArea,
     radiusKm,
-    onlineCount: live.length + localOthers.length + onlineSamples.length,
-    offlineCount: offlineSamples.length,
+    onlineCount: onlineMembers.length + onlineSamples.length,
+    offlineCount: offlineMembers.length + offlineSamples.length,
   };
 }
 
-export async function openChat(args: { data: { peerId: string; peerKind: "sample" | "user" } }) {
+export async function openChat(args: {
+  data: { peerId: string; peerKind: "sample" | "user"; incomingCall?: boolean };
+}) {
+  if (!(await peerPairAllowed(args.data.peerId, args.data.peerKind))) {
+    return { ok: false as const, reason: "same_gender" as const };
+  }
   try {
-    const conversationId = openLocalChat(args.data.peerId, args.data.peerKind);
+    // Accepting an incoming call: the caller started it, so the free-chat limit doesn't apply (BUG-015).
+    const conversationId = openLocalChat(args.data.peerId, args.data.peerKind, {
+      bypassLimit: Boolean(args.data.incomingCall),
+    });
     return { ok: true as const, conversationId };
   } catch (e) {
     if (e instanceof Error && e.message === "CHAT_LIMIT") {
@@ -519,14 +850,36 @@ export async function openChat(args: { data: { peerId: string; peerKind: "sample
   }
 }
 
+/** Task 20: gender of a peer (sample list, same-device profile, else their Firestore profile). */
+async function peerGender(peerId: string, peerKind: "sample" | "user"): Promise<string | null> {
+  if (peerKind === "sample") return DUMMY_PROFILES.find((d) => d.id === peerId)?.gender ?? null;
+  const local = getProfile(peerId);
+  if (local) return local.gender;
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    const r = await getFirebaseProfile(peerId).catch(() => null);
+    return r?.gender ?? null;
+  }
+  return null;
+}
+async function peerPairAllowed(peerId: string, peerKind: "sample" | "user") {
+  return canPairWith(await peerGender(peerId, peerKind));
+}
+
 export async function listInbox() {
   const wallet = getWallet();
   const profile = getProfile();
+  const paywallTeaser = isChatPaywallEnabled() && !wallet.hasPlan && !profile?.isAdmin;
+  const convs = listConversations();
+  const presence = new Map(
+    await Promise.all(
+      convs.filter((c) => c.peerKind === "user").map(async (c) => [c.peerId, await memberPresence(c.peerId)] as const),
+    ),
+  );
   return {
-    conversations: listConversations().map((c) => {
+    conversations: convs.map((c) => {
       let peerName = "Chat";
       let peerAge: number | null = null;
-      let peerOnline = false;
+      let peerOnline: boolean | null = false;
       if (c.peerKind === "sample") {
         const s = DUMMY_PROFILES.find((d) => d.id === c.peerId);
         if (s) {
@@ -540,7 +893,7 @@ export async function listInbox() {
         const p = getProfile(c.peerId);
         peerName = p?.displayName ?? "Member";
         peerAge = p?.age ?? null;
-        peerOnline = true;
+        peerOnline = presence.get(c.peerId)?.online ?? false;
       }
       return {
         id: c.id,
@@ -549,10 +902,11 @@ export async function listInbox() {
         peer_name: peerName,
         peer_age: peerAge,
         peer_online: peerOnline,
-        // TEMP (quick publish): show real last message (text chat is free).
-        last_body: c.lastBody,
+        // Paywall on: teaser only if user has no plan — classic coin-app pattern
+        last_body: paywallTeaser && c.lastBody ? "New message — unlock to read" : c.lastBody,
         last_at: c.lastAt,
-        locked_preview: false,
+        locked_preview: paywallTeaser && Boolean(c.lastBody),
+        unread: c.unread ?? 0,
       };
     }),
     wallet: {
@@ -584,6 +938,9 @@ export async function getChat(args: { data: { conversationId: string } }) {
     photo: string | null;
     sample: boolean;
     online?: boolean;
+    status?: UserStatus | null;
+    badge?: SpenderBadge | null;
+    star?: boolean;
   };
 
   if (conv.peerKind === "sample") {
@@ -611,11 +968,13 @@ export async function getChat(args: { data: { conversationId: string } }) {
         photo: null,
         sample: true,
         online: timing.online,
+        status: sampleStatus(conv.peerId),
       };
     }
   } else {
     // Live Firebase member or same-device account
     const p = getProfile(conv.peerId);
+    const pres = await memberPresence(conv.peerId);
     peer = {
       name: p?.displayName ?? "Member",
       age: p?.age ?? 0,
@@ -624,7 +983,9 @@ export async function getChat(args: { data: { conversationId: string } }) {
       hue: 200,
       photo: p?.photoData ?? p?.photos?.[0] ?? null,
       sample: false,
-      online: true,
+      online: pres.online,
+      status: pres.status,
+      ...(p ? { badge: p.isAdmin ? null : getBadge(p.userId).badge, star: Boolean(p.star) } : {}),
     };
   }
 
@@ -662,8 +1023,18 @@ export async function getChat(args: { data: { conversationId: string } }) {
       earnings: wallet.earnings,
       free_sends_left: freeSendsLeft(conv.id),
       free_reads_per_chat: ECONOMY.freeReadsPerChat,
-      free_sends_per_chat: ECONOMY.freeSendsPerChat,
+      free_sends_per_day: freeMessagesPerDay(),
+      free_gifts_left: freeGiftsLeftToday(),
       free_chats_max: ECONOMY.freeChatsOnSignup,
+      chat_paywall: isChatPaywallEnabled(),
+      woman_reply_free: isWomanReplyFree(conv.id),
+      // Task 23: men can send some of their tokens to the woman they chat with (real members only).
+      // BUG-018: hidden until the server (task 30) can credit a receiver on another phone.
+      can_gift_tokens:
+        conv.peerKind === "user" &&
+        getProfile()?.gender !== "woman" &&
+        !isBackendConfigured() &&
+        canCreditGiftTokensLocally(conv.id),
     },
     costs: {
       unlockMessage: ECONOMY.unlockMessageCredits,
@@ -673,35 +1044,234 @@ export async function getChat(args: { data: { conversationId: string } }) {
       sendMessage: ECONOMY.sendMessageCredits,
       videoPerMinute: ECONOMY.videoCreditsPerMinute,
       videoFreeSeconds: ECONOMY.videoFreeSeconds,
+      giftTokenAmounts: [...BATCH3.giftTokenAmounts],
     },
   };
 }
 
+// ---------- report / block (task 6) ----------
+
+/** Blocked either way (local accounts + Firestore for real members). Blocked people can't message, call or gift. */
+async function isConversationBlocked(conversationId: string): Promise<boolean> {
+  const conv = getConversation(conversationId);
+  if (!conv) return false;
+  if (isBlockedEitherWay(conv.peerId)) return true;
+  // Task 20: same-side chats are refused like blocks.
+  if (!(await peerPairAllowed(conv.peerId, conv.peerKind))) return true;
+  if (conv.peerKind !== "user") return false;
+  return remoteIsBlockedEitherWay(conv.peerId).catch(() => false);
+}
+
+export async function getSafetyState(args: { data: { conversationId: string } }) {
+  const conv = getConversation(args.data.conversationId);
+  if (!conv) return { blockedByMe: false, blocked: false };
+  const blockedByMe = listBlockedPeers().includes(conv.peerId);
+  return { blockedByMe, blocked: blockedByMe || (await isConversationBlocked(conv.id)) };
+}
+
+export async function blockPeer(args: { data: { conversationId: string; blocked: boolean } }) {
+  const conv = getConversation(args.data.conversationId);
+  if (!conv) return { ok: false as const, message: "Chat not found" };
+  setPeerBlocked(conv.peerId, args.data.blocked);
+  if (conv.peerKind === "user") {
+    await remoteSetBlocked(conv.peerId, args.data.blocked).catch((e) => console.warn("block sync failed", e));
+  }
+  return { ok: true as const, blocked: args.data.blocked };
+}
+
+export const REPORT_REASONS: Array<{ id: ReportReason; label: string }> = [
+  { id: "harassment", label: "Harassment or threats" },
+  { id: "spam", label: "Spam or scam" },
+  { id: "fake", label: "Fake profile" },
+  { id: "nudity", label: "Nudity or sexual content" },
+  { id: "underage", label: "Looks under 18" },
+  { id: "other", label: "Something else" },
+];
+
+export async function reportPeer(args: {
+  data: { conversationId: string; reason: ReportReason; details?: string; context: "chat" | "call"; alsoBlock?: boolean };
+}) {
+  const d = args.data;
+  const conv = getConversation(d.conversationId);
+  if (!conv) return { ok: false as const, message: "Chat not found" };
+  if (!REPORT_REASONS.some((x) => x.id === d.reason)) return { ok: false as const, message: "Pick a reason" };
+  const chat = await getChat({ data: { conversationId: conv.id } });
+  const report = addLocalReport({
+    peerId: conv.peerId,
+    peerKind: conv.peerKind,
+    peerName: chat?.peer.name ?? "Member",
+    reason: d.reason,
+    details: (d.details ?? "").trim().slice(0, 1000),
+    context: d.context === "call" ? "call" : "chat",
+    conversationId: conv.id,
+  });
+  await remoteAddReport(report).catch((e) => console.warn("report sync failed", e));
+  if (d.alsoBlock) await blockPeer({ data: { conversationId: conv.id, blocked: true } });
+  return { ok: true as const, reportId: report.id };
+}
+
+export async function adminSetReportStatus(args: { data: { reportId: string; status: "open" | "resolved" } }) {
+  const me = getProfile();
+  if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
+  const local = setLocalReportStatus(args.data.reportId, args.data.status);
+  if (!local) await adminSetRemoteReportStatus(args.data.reportId, args.data.status);
+  return { ok: true as const };
+}
+
+// ---------- call rating (task 7) ----------
+
+/** Ratings at or below this show in the admin "Low call ratings" list. */
+export const LOW_RATING_MAX = 2;
+
+export async function rateCall(args: {
+  data: { conversationId: string; stars: number; comment?: string; kind: CallKind; durationSeconds: number };
+}) {
+  const d = args.data;
+  const stars = Math.round(d.stars);
+  if (!(stars >= 1 && stars <= 5)) return { ok: false as const, message: "Stars must be 1-5" };
+  const conv = getConversation(d.conversationId);
+  if (!conv) return { ok: false as const, message: "Chat not found" };
+  const chat = await getChat({ data: { conversationId: conv.id } });
+  const rating = addLocalCallRating({
+    peerId: conv.peerId,
+    peerName: chat?.peer.name ?? "Member",
+    kind: d.kind === "audio" ? "audio" : "video",
+    stars,
+    comment: (d.comment ?? "").trim().slice(0, 500),
+    durationSeconds: Math.max(0, Math.floor(d.durationSeconds)),
+    conversationId: conv.id,
+  });
+  await remoteAddCallRating(rating).catch((e) => console.warn("rating sync failed", e));
+  return { ok: true as const, ratingId: rating.id };
+}
+
+async function readSafetyForAdmin(remote: boolean) {
+  let reports = listLocalReports();
+  let ratings = listLocalCallRatings();
+  if (remote) {
+    const r = await adminReadSafety().catch(() => ({ reports: [], ratings: [] }));
+    reports = [...r.reports, ...reports];
+    ratings = [...r.ratings, ...ratings];
+  }
+  const avg = ratings.length ? ratings.reduce((a, x) => a + x.stars, 0) / ratings.length : null;
+  return {
+    reports,
+    lowRatings: ratings.filter((x) => x.stars <= LOW_RATING_MAX),
+    ratingSummary: { count: ratings.length, average: avg },
+  };
+}
+
+/**
+ * Real member chat (BUG-017): write the message to Firestore as well, so it reaches the peer.
+ * Returns the Firestore id (used to de-duplicate the listener echo), null for local-only chats.
+ * Throws if Firestore refuses (e.g. blocked by rules).
+ */
+async function deliverRemote(
+  conversationId: string,
+  msg: { body: string; kind: MessageKind; payload?: string },
+): Promise<string | null> {
+  const conv = getConversation(conversationId);
+  if (!conv) return null;
+  const me = await remoteChatUid(conv.peerKind, conv.peerId);
+  if (!me) return null;
+  const rc = remoteChat();
+  const id = rc.newMessageId(me, conv.peerId);
+  await rc.send(me, conv.peerId, { id, ...msg });
+  return id;
+}
+
+function noteUndelivered(conversationId: string, e: unknown) {
+  console.warn("message not delivered", e);
+  appendMessage(conversationId, { sender: "me", body: "Not delivered. Check your connection and try again.", kind: "system", locked: false });
+}
+
 export async function sendMessage(args: { data: { conversationId: string; body: string } }) {
+  if (await isConversationBlocked(args.data.conversationId)) {
+    return { ok: false as const, reason: "blocked" as const };
+  }
   const spend = spendForSendText(args.data.conversationId);
   if (!spend.ok) return { ok: false as const, reason: "paywall" as const };
 
+  const body = args.data.body.trim().slice(0, 2000);
+  let remoteId: string | null = null;
+  let remoteError: unknown = null;
+  try {
+    remoteId = await deliverRemote(args.data.conversationId, { body, kind: "text" });
+  } catch (e) {
+    remoteError = e;
+  }
   // Always show the user's own message immediately (feels good)
   appendMessage(args.data.conversationId, {
     sender: "me",
-    body: args.data.body.trim(),
+    body,
     kind: "text",
     locked: false,
+    ...(remoteId ? { remoteId } : {}),
   });
+  if (remoteError) noteUndelivered(args.data.conversationId, remoteError);
 
   const conv = getConversation(args.data.conversationId);
   const willReply = conv?.peerKind === "sample";
 
-  // Woman accounts earn when activity happens on their thread (notifications → credits)
-  const me = getProfile();
-  if (me?.gender === "woman" && !me.isAdmin) {
-    addEarnings(ECONOMY.girlEarnOnMessageUnlock);
-  }
+  // Earnings now come only from the 10% share of what men spend on her (task 24, local-store recordSpend).
   // Peer sample reply is delivered later by the client (typing delay)
   return {
     ok: true as const,
     willReply: Boolean(willReply),
     freeSendsLeft: spend.freeLeft,
+  };
+}
+
+// ---------- live sync for real members (BUG-017) ----------
+
+/** Inbox listener: Firestore conversations -> local inbox rows. Returns unsubscribe. */
+export function watchRemoteInbox(onChange: () => void): () => void {
+  let unsub: (() => void) | null = null;
+  let stopped = false;
+  void remoteChat()
+    .myUid()
+    .then((me) => {
+      if (!me || stopped) return;
+      unsub = remoteChat().watchInbox(me, (rows) => {
+        for (const r of rows) {
+          if (isBlockedEitherWay(r.peerUid)) continue;
+          applyRemoteConversation(r.peerUid, r);
+        }
+        onChange();
+      });
+    })
+    .catch(() => {});
+  return () => {
+    stopped = true;
+    unsub?.();
+  };
+}
+
+/** Open-chat listener: Firestore messages -> local chat, and marks them read. Returns unsubscribe. */
+export function watchRemoteChat(conversationId: string, onChange: () => void): () => void {
+  let unsub: (() => void) | null = null;
+  let stopped = false;
+  const conv = getConversation(conversationId);
+  if (!conv) return () => {};
+  void remoteChatUid(conv.peerKind, conv.peerId)
+    .then((me) => {
+      if (!me || stopped) return;
+      unsub = remoteChat().watchMessages(me, conv.peerId, (rows) => {
+        const added = mergeRemoteMessages(
+          conversationId,
+          rows.map((r) => ({ ...r, mine: r.senderUid === me })),
+        );
+        setLocalUnread(conversationId, 0);
+        if (rows.some((r) => r.senderUid !== me)) {
+          void remoteChat().markRead(me, conv.peerId).catch(() => {});
+        }
+        if (added) onChange();
+      });
+    })
+    .catch(() => {});
+  return () => {
+    stopped = true;
+    unsub?.();
   };
 }
 
@@ -756,28 +1326,93 @@ export function getSampleReplyTiming(peerId: string): {
 export async function sendGift(args: { data: { conversationId: string; giftId: string } }) {
   const gift = GIFT_PRESETS.find((g) => g.id === args.data.giftId);
   if (!gift) return { ok: false as const, reason: "error" as const, message: "Unknown gift" };
-  const spent = spendCredits(ECONOMY.sendGiftCredits);
-  if (!spent.ok) return { ok: false as const, reason: "paywall" as const };
+  if (await isConversationBlocked(args.data.conversationId)) {
+    return { ok: false as const, reason: "blocked" as const };
+  }
+  // Task 16: men always pay for (special) gifts; women get a few free ones each day.
+  const freeGift = freeGiftsLeftToday() > 0;
+  if (!freeGift) {
+    const spent = spendCredits(ECONOMY.sendGiftCredits, {
+      reason: "gift",
+      ref: args.data.conversationId,
+      conversationId: args.data.conversationId,
+      kind: "gift",
+    });
+    if (!spent.ok) return { ok: false as const, reason: "paywall" as const };
+  }
 
+  const giftBody = `${gift.emoji} ${gift.label}`;
+  let remoteId: string | null = null;
+  let remoteError: unknown = null;
+  try {
+    remoteId = await deliverRemote(args.data.conversationId, { body: giftBody, kind: "gift", payload: gift.id });
+  } catch (e) {
+    remoteError = e;
+  }
   appendMessage(args.data.conversationId, {
     sender: "me",
-    body: `${gift.emoji} ${gift.label}`,
+    body: giftBody,
     kind: "gift",
     payload: gift.id,
     locked: false,
+    ...(remoteId ? { remoteId } : {}),
   });
+  if (remoteError) noteUndelivered(args.data.conversationId, remoteError);
 
-  // Sample peer auto-thanks (text is free to read while payment is disabled for chat)
+  // Sample peer auto-thanks (locked like any peer text once the free reads are used)
   const conv = getConversation(args.data.conversationId);
   if (conv?.peerKind === "sample") {
     appendMessage(args.data.conversationId, {
       sender: "peer",
       body: "Thank you 💕",
       kind: "text",
-      locked: false,
+      locked: !nextPeerReplyShouldBeFree(args.data.conversationId),
     });
   }
-  return { ok: true as const };
+  return { ok: true as const, free: freeGift };
+}
+
+/** Task 23: "Gift tokens": a man sends some of his tokens to the woman he is chatting with. */
+export async function sendGiftTokens(args: { data: { conversationId: string; tokens: number } }) {
+  const tokens = Math.floor(args.data.tokens);
+  if (!(BATCH3.giftTokenAmounts as readonly number[]).includes(tokens)) {
+    return { ok: false as const, reason: "error" as const, message: "Pick an amount" };
+  }
+  if (await isConversationBlocked(args.data.conversationId)) return { ok: false as const, reason: "blocked" as const };
+  if (isBackendConfigured()) {
+    return { ok: false as const, reason: "error" as const, message: "Gift tokens are not available yet." };
+  }
+  const r = transferGiftTokens(args.data.conversationId, tokens);
+  if (!r.ok) {
+    return {
+      ok: false as const,
+      reason: r.reason,
+      message:
+        r.reason === "paywall"
+          ? `Need ${tokens} tokens.`
+          : r.reason === "not_deliverable"
+            ? "Gift tokens are not available for this chat yet."
+            : "Only men can send gift tokens.",
+    };
+  }
+  const body = `🪙 ${tokens} tokens`;
+  let remoteId: string | null = null;
+  let remoteError: unknown = null;
+  try {
+    remoteId = await deliverRemote(args.data.conversationId, { body, kind: "gift", payload: `tokens:${tokens}` });
+  } catch (e) {
+    remoteError = e;
+  }
+  appendMessage(args.data.conversationId, {
+    sender: "me",
+    body,
+    kind: "gift",
+    payload: `tokens:${tokens}`,
+    locked: false,
+    ...(remoteId ? { remoteId } : {}),
+  });
+  if (remoteError) noteUndelivered(args.data.conversationId, remoteError);
+  return { ok: true as const, tokens, credited: r.credited };
 }
 
 export async function unlockChatMessage(args: { data: { messageId: number } }) {
@@ -786,23 +1421,69 @@ export async function unlockChatMessage(args: { data: { messageId: number } }) {
   return { ok: true as const };
 }
 
+export type CallKind = "video" | "audio";
+export type CallOutcome = "no_answer" | "cancelled" | "ended";
+
+function callRates(kind: CallKind) {
+  return kind === "audio"
+    ? {
+        connect: ECONOMY.audioCallStartCredits,
+        perMinute: ECONOMY.audioCreditsPerMinute,
+        freeSeconds: ECONOMY.audioFreeSeconds,
+        label: "voice call",
+      }
+    : {
+        connect: ECONOMY.videoCallStartCredits,
+        perMinute: ECONOMY.videoCreditsPerMinute,
+        freeSeconds: ECONOMY.videoFreeSeconds,
+        label: "video call",
+      };
+}
+
 /**
- * Start video: first 10s free conceptually; charge one minute upfront after that.
- * Creator share of spend is tracked as local "earnings" (for demo; real cash-out needs payout system).
+ * Connect fee actually charged for the call in progress, per conversation.
+ * Used to refund it (once) when nobody answers, and never more than was charged.
  */
-export async function startVideo(args: { data: { conversationId: string } }) {
+const PENDING_CALL_KEY = "radiusmeet.pendingCallFee";
+type PendingFee = { fee: number; ref: string };
+function readPendingFees(): Record<string, PendingFee> {
+  if (typeof localStorage === "undefined") return {};
+  try {
+    return JSON.parse(localStorage.getItem(PENDING_CALL_KEY) || "{}") as Record<string, PendingFee>;
+  } catch {
+    return {};
+  }
+}
+function setPendingFee(conversationId: string, fee: PendingFee | null) {
+  if (typeof localStorage === "undefined") return;
+  const all = readPendingFees();
+  if (fee == null) delete all[conversationId];
+  else all[conversationId] = fee;
+  localStorage.setItem(PENDING_CALL_KEY, JSON.stringify(all));
+}
+
+/**
+ * Place a call (video or voice). Both are paid so nobody can spam-call people for free.
+ * Charges the connect fee up front; refunded by endCall if nobody answers.
+ */
+async function startCall(kind: CallKind, conversationId: string) {
   const wallet = getWallet();
   const me = getProfile();
-  void getConversation(args.data.conversationId);
+  void getConversation(conversationId);
+  const rates = callRates(kind);
   // Until real WebRTC connects both sides, call is "practice" (no per-minute fee).
-  // Still charge a small connect fee so placing a call has weight.
-  const practice = true; // TODO: false when peer WebRTC is connected
 
+  if (await isConversationBlocked(conversationId)) {
+    return { ok: false as const, reason: "blocked" as const, message: "You can't call this person." };
+  }
+  const callRef = `${conversationId}:${Date.now()}`;
   if (me?.isAdmin) {
+    setPendingFee(conversationId, { fee: 0, ref: callRef });
     return {
       ok: true as const,
-      freeSeconds: ECONOMY.videoFreeSeconds,
-      creditsPerMinute: ECONOMY.videoCreditsPerMinute,
+      kind,
+      freeSeconds: rates.freeSeconds,
+      creditsPerMinute: rates.perMinute,
       creatorShareCredits: 0,
       creditsCharged: 0,
       practice: true as const,
@@ -811,27 +1492,26 @@ export async function startVideo(args: { data: { conversationId: string } }) {
     };
   }
 
-  const connectFee = ECONOMY.videoCallStartCredits;
-  if (wallet.credits < connectFee && !wallet.hasPlan) {
-    // allow if has credits even without plan for connect fee
-  }
+  const connectFee = rates.connect;
   if (wallet.credits < connectFee) {
     return {
       ok: false as const,
       reason: "paywall" as const,
       credits: wallet.credits,
-      message: `Need ${connectFee} credits to place a video call.`,
+      message: `Need ${connectFee} credits to place a ${rates.label}.`,
     };
   }
-  const spent = spendCredits(connectFee);
+  const spent = spendCredits(connectFee, { reason: `call_connect_${kind}`, ref: callRef, conversationId, kind: "call_connect" });
   if (!spent.ok) {
     return { ok: false as const, reason: "paywall" as const, credits: spent.wallet.credits };
   }
+  setPendingFee(conversationId, { fee: connectFee, ref: callRef });
 
   return {
     ok: true as const,
-    freeSeconds: ECONOMY.videoFreeSeconds,
-    creditsPerMinute: ECONOMY.videoCreditsPerMinute,
+    kind,
+    freeSeconds: rates.freeSeconds,
+    creditsPerMinute: rates.perMinute,
     creatorShareCredits: 0,
     creditsCharged: connectFee,
     practice: true as const,
@@ -840,19 +1520,43 @@ export async function startVideo(args: { data: { conversationId: string } }) {
   };
 }
 
-export async function tickVideoMinute() {
+/** Place a video call (connect fee in ECONOMY.videoCallStartCredits). */
+export async function startVideo(args: { data: { conversationId: string } }) {
+  return startCall("video", args.data.conversationId);
+}
+
+/** Place a voice-only (audio) call (connect fee in ECONOMY.audioCallStartCredits). */
+export async function startAudio(args: { data: { conversationId: string } }) {
+  return startCall("audio", args.data.conversationId);
+}
+
+function tickCallMinute(kind: CallKind, conversationId?: string) {
   const me = getProfile();
   if (me?.isAdmin) {
     return { ok: true as const, creatorShareCredits: 0, creditsCharged: 0 };
   }
-  const cost = ECONOMY.videoCreditsPerMinute;
-  const spent = spendCredits(cost);
+  const cost = callRates(kind).perMinute;
+  const spent = spendCredits(cost, { reason: `call_minute_${kind}`, conversationId, kind: "call_minute" });
   if (!spent.ok) return { ok: false as const, reason: "paywall" as const, credits: spent.wallet.credits };
   const share = Math.floor(cost * ECONOMY.videoCreatorShare);
   return { ok: true as const, creatorShareCredits: share, creditsCharged: cost };
 }
 
-/** End video call: post a system summary message into the chat. */
+export async function tickVideoMinute(conversationId?: string) {
+  return tickCallMinute("video", conversationId);
+}
+
+export async function tickAudioMinute(conversationId?: string) {
+  return tickCallMinute("audio", conversationId);
+}
+
+/**
+ * End a call and post a summary into the chat.
+ * - outcome "no_answer": the connect fee is refunded (Q7).
+ * - outcome "cancelled": the caller hung up while ringing; fee is kept.
+ * - outcome "ended": a connected call; `creditsUsed` is what was spent.
+ * Legacy callers: `practice: true` without an outcome means "no_answer".
+ */
 export async function endVideoCall(args: {
   data: {
     conversationId: string;
@@ -860,37 +1564,81 @@ export async function endVideoCall(args: {
     creditsUsed: number;
     peerName?: string;
     practice?: boolean;
+    outcome?: CallOutcome;
+    kind?: CallKind;
   };
 }) {
-  const secs = Math.max(0, Math.floor(args.data.durationSeconds));
+  const d = args.data;
+  const kind: CallKind = d.kind ?? "video";
+  const icon = kind === "audio" ? "📞" : "📹";
+  const callName = kind === "audio" ? "Voice call" : "Video call";
+  const outcome: CallOutcome = d.outcome ?? (d.practice ? "no_answer" : "ended");
+  const secs = Math.max(0, Math.floor(d.durationSeconds));
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
   const dur =
     mins > 0 ? `${mins} min ${rem.toString().padStart(2, "0")} sec` : `${rem} sec`;
-  const credits = Math.max(0, Math.floor(args.data.creditsUsed));
-  const peer = args.data.peerName ? ` with ${args.data.peerName}` : "";
-  const practice = Boolean(args.data.practice);
+  const peer = d.peerName ? ` with ${d.peerName}` : "";
+  const plural = (n: number) => `${n} credit${n === 1 ? "" : "s"}`;
+
+  // Connect fee that was really charged for this call (0 for admin / unknown).
+  const pending = readPendingFees()[d.conversationId];
+  const fee = Math.max(0, Math.floor(pending?.fee ?? (outcome === "ended" ? 0 : d.creditsUsed)));
+  setPendingFee(d.conversationId, null);
+
   let body: string;
-  if (practice && credits > 0) {
-    body = `📹 No answer${peer} · rang ${dur} · ${credits} credit${credits === 1 ? "" : "s"}`;
-  } else if (practice) {
-    body = `📹 No answer${peer} · rang ${dur}`;
-  } else if (credits > 0) {
-    body = `📹 Video call ended${peer} · ${dur} · ${credits} credit${credits === 1 ? "" : "s"} used`;
+  let refunded = 0;
+  if (outcome === "no_answer") {
+    if (pending != null && fee > 0) {
+      refundCredits(fee);
+      refunded = fee;
+      if (isBackendConfigured()) {
+        const ref = pending.ref;
+        void enqueueServer(async () => {
+          if (!(await isBackendActive())) return;
+          const r = await serverRefundCallFee(ref);
+          if (r.wallet) setWalletFromServer(r.wallet);
+        });
+      }
+    }
+    body = refunded > 0
+      ? `${icon} No answer${peer} · rang ${dur} · ${plural(refunded)} refunded`
+      : `${icon} No answer${peer} · rang ${dur}`;
+  } else if (outcome === "cancelled") {
+    body = fee > 0
+      ? `${icon} Cancelled${peer} · rang ${dur} · ${plural(fee)}`
+      : `${icon} Cancelled${peer} · rang ${dur}`;
   } else {
-    body = `📹 Video call ended${peer} · ${dur}`;
+    const credits = Math.max(0, Math.floor(d.creditsUsed));
+    body = credits > 0
+      ? `${icon} ${callName} ended${peer} · ${dur} · ${plural(credits)} used`
+      : `${icon} ${callName} ended${peer} · ${dur}`;
   }
-  appendMessage(args.data.conversationId, {
+  appendMessage(d.conversationId, {
     sender: "me",
     body,
     kind: "system",
     locked: false,
   });
-  return { ok: true as const, body };
+  return { ok: true as const, body, refunded };
 }
 
-/** Purchase credits via Google Play Billing (native) or sandbox (web). */
+/**
+ * Purchase credits via Google Play Billing (native) or sandbox (web).
+ * Backend on: record + verify on the server, grant there, THEN consume on the device.
+ * Backend off: grant locally, then consume (never consume before credits are granted).
+ */
 export async function purchaseCredits(args: { data: { packId: PackId } }) {
+  const backend = isBackendConfigured();
+  const pack = CREDIT_PACKS.find((p) => p.id === args.data.packId);
+  if (backend && pack && !getNativeBilling() && !import.meta.env.DEV) {
+    return {
+      ok: false as const,
+      reason: "unavailable" as const,
+      message: "Buy credits in the RadiusMeet Android app (Google Play).",
+      wallet: null,
+    };
+  }
   const result = await purchasePack(args.data.packId);
   if (!result.ok) {
     return {
@@ -900,17 +1648,72 @@ export async function purchaseCredits(args: { data: { packId: PackId } }) {
       wallet: null,
     };
   }
-  const w = addCredits(result.creditsGranted);
+
+  const walletOut = () => {
+    const w = getWallet();
+    return { credits: w.credits, free_texts: w.freeTexts, has_plan: w.hasPlan, earnings: w.earnings };
+  };
+
+  if (result.source === "play" && result.purchaseToken && backend && (await isBackendActive())) {
+    const token = result.purchaseToken;
+    const productId = result.productId ?? pack?.playProductId ?? "";
+    // Save first: if anything below fails, the payment is retried, not lost.
+    addPendingPurchase({ productId, purchaseToken: token });
+    const v = await enqueueServer(() => verifyPlayPurchase(productId, token));
+    if (!v) {
+      return {
+        ok: false as const,
+        reason: "pending" as const,
+        message: "Payment received. Your credits will be added automatically as soon as Google confirms it.",
+        wallet: null,
+      };
+    }
+    if (v.status !== "granted") {
+      if (v.status === "cancelled") removePendingPurchase(token);
+      return {
+        ok: false as const,
+        reason: v.status === "cancelled" ? ("cancelled" as const) : ("pending" as const),
+        message: v.message,
+        wallet: null,
+      };
+    }
+    if (v.wallet) setWalletFromServer(v.wallet);
+    await consumeNativePurchase(token);
+    removePendingPurchase(token);
+    return {
+      ok: true as const,
+      source: result.source,
+      purchaseToken: token,
+      wallet: walletOut(),
+    };
+  }
+
+  if (result.source === "play" && result.purchaseToken && backend) {
+    // BUG-022: backend on but not signed in to Firebase. Never grant locally; keep the purchase
+    // queued and unconsumed so it is verified on the server after sign-in.
+    addPendingPurchase({
+      productId: result.productId ?? pack?.playProductId ?? "",
+      purchaseToken: result.purchaseToken,
+    });
+    purchaseRetryDone = false;
+    return {
+      ok: false as const,
+      reason: "pending" as const,
+      message: "Payment received; sign in to add your credits.",
+      wallet: null,
+    };
+  }
+
+  addCredits(result.creditsGranted);
+  if (result.source === "play" && result.purchaseToken) {
+    // BUG-007: consume only after the credits are in the wallet.
+    await consumeNativePurchase(result.purchaseToken);
+  }
   return {
     ok: true as const,
     source: result.source,
     purchaseToken: result.purchaseToken,
-    wallet: {
-      credits: w.credits,
-      free_texts: w.freeTexts,
-      has_plan: w.hasPlan,
-      earnings: w.earnings,
-    },
+    wallet: walletOut(),
   };
 }
 
@@ -923,22 +1726,85 @@ export { localSignIn, localSignUp, localSignOut, getSessionUserId };
 export { isFirebaseConfigured } from "@/lib/firebase";
 
 
-export async function requestWithdraw() {
-  const res = createWithdrawRequest();
+export async function requestWithdraw(payout?: PayoutMethod) {
+  if (await isBackendActive()) {
+    const me = getProfile();
+    if (!me || me.gender !== "woman") return { ok: false as const, message: "Reward requests are for woman accounts." };
+    const eligible = getEligibleEarnings(me.userId);
+    if (eligible < ECONOMY.withdrawCreditsRequired) {
+      return {
+        ok: false as const,
+        message: `Need ${ECONOMY.withdrawCreditsRequired} points (you have ${eligible}). Keep chatting to earn more.`,
+      };
+    }
+    try {
+      const r = await serverRequestWithdraw(eligible);
+      return {
+        ok: true as const,
+        message: `Reward request sent to admin (${r.request.amountCredits} points). Payment or credit reward is released only after admin approval — not automatic.`,
+        amountUsd: r.request.amountUsd,
+        requestId: r.request.id,
+      };
+    } catch (e) {
+      return { ok: false as const, message: e instanceof Error ? e.message : "Could not send request" };
+    }
+  }
+  const res = createWithdrawRequest(payout);
   if (!res.ok) return { ok: false as const, message: res.message };
   return {
     ok: true as const,
-    message: `Reward request sent to admin (${res.request.amountCredits} points). Payment or credit reward is released only after admin approval — not automatic.`,
+    message: `Withdraw request for $${res.request.amountUsd.toFixed(2)} sent. The admin checks it against your records; if the admin doesn't answer within 7 days it is checked automatically.`,
     amountUsd: res.request.amountUsd,
     requestId: res.request.id,
   };
 }
 
+/** Task 26: earnings -> tokens at the price buyers pay. */
+export async function convertEarnings() {
+  const r = convertEarningsToTokens();
+  if (!r.ok) return r;
+  return { ok: true as const, tokens: r.tokens, message: `Added ${r.tokens} tokens to your wallet.` };
+}
+
+/** Task 24: earnings that men on other phones spent on me (Firestore ledger, read-only for me). */
+export async function syncRemoteEarnings() {
+  const rows = await batch3Remote().myReceived().catch(() => []);
+  let n = 0;
+  for (const r of rows) if (applyRemoteEarningSafe(r)) n++;
+  return n;
+}
+
+/** email -> userId for support threads (backend mode; close/reopen are keyed by email in the UI). */
+const supportUserByEmail = new Map<string, string>();
+
 export async function getAdminDashboard() {
   const me = getProfile();
   if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
+  if (await isBackendActive()) {
+    const [{ users }, shared] = await Promise.all([serverAdminListUsers(), adminReadShared()]);
+    for (const t of shared.supportThreads) supportUserByEmail.set(t.email.toLowerCase(), t.userId);
+    const bySpend = [...users].sort((a, b) => b.creditsSpent - a.creditsSpent);
+    const byEarn = [...users].sort((a, b) => b.earnings - a.earnings);
+    return {
+      ok: true as const,
+      users: bySpend,
+      topSpenders: bySpend.slice(0, 10),
+      topEarners: byEarn.slice(0, 10),
+      withdrawRequests: shared.withdrawRequests,
+      supportMessages: shared.supportThreads.flatMap((t) => t.messages).sort((a, b) => b.createdAt - a.createdAt),
+      supportThreads: shared.supportThreads,
+      payoutPaypal: getPayoutPaypal(),
+      paymentsNeedingReview: [
+        ...readPurchasesNeedingReview().map((p) => ({ id: p.purchaseToken, productId: p.productId, error: p.reviewError ?? "", at: p.reviewAt ?? p.at, source: "device" as const })),
+        ...(await adminReadPurchasesNeedingReview().catch(() => [])).map((p) => ({ id: p.id, productId: p.productId, error: `${p.status}${p.error ? ": " + p.error : ""}`, at: p.at, source: "server" as const })),
+      ],
+      ...(await readSafetyForAdmin(true)),
+    };
+  }
   markSupportReadByAdmin();
-  const users = listUserStats();
+  autoCheckWithdraws();
+  enforceSelfieDeadlines();
+  const users = listUserStats().map((u) => ({ ...u, ...badgeFields(u.userId), banned: Boolean(getProfile(u.userId)?.banned) }));
   const bySpend = [...users].sort((a, b) => b.creditsSpent - a.creditsSpent);
   const byEarn = [...users].sort((a, b) => b.earnings - a.earnings);
   return {
@@ -950,22 +1816,39 @@ export async function getAdminDashboard() {
     supportMessages: listSupportMessages(),
     supportThreads: listSupportThreads(),
     payoutPaypal: getPayoutPaypal(),
+    paymentsNeedingReview: readPurchasesNeedingReview().map((p) => ({ id: p.purchaseToken, productId: p.productId, error: p.reviewError ?? "", at: p.reviewAt ?? p.at, source: "device" as const })),
+    ...(await readSafetyForAdmin(false)),
+    flagged: listFlaggedPeople(),
+    selfieReviews: listSelfieReviews(),
   };
 }
 
 export async function adminSetWithdraw(args: {
   data: {
     requestId: string;
-    status: "paid" | "rejected" | "pending" | "credits_rewarded";
+    status: "approved" | "paid" | "rejected" | "pending" | "credits_rewarded";
   };
 }) {
   const me = getProfile();
   if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
+  if (await isBackendActive()) {
+    try {
+      await serverAdminSetWithdraw(args.data.requestId, args.data.status);
+      return { ok: true as const };
+    } catch (e) {
+      return { ok: false as const, message: e instanceof Error ? e.message : "Failed" };
+    }
+  }
   if (args.data.status === "pending") {
     setWithdrawStatus(args.data.requestId, "pending");
     return { ok: true as const };
   }
-  if (args.data.status === "paid" || args.data.status === "rejected" || args.data.status === "credits_rewarded") {
+  if (
+    args.data.status === "approved" ||
+    args.data.status === "paid" ||
+    args.data.status === "rejected" ||
+    args.data.status === "credits_rewarded"
+  ) {
     const res = adminFulfillWithdraw(args.data.requestId, args.data.status);
     if (!res.ok) return { ok: false as const, message: res.message };
     return { ok: true as const };
@@ -975,8 +1858,20 @@ export async function adminSetWithdraw(args: {
 
 export async function contactSupport(args: { data: { body: string } }) {
   if (!args.data.body.trim()) return { ok: false as const, message: "Write a message" };
+  if (await isBackendActive()) {
+    try {
+      await serverSendSupport(args.data.body.trim());
+    } catch (e) {
+      return { ok: false as const, message: e instanceof Error ? e.message : "Could not send" };
+    }
+    return { ok: true as const, message: "Message sent to support / admin." };
+  }
   sendSupportMessage(args.data.body.trim());
-  return { ok: true as const, message: "Message sent to support / admin." };
+  // Task 32: free FAQ auto-reply + automatic ticket while the admin is away.
+  const auto = faqAutoReply(args.data.body);
+  const ticket = openAutoTicket();
+  addAutoSupportReply(auto.reply);
+  return { ok: true as const, message: `Ticket ${ticket} opened. ${auto.short}`, ticket, topic: auto.topic };
 }
 
 export async function adminReplySupport(args: {
@@ -991,6 +1886,16 @@ export async function adminReplySupport(args: {
   const me = getProfile();
   if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
   if (!args.data.body.trim()) return { ok: false as const, message: "Write a reply" };
+  if (await isBackendActive()) {
+    const to = args.data.toUserId || supportUserByEmail.get((args.data.toEmail ?? "").toLowerCase());
+    if (!to) return { ok: false as const, message: "Unknown user" };
+    try {
+      await serverAdminReplySupport(to, args.data.body.trim());
+    } catch (e) {
+      return { ok: false as const, message: e instanceof Error ? e.message : "Failed" };
+    }
+    return { ok: true as const, message: "Reply sent" };
+  }
   adminReplyToUser({
     body: args.data.body.trim(),
     toUserId: args.data.toUserId,
@@ -1004,6 +1909,19 @@ export async function adminReplySupport(args: {
 export async function adminGrantCredits(args: { data: { email: string; amount: number } }) {
   const me = getProfile();
   if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
+  if (await isBackendActive()) {
+    try {
+      const r = await serverAdminGrantCredits(args.data.email, args.data.amount);
+      const n = args.data.amount;
+      return {
+        ok: true as const,
+        message: `${n > 0 ? "Added" : "Removed"} ${Math.abs(n)} credits. New balance: ${r.credits}`,
+        credits: r.credits,
+      };
+    } catch (e) {
+      return { ok: false as const, message: e instanceof Error ? e.message : "Failed" };
+    }
+  }
   const res = adminGrantCreditsToEmail(args.data.email, args.data.amount);
   if (!res.ok) return { ok: false as const, message: res.message };
   const n = args.data.amount;
@@ -1025,6 +1943,12 @@ export async function adminSetPayoutPaypal(args: { data: { email: string } }) {
 export async function adminCloseSupportTicket(args: { data: { email: string } }) {
   const me = getProfile();
   if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
+  if (await isBackendActive()) {
+    const uid = supportUserByEmail.get(args.data.email.toLowerCase());
+    if (!uid) return { ok: false as const, message: "Unknown ticket" };
+    await serverAdminSetSupportStatus(uid, "closed");
+    return { ok: true as const, message: "Ticket closed" };
+  }
   setSupportTicketStatus(args.data.email, "closed");
   return { ok: true as const, message: "Ticket closed" };
 }
@@ -1032,6 +1956,80 @@ export async function adminCloseSupportTicket(args: { data: { email: string } })
 export async function adminReopenSupportTicket(args: { data: { email: string } }) {
   const me = getProfile();
   if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
+  if (await isBackendActive()) {
+    const uid = supportUserByEmail.get(args.data.email.toLowerCase());
+    if (!uid) return { ok: false as const, message: "Unknown ticket" };
+    await serverAdminSetSupportStatus(uid, "open");
+    return { ok: true as const, message: "Ticket reopened" };
+  }
   setSupportTicketStatus(args.data.email, "open");
   return { ok: true as const, message: "Ticket reopened" };
+}
+
+// ---------- batch 3: admin actions, selfie, support helpers ----------
+
+/** Firestore earnings rows are written by the spender, so the share is recomputed here (never trusted). */
+function applyRemoteEarningSafe(r: { id: string; spenderUid: string; kind: string; tokens: number; createdAt: number }) {
+  const tokens = Math.max(0, Math.min(10_000, Math.floor(r.tokens)));
+  const share = Math.round(tokens * BATCH3.earningsShare * 100) / 100;
+  return applyRemoteEarning({ ...r, tokens, share });
+}
+
+function openAutoTicket() {
+  return openLocalAutoTicket();
+}
+function addAutoSupportReply(body: string) {
+  addLocalAutoSupportReply(body);
+}
+
+export async function listMySupport() {
+  return listMySupportMessages().map((m) => ({ id: m.id, body: m.body, fromAdmin: m.fromAdmin, auto: Boolean(m.auto), createdAt: m.createdAt }));
+}
+
+function requireAdmin() {
+  if (!getProfile()?.isAdmin) throw new Error("Admin only");
+}
+
+/** Task 28: ban / unban (the UI shows the badge before confirming). */
+export async function adminBanUser(args: { data: { userId: string; banned: boolean } }) {
+  requireAdmin();
+  const ok = adminSetBanned(args.data.userId, args.data.banned);
+  return ok ? { ok: true as const, badge: getBadge(args.data.userId).badge } : { ok: false as const, message: "User not found" };
+}
+
+/** Task 28: block someone only from chosen users (by email), instead of a ban. */
+export async function adminBlockFromUsers(args: { data: { userId: string; emails: string[]; blocked?: boolean } }) {
+  requireAdmin();
+  const ids: string[] = [];
+  const unknown: string[] = [];
+  for (const e of args.data.emails.map((x) => x.trim()).filter(Boolean)) {
+    const id = findUserIdByEmail(e);
+    if (id) ids.push(id);
+    else unknown.push(e);
+  }
+  if (!ids.length) return { ok: false as const, message: unknown.length ? `Unknown: ${unknown.join(", ")}` : "Enter at least one email" };
+  const list = adminBlockFrom(args.data.userId, ids, args.data.blocked ?? true);
+  return { ok: true as const, blockedFrom: list, unknown };
+}
+
+/** Task 27: ⭐ Star is given by the admin only. */
+export async function adminSetStarProfile(args: { data: { userId: string; star: boolean } }) {
+  requireAdmin();
+  return adminSetStar(args.data.userId, args.data.star) ? { ok: true as const } : { ok: false as const, message: "User not found" };
+}
+
+/** Task 29: selfie review: ok / warn (auto-ban in 2 days unless re-uploaded) / ban. */
+export async function adminReviewSelfieAction(args: { data: { userId: string; action: "ok" | "warn" | "ban" } }) {
+  requireAdmin();
+  return adminReviewSelfie(args.data.userId, args.data.action) ? { ok: true as const } : { ok: false as const, message: "User not found" };
+}
+
+/** Task 29: live selfie (front camera, pose prompt). Approved straight away. */
+export async function saveSelfie(args: { data: { data: string; pose: string } }) {
+  if (args.data.data.length > 300_000) return { ok: false as const, message: "Selfie too large" };
+  saveLocalSelfie(args.data.data, args.data.pose);
+  await batch3Remote()
+    .saveSelfie(args.data.data, args.data.pose)
+    .catch((e) => console.warn("selfie sync failed", e));
+  return { ok: true as const };
 }

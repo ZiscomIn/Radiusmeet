@@ -1,0 +1,111 @@
+{
+  "base": "http://127.0.0.1:8083",
+  "at": "2026-12-02T20:08:14.450Z",
+  "results": [
+    {
+      "suite": "presence",
+      "status": "pass",
+      "ms": 4661
+    },
+    {
+      "suite": "dailyfree",
+      "status": "pass",
+      "ms": 905
+    },
+    {
+      "suite": "chatsync",
+      "status": "pass",
+      "ms": 441
+    },
+    {
+      "suite": "auth",
+      "status": "pass",
+      "ms": 17
+    },
+    {
+      "suite": "profile",
+      "status": "pass",
+      "ms": 54
+    },
+    {
+      "suite": "discover",
+      "status": "pass",
+      "ms": 294
+    },
+    {
+      "suite": "chat",
+      "status": "pass",
+      "ms": 2177
+    },
+    {
+      "suite": "paywall",
+      "status": "pass",
+      "ms": 460
+    },
+    {
+      "suite": "gifts",
+      "status": "pass",
+      "ms": 343
+    },
+    {
+      "suite": "video",
+      "status": "pass",
+      "ms": 2819
+    },
+    {
+      "suite": "audio",
+      "status": "pass",
+      "ms": 1792
+    },
+    {
+      "suite": "webrtc",
+      "status": "pass",
+      "ms": 781
+    },
+    {
+      "suite": "payment",
+      "status": "pass",
+      "ms": 2115
+    },
+    {
+      "suite": "paymentSignedOut",
+      "status": "pass",
+      "ms": 576
+    },
+    {
+      "suite": "paymentReview",
+      "status": "pass",
+      "ms": 1569
+    },
+    {
+      "suite": "earnings",
+      "status": "pass",
+      "ms": 53
+    },
+    {
+      "suite": "admin",
+      "status": "pass",
+      "ms": 75
+    },
+    {
+      "suite": "isolation",
+      "status": "pass",
+      "ms": 510
+    },
+    {
+      "suite": "safety",
+      "status": "pass",
+      "ms": 3804
+    },
+    {
+      "suite": "rating",
+      "status": "pass",
+      "ms": 1546
+    },
+    {
+      "suite": "ui",
+      "status": "pass",
+      "ms": 36840
+    }
+  ]
+}

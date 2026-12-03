@@ -1,0 +1,162 @@
+# Resume notes
+
+To resume, say: **"Read resume_notes.md and continue."**
+
+> **USER'S PLAN FOR THE NEXT SESSION: BUGS ONLY. No new features until the app is published.**
+> 1. Make the code stable: the stopped feature batch left changes that may be half-done. Check `git status` / `git diff`. Each half-done feature is either finished just enough to compile and pass, or its half-done parts are cut out; ask the user if unsure. Nothing half-built may show to users.
+> 2. e2e-tester: full run + the linked-feature checks + the phone test (needs JDK 21: ask the user to OK the install).
+> 3. bug-fixer: fix every open bug in test.md, with the tester re-checking after each fix.
+> 4. Help the user with the free setup (`firebase login`, deploy rules, admin, TURN), then upload to Internal testing; the user tests by hand on two phones.
+> 5. The user publishes. **Only then** resume the feature queue below (feature-builder).
+
+> **PAUSED 2026-12-02 (session limit 97%). The bug-fixer was STOPPED mid-way through batch 3** (tasks 20, 21, 22, 23, 8, 26, 27, 24-local, 25-local, 28, 29, 31, 32, 34). Some of those may be half-done. On resume: (1) run `git status` and `git diff --stat` to see changed files; (2) run `npm run typecheck`, `node scripts/e2e/run-e2e.mjs` and `npm run test:rules`; (3) start **feature-builder** (bug-fixer is for bugs only): "finish batch 3 from the resume_notes queue, first make the half-done changes compile and pass, then continue"; (4) tick finished tasks here and in work_done.md (features) — test.md is bugs only; the fixer was also asked to remove the 'Task 7d/7e/13/16' entries from test.md "Fixed" (check). Don't publish until the 'Before going live' list is done. The 8080 dev server may be stale: restart it with `npm run dev` (the user hasn't answered yet whether that's OK; ask).
+>
+> **Before going live:** fixer done → tester full run + phone test (needs JDK 21) → user runs `firebase login`, then deploy firestore rules → upload to Internal testing → two-phone checks (chat, gift, voice/video on Wi-Fi + mobile data, test purchase) → publish.
+The agent takes the first task in the queue that isn't `[x]` and isn't blocked.
+**Loop:** feature-builder (or bug-fixer) finishes ONE task → e2e-tester tests that task + linked features + a full run → fix any bugs → next task.
+
+## Task queue (approved work, in order)
+`[x]` = done · `[~]` = in progress · `[ ]` = pending · BLOCKED = waiting on an answer in `questions.md`
+
+### Bug fixes (decisions from the user: see "Decisions" below) → bug-fixer
+- [x] 1. BUG-008a "Cancelled" text, no-answer refund of the connect fee, tsconfig/typecheck + type errors (BUG-012), stale VIDEO_COST in radiusmeet.ts
+- [x] 2. BUG-001 voice calls, paid: 3 to connect, 10/min
+- [x] 3. BUG-002 chat paywall behind one switch, OFF by default, tests for both modes
+- [x] 4. Firebase backend: Play verification + reconcile/retry, server wallet, withdraw/support in Firestore, admin custom claims, consume after grant (BUG-004/011/006/007)
+- [x] 5. BUG-003 real WebRTC video + voice, Firestore signaling, STUN + TURN
+
+### New bugs from tester run 3 → feature-builder (unblocked, do before the ideas)
+- [x] 5a. BUG-013 chats shared between accounts on one device: add an owner; existing chats with no owner go to the account signed in when the fix first runs
+- [x] 5b. BUG-014 unlockMessage must add to creditsSpent
+- [x] 5c. BUG-015 accepting an incoming call skips the free-chat limit (the caller started it)
+- [x] 5d. BUG-016 add an `npm run cap:build` script: web build → copy _shell.html to index.html → `npx cap sync android`
+
+### Approved ideas (also in work_done.md) → feature-builder, after the bug fixes
+- [x] 6. Report/block button on every chat and call screen; reports go to the admin panel (do first: needed for Play Store)
+- [x] 7. Call rating: 1–5 stars after each video/voice call; admin sees low ratings
+- [ ] 8. Daily login reward: 2 credits/day for men, +5 bonus for a 7-day streak (approved)
+
+### Next (unblocked)
+- [x] 7b. e2e-tester: confirmed as BUG-017 (CRITICAL). Was: log as a bug and confirm: messages between real members are stored only on each device (not synced through Firebase), so chat between two phones may not reach the other person. Likely HIGH; fixer then moves chat messages to Firestore.
+
+- [x] 7c. bug-fixer: BUG-017. Messages, gifts and the inbox/unread go through Firestore (conversations/{pair} + messages subcollection, live listeners, rules: members only, sender = auth, refuse if blocked, size cap). Local storage only for sample profiles. Coin spend stays as it is now; earnings rules wait on questions.md Q8.
+
+- [x] 7d. Real online status for members: `lastActiveAt` on the profile, updated every few minutes while the app is open; "Online" if under 5 min (fits task 13)
+- [x] 7e. Firebase emulator as a dev dependency + real Firestore rules tests (conversations, messages, blocks, reports, calls)
+- [ ] 7f. Server transaction for coin spend + gift delivery + earnings (Cloud Function `sendGift`/`sendPaidMessage`). Also fixes "charged but not delivered". BLOCKED on the earnings answers (questions.md Q8, Q11–Q14)
+
+### Approved ideas, batch 2 (from ideas.md, 2026-12-02) → feature-builder, after 7c and after the backend is live
+- [ ] 11. Admin new-user alert (push + "New users" list, grouped above ~20/day) + **admin stats dashboard**: joined today, last 7 / 30 days, total users, active today, men/women split, revenue
+- [ ] 12. "Looking for" field (Marriage / Long-term friendship / Chat) + notification preferences page (new matching profile joins, matching profile comes online, messages/gifts/missed calls, quiet hours in **each user's own time zone**) + safety rules from the idea (no exact location/time, 5 alerts/day max, women's "notify others when I'm online" off by default)
+- [x] 13. User status: Available / Looking to chat / Busy / Away, shown on profile and in Discover
+- [ ] 14. Admin two profiles (Support + personal) with a quick switch and notifications for both. Support chat when the admin is offline: auto-reply "Admin is offline, will reply within X", the user can turn the message into a ticket, the admin can mark "reply later" or "ignore"
+- [ ] 15. Phone number verification (SMS OTP, one account per number)
+- [~] 16. (local parts done; the server-side count waits on 7f) Free messages reset **daily**: girls 50/day, boys 10/day (in economy.ts). Special gifts (heart etc.) must be bought by boys. Girls get a few free gifts (count: questions.md)
+- [ ] 17. **Star profile** badge: chatting with Star profiles is free and unlimited; this is stated on the payment screens and in the privacy policy. The admin's personal profile is a Star profile. No earnings come from chats with Star profiles; admin activity is left out of revenue and spend stats. Admin powers stay in the admin panel only.
+- Waiting on answers (questions.md): selfie auto-check, men↔men rule, earnings model, badges, Star details
+
+### Approved batch 3 (questions.md answers, 2026-12-02) → feature-builder
+Local / no-server parts can start now; parts marked (server) wait for task 30.
+- [ ] 20. Men ↔ women only: block woman↔woman AND man↔man chats, calls and gifts (rules + app); Discover shows only the opposite gender
+- [ ] 21. Girls can buy tokens and spend them too (same packs as boys)
+- [ ] 22. A girl never pays to reply to a boy who is paying to chat with her
+- [ ] 23. "Gift tokens" gift type: a boy sends chat tokens to a chosen girl; it counts as spending on her
+- [ ] 24. Earnings: a girl earns **10%** of what boys spend on her (paid messages, unlocks, gifts, voice/video). One setting in economy.ts. Recorded per spend: who spent, on whom, what, how many tokens (server)
+- [ ] 25. Withdraw flow: the girl requests → the admin is notified → the admin panel shows a breakdown (each paying user, what they bought, tokens spent on her, her 10%) → approve/reject. Minimum $20; UPI/bank (India) or PayPal. If the admin doesn't act within 7 days, an automatic check approves it when the records match (the payout itself is sent by hand until a free payout method is set up)
+- [ ] 26. Converting earnings to tokens at the same price buyers pay (no bonus)
+- [ ] 27. Badges: Bronze (no spending), Silver ≥ $5, Gold ≥ $25, Diamond ≥ $100, spent in the last 30 days; Gold +5% tokens, Diamond +10% and shown first in Discover. ⭐ Star = admin-given only
+- [ ] 28. Reports & bans: after 3 reports from different users the person is hidden from those reporters (not from everyone) and the admin is notified, showing the person's badge. The ban button shows the badge first; the admin can also block someone only from certain users instead of banning them
+- [ ] 29. Selfie at sign-up (live front camera, random pose): the account is approved straight away; the admin reviews later and can send a warning ("upload a correct selfie or the account is banned automatically in 2 days") or ban. No paid face-match service
+- [ ] 31. Email verification (Firebase, free) + phone OTP (task 15). Only ONE admin account: the admin role is given by a script to one email, and the app never grants it from sign-up
+- [ ] 32. Automated support while the admin is offline (even for a week): a free FAQ auto-reply bot (payments, withdraw, verification, ban), automatic tickets, and "you'll get a reply within 7 days"
+- [ ] 33. Notifications (with task 12): phone push first (Firebase Cloud Messaging, free) when the user allows it; email only as a fallback when push is off or not allowed. The user chooses in Notifications settings: email **immediately for each** message/gift/call, **once per person** (the first message from each sender until they open the app), or off; separate switches for messages, gifts, voice/video calls. Respects quiet hours (own time zone), no message text in emails, verified email only, unsubscribe link. Email via a free service (Brevo free plan, no card). Sending needs the free server (task 30)
+- [ ] 34. Empty Discover (no women online): show recently active women ("Active 2h ago"), widen distance/age automatically with a note, and a "Notify me when someone comes online" button. No same-gender profiles in Discover (a "Friends" tab maybe later)
+- [ ] 35. Boys earn too: a boy earns 10% of what girls spend on him (same ledger, withdraw checks and rules as girls)
+- [ ] 30. (When moving the server code, also: write a `purchaseIssues/{id}` row when a replayed purchase is refused, and return `purchaseToken` in each retryMyPurchases result instead of matching by position.) **No paid Firebase (Blaze).** Move the server code in `functions/` to a free host, choice in questions.md. BLOCKED on that answer
+
+### After each batch → e2e-tester
+- [x] 9. Full e2e run after tasks 1–5, then again after 6–8
+- [ ] 9b. BLOCKED: needs JDK 21 (see questions.md). Then re-run. After tasks 1–5 (approved by the user): real-phone test. Build the APK, install it with adb on the connected Redmi Note 8 Pro (SDK at D:\Andriod\Sdk), then test chat, gifts, wallet, admin, layout and camera/mic permissions, with screenshots and logcat. Can't be tested this way: two-phone calls and real Play purchases.
+- [x] 10. Main session: put the user's setup steps (Blaze plan, service account, Play API, TURN, deploy, Android changes) into `questions.md`
+
+## Decisions (answered by the user, 2026-12-02; removed from questions.md / ideas.md)
+- Voice calls: yes, but paid, so bad people can't target girls easily → 3 connect / 10 per min.
+- Real calls via Firebase signaling: OK. Tell the user, as a new question, anything they must set up.
+- Backend (Firebase Functions, Blaze): yes. Setup steps for the user go in new questions.
+- Chat paywall: off for now, on before launch, and the limits must be tested.
+- Admin via Firebase custom claims, personal emails removed: OK.
+- Play purchases: track every payment; if a payment arrived but credits failed, re-check and grant (don't let it refund). Refund only if really necessary.
+- Connect fee: refund when nobody answers, keep it when the caller cancels.
+- Ideas approved: daily login reward, call rating, report/block.
+- Phone test: yes, but only after the fixer finishes tasks 1–5.
+
+## Decisions (technical, made by the main session)
+- Received gifts are always shown unlocked to the receiver.
+- The Firebase emulator is added as a dev dependency for rules tests.
+- Nonbinary users get the men's limits (10 free messages/day, gifts always paid).
+- The daily reset uses the phone's midnight for now; when the server counts messages, use one fixed time zone (stops clock cheating).
+- "Busy"/"Away" status is shown alongside the Online badge (it doesn't hide it).
+
+## Decisions (batch 2)
+- Admin new-user alert: yes, plus a stats dashboard.
+- Notifications: users in different countries → quiet hours and "online" alerts use each user's own phone time zone. User status (busy / looking to chat): yes.
+- Admin two profiles: yes, plus offline handling (reply later, ignore list, ticket suggestion).
+- Daily reset of free messages: yes. Boys must buy special gifts; girls get a few free gifts.
+- Selfie: the admin must NOT be busy with approvals; wants an automatic face match. Phone OTP: yes.
+- Target audience: women looking for long-term friendship / marriage.
+- Admin unlimited chat → a public "Star profile" badge; also wants Silver/Gold/Diamond spender badges.
+- Earnings: a girl earns a share of what a boy spends on her (e.g. $10 gift → $1); withdraw at a threshold (e.g. $50) to bank/PayPal; she can convert earnings to tokens.
+
+## Decisions (batch 3, 2026-12-02)
+- The user does NOT want any paid accounts for now: no Firebase Blaze, no AWS. Use free tiers only.
+- Admin role comes from the Firebase login email (custom claim), for one admin account only. Email verification + phone OTP for everyone.
+- Earnings: a girl earns 10% of what boys spend on her (the user worries about platform + payout fees). Payouts are checked against the recorded spending.
+- Withdraw: wait for the admin (next week/month if busy); automated if the admin stays offline.
+- Earnings → tokens at the same price buyers pay.
+- Girls can buy tokens too.
+- Gift tokens: OK if it gets girls interested.
+- Reports: don't auto-ban high spenders; hide from the reporters, notify the admin with the badge. Ban button: yes, showing the badge.
+- Selfie: take it, approve the account, the admin reviews later with a 2-day auto-ban warning.
+- Badges: add Bronze for non-spenders.
+- Star: the policy pages should describe all profile types; keep Star looking important to girls (follow-up question).
+- Support: needs automation for when the admin is away for a week.
+- Men ↔ women only.
+
+## Decisions (ideas, 2026-12-02)
+- Email notifications: the user picks immediate / once per person / off, per type; push notifications on the phone are preferred, email is only the fallback. Not hourly batches.
+- Empty Discover: as suggested (recently active women, wider search, notify-me button).
+
+## Decisions (batch 4, 2026-12-02)
+- No website version is planned. **If one is ever built, advise the user again about PayPal checkout on the website** (PayPal webhook → server adds tokens after the user logs in on the site).
+- Boys earn too (10% of what girls spend on them). The user says it's fine because the app earns on every purchase.
+- Earnings are 10% of the platform's share (after Google's 15%). The user suggested a visible 2–5% "taxes and fees" line; advised against it (misleading); waiting on questions.md Q2.
+- Payouts are never sent automatically (hacker risk). PayPal Payouts API details come from the user later (in Tasks for you).
+- Star profile: needs more discussion (questions.md Q4).
+
+## Agents now
+- **2026-12-03, resumed (bugs-only plan, step 1–2):** typecheck passes. e2e-tester DONE: 16/19 pass (3 stale tests), rules 31/31, batch 3 mostly done; BUG-018 to 021 logged. Decided: hide half-built parts (Gift tokens to members, daily reward + pack bonus with the backend on) until the free server; task 34 waits until after publishing. bug-fixer DONE BUG-018 to 021 (19/19 e2e, rules + typecheck pass). e2e-tester re-check DONE (run 5): 19/19 + rules 31/31, no new bugs, nothing half-built visible. (a) backend-on browser check DONE: degrades cleanly; found 2 issues → BUG-022 + BUG-023 FIXED (20/20). BUG-024 FIXED (21/21; refused payments stay tracked as needsReview, admin "Payments needing review"). re-check DONE (run 6): 21/21 + rules 31/31; one outdated test in backend-on mode → BUG-025 FIXED + `npm run e2e:backend` added (backend-on 21/21). The chatsync failure on 8080 = the STALE dev server (passes on fresh 8082), not a bug; run local tests with E2E_BASE_URL=http://127.0.0.1:8082 until 8080 is restarted (the user's OK is needed). re-check DONE (run 7): local 21/21, backend-on 21/21, rules 31/31, no open bugs. STEP 1–3 of the bugs-only plan DONE in the browser. WAITING on the user: OK to restart 8080, OK to install JDK 21 (phone test), OK for a git checkpoint commit, then `firebase login` for the free setup; (b) phone test (WAITING on the user's OK for JDK 21); (c) git checkpoint commit on v2 (WAITING on the user's OK), then the free setup + Internal testing. (Earlier: full run + rules tests + a DONE / HALF-DONE / NOT STARTED check of each paused batch task, on a fresh dev server (other port). Nothing is committed since the `v2` commit (76 files changed).
+- **bug-fixer**: STOPPED (session pause) mid batch 3. See the PAUSED note at the top.
+- **Dev servers:** the one on 8080 (pid 14172) serves stale code and needs a restart; a spare one on 8081 can be stopped. The fixer was denied permission to stop them, so we're waiting for the user to OK it.
+- **e2e-tester**: FINISHED run 3: 13/13 PASS, BUG-013 to BUG-016 logged. Phone test not run (APK build needs JDK 21; only JDK 17 is installed).
+- If interrupted: check "Fixed" in `test.md` to see how far the fixer got, set the matching tasks to `[x]`, then re-run bug-fixer from the next open task.
+
+## File ownership (agents must not overlap)
+- e2e-tester: tests only; writes only new bugs + "Last run" in `test.md`.
+- bug-fixer: app code, `scripts/e2e/`, config, the "Fixed" section of `test.md`. Reads this queue; doesn't edit it.
+- main session: `work_done.md`, `questions.md`, `ideas.md`, this file (ticks tasks from the agents' reports).
+- Only one code-editing agent at a time.
+
+## Setup
+1. Start the app: `npm run dev` (http://127.0.0.1:8080)
+2. Run the tests: `node scripts/e2e/run-e2e.mjs` → `screenshots/e2e/report.json`
+
+## Key files
+- Logic: `src/lib/local-api.ts`, `src/lib/local-store.ts`, `src/lib/economy.ts`, `src/lib/billing.ts`
+- Screens: `src/routes/*.tsx` (chat `chats.$id.tsx`, call `call.$id.tsx`, wallet `wallet.tsx`, admin `admin.tsx`)
+
+## History
+- 2026-12-02: BUG-017 fixed: member chats/gifts sync through Firestore (17/17 suites). Needs `firebase deploy --only firestore:rules`.
+- 2026-12-02: fixer fixed BUG-013 to 016, built report/block + call rating. 16/16 suites pass.
+- 2026-12-02: fixer finished tasks 1–5: voice calls, refunds, paywall switch, Firebase backend code, WebRTC. Not deployed; setup steps are in questions.md.
+- 2026-12-02: tester + E2E suite built; runs 1 and 2 done (BUG-001 to BUG-011 logged).
+- 2026-12-02: fixer fixed BUG-005, 009, 010, 008b. User answered all questions and approved 3 ideas.

@@ -3,7 +3,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
-import { listDiscover, openChat } from "@/lib/local-api";
+import { badgeChip, listDiscover, openChat } from "@/lib/local-api";
+import { statusLabel } from "@/lib/presence";
 
 export const Route = createFileRoute("/discover")({
   component: () => (
@@ -23,7 +24,9 @@ function Discover() {
     onSuccess: (res) => {
       if (res.ok === false) {
         setLimitMsg(
-          "Free limit: you can chat with up to 10 people. Buy Starter for unlimited chats.",
+          res.reason === "same_gender"
+            ? "RadiusMeet connects men and women only."
+            : "Free limit: you can chat with up to 10 people. Buy Starter for unlimited chats.",
         );
         return;
       }
@@ -83,9 +86,29 @@ function Discover() {
                   </span>
                 ) : (
                   <span className="rounded-full bg-muted/30 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-muted uppercase">
-                    Nearby
+                    {person.kind === "user" ? "Offline" : "Nearby"}
                   </span>
                 )}
+                {statusLabel(person.status) ? (
+                  <span
+                    data-testid="discover-status"
+                    className="rounded-full bg-gold/20 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-gold uppercase"
+                  >
+                    {statusLabel(person.status)}
+                  </span>
+                ) : null}
+                {badgeChip(person.badge, person.star) ? (
+                  <span
+                    data-testid="discover-badge"
+                    className={
+                      person.star
+                        ? "rounded-full border border-gold bg-gold/25 px-2 py-0.5 text-[10px] font-semibold text-gold"
+                        : "rounded-full bg-surface/80 px-2 py-0.5 text-[10px] font-semibold text-fg"
+                    }
+                  >
+                    {badgeChip(person.badge, person.star)}
+                  </span>
+                ) : null}
               </div>
               <p className="font-display text-3xl">
                 {person.name}, {person.age}

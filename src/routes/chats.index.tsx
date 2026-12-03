@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AppGate } from "@/components/app-gate";
 import { listInbox } from "@/lib/local-api";
+import { isChatPaywallEnabled } from "@/lib/economy";
 
 export const Route = createFileRoute("/chats/")({
   component: () => (
@@ -19,7 +20,11 @@ function Inbox() {
     <div className="px-5">
       <h1 className="font-display text-3xl">Chats</h1>
       <p className="mt-1 text-sm text-muted">
-        {wallet?.has_plan ? `${wallet.credits} credits` : "Text chat is free · gifts & video use credits"}
+        {wallet?.has_plan
+          ? `${wallet.credits} credits`
+          : isChatPaywallEnabled()
+            ? "Free tier: limited chats & messages. Buy Starter for full access."
+            : "Text chat is free · gifts & calls use credits"}
       </p>
       <ul className="mt-6 space-y-2">
         {rows.length === 0 ? (
@@ -37,6 +42,12 @@ function Inbox() {
                   {c.peer_name}
                   {c.peer_age != null ? `, ${c.peer_age}` : ""}
                 </p>
+                {c.unread > 0 ? (
+                  <span className="ml-auto shrink-0 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-black" aria-label={`${c.unread} unread`}>
+                    {c.unread}
+                  </span>
+                ) : null}
+                {c.peer_online == null ? null : (
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
                     c.peer_online
@@ -46,9 +57,11 @@ function Inbox() {
                 >
                   {c.peer_online ? "Online" : "Offline"}
                 </span>
+                )}
               </div>
               <p className="mt-0.5 truncate text-sm text-muted">
                 {c.last_body || "Say hello"}
+                {c.locked_preview ? " · locked" : ""}
               </p>
             </Link>
           </li>

@@ -18,6 +18,7 @@ import {
   signInWithEmailAndPassword,
   signOut as fbSignOut,
   onAuthStateChanged,
+  sendEmailVerification,
   type Auth,
   type User,
 } from "firebase/auth";
@@ -25,6 +26,7 @@ import {
   getFirestore,
   doc,
   setDoc,
+  updateDoc,
   getDoc,
   collection,
   query,
@@ -96,6 +98,10 @@ export type FirebaseProfile = {
   isAdmin?: boolean;
   creditsSpent?: number;
   creditsEarned?: number;
+  /** ms; written every few minutes while the app is open (task 7d) */
+  lastActiveAt?: number;
+  /** available | looking | busy | away (task 13) */
+  status?: string;
   updatedAt: number;
 };
 
@@ -105,6 +111,8 @@ export async function firebaseSignUp(email: string, password: string) {
   const a = getFirebaseAuth();
   if (!a) throw new Error("Firebase is not configured yet.");
   const cred = await createUserWithEmailAndPassword(a, email.trim(), password);
+  // Task 31: email verification (free in Firebase Auth).
+  await sendEmailVerification(cred.user).catch((e) => console.warn("verification email failed", e));
   return cred.user;
 }
 
@@ -130,6 +138,31 @@ export function watchFirebaseUser(cb: (user: User | null) => void) {
   return onAuthStateChanged(a, cb);
 }
 
+/**
+ * Task 31: does the signed-in Firebase user still need to verify the email?
+ * false when Firebase is off or nobody is signed in to it (local / sandbox mode).
+ */
+export async function needsEmailVerification(): Promise<boolean> {
+  const a = getFirebaseAuth();
+  if (!a) return false;
+  await a.authStateReady().catch(() => {});
+  const u = a.currentUser;
+  return Boolean(u && !u.emailVerified);
+}
+
+/** Re-check after the user clicked the link (reload the user from Firebase). */
+export async function recheckEmailVerified(): Promise<boolean> {
+  const u = getFirebaseAuth()?.currentUser;
+  if (!u) return true;
+  await u.reload();
+  return u.emailVerified;
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  const u = getFirebaseAuth()?.currentUser;
+  if (u && !u.emailVerified) await sendEmailVerification(u);
+}
+
 export function getFirebaseCurrentUser(): User | null {
   return getFirebaseAuth()?.currentUser ?? null;
 }
@@ -153,6 +186,19 @@ export async function saveFirebaseProfile(
     },
     { merge: true },
   );
+}
+
+/** Update a few fields of my existing profile doc (no-op if it doesn't exist yet). */
+export async function updateMyFirebaseProfile(fields: { lastActiveAt?: number; status?: string }): Promise<void> {
+  const firestore = getFirebaseDb();
+  const uid = getFirebaseCurrentUser()?.uid;
+  if (!firestore || !uid) return;
+  try {
+    await updateDoc(doc(firestore, PROFILES, uid), fields);
+  } catch (e) {
+    // not-found: profile not created yet (setup unfinished). Anything else: try again next heartbeat.
+    if ((e as { code?: string })?.code !== "not-found") throw e;
+  }
 }
 
 export async function getFirebaseProfile(userId: string): Promise<FirebaseProfile | null> {

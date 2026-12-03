@@ -3,23 +3,83 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
-import { ECONOMY } from "@/lib/economy";
-import { contactSupport, getMe, requestWithdraw } from "@/lib/local-api";
+import { BATCH3 } from "@/lib/economy";
+import { isBackendConfigured } from "@/lib/backend";
+import {
+  badgeChip,
+  contactSupport,
+  convertEarnings,
+  getMe,
+  listMySupport,
+  requestWithdraw,
+  saveSelfie,
+  setMyStatus,
+  syncRemoteEarnings,
+} from "@/lib/local-api";
+import type { PayoutMethod } from "@/lib/local-store";
+import { SelfieCapture } from "@/components/selfie-capture";
+import { USER_STATUSES, type UserStatus } from "@/lib/presence";
+
+/** Available / Looking to chat / Busy / Away (task 13). Shown to others in Discover and chat. */
+function StatusPicker({ current }: { current: UserStatus | null }) {
+  const qc = useQueryClient();
+  const set = useMutation({
+    mutationFn: (status: UserStatus) => setMyStatus({ data: { status } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["me"] }),
+  });
+  return (
+    <div className="mt-4" data-testid="status-picker">
+      <p className="text-sm font-medium">Your status</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {USER_STATUSES.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            aria-pressed={current === s.id}
+            data-status={s.id}
+            disabled={set.isPending}
+            onClick={() => set.mutate(s.id)}
+            className={
+              current === s.id
+                ? "rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg"
+                : "rounded-full border border-border px-3 py-1.5 text-xs"
+            }
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function SupportBox() {
+  const qc = useQueryClient();
   const [body, setBody] = useState("");
   const [note, setNote] = useState<string | null>(null);
+  const thread = useQuery({ queryKey: ["my-support"], queryFn: () => listMySupport() });
   const send = useMutation({
     mutationFn: () => contactSupport({ data: { body } }),
     onSuccess: (res) => {
       setNote(res.message ?? (res.ok ? "Sent" : "Failed"));
       if (res.ok) setBody("");
+      void qc.invalidateQueries({ queryKey: ["my-support"] });
     },
   });
   return (
     <div className="mt-4 rounded-2xl border border-border bg-bg p-3">
       <p className="text-sm font-medium">Contact support</p>
-      <p className="text-xs text-muted">Message goes to admin (support inbox).</p>
+      <p className="text-xs text-muted">You get an instant answer for common questions; a person replies within 7 days.</p>
+      {thread.data?.length ? (
+        <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto" data-testid="support-thread">
+          {thread.data.map((m) => (
+            <li key={m.id} className={m.fromAdmin ? "rounded-xl bg-surface px-2 py-1 text-xs" : "rounded-xl px-2 py-1 text-right text-xs"}>
+              {m.fromAdmin ? <span className="text-gold">{m.auto ? "Auto-answer: " : "Support: "}</span> : null}
+              <span className="whitespace-pre-line">{m.body}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <textarea
         value={body}
         onChange={(e) => setBody(e.target.value)}
@@ -85,6 +145,10 @@ function Me() {
               {p.display_name}, {p.age}
               {p.is_admin ? (
                 <span className="ml-2 rounded-full bg-gold/20 px-2 py-0.5 text-xs text-gold">Admin</span>
+              ) : badgeChip(p.badge, p.star) ? (
+                <span data-testid="my-badge" className="ml-2 rounded-full bg-gold/20 px-2 py-0.5 text-xs text-gold">
+                  {badgeChip(p.badge, p.star)}
+                </span>
               ) : null}
             </p>
             <p className="text-muted">
@@ -107,27 +171,26 @@ function Me() {
             </p>
             <p className="mt-2">{p.bio}</p>
 
+            {!p.is_admin ? (
+              <p className="mt-1 text-xs text-muted" data-testid="badge-help">
+                {isBackendConfigured()
+                  ? "Badge from the last 30 days: Bronze, Silver ($5+), Gold ($25+), Diamond ($100+, shown first in Discover)."
+                  : "Badge from the last 30 days: Bronze, Silver ($5+), Gold ($25+, +5% tokens), Diamond ($100+, +10% tokens, shown first in Discover)."} You spent ${(p.spent_usd_30d ?? 0).toFixed(2)}.
+              </p>
+            ) : null}
+            {me.data?.daily_reward?.justGranted ? (
+              <p className="mt-2 text-sm text-gold" data-testid="daily-reward">
+                Daily reward: +{me.data.daily_reward.justGranted.tokens} tokens (day {me.data.daily_reward.justGranted.streak} in a row)
+              </p>
+            ) : null}
+            {!p.is_admin && (p.selfie_review === "warned" || !p.has_selfie) ? (
+              <SelfieRetake warned={p.selfie_review === "warned"} />
+            ) : null}
+
+            <StatusPicker current={(p.status as UserStatus | null) ?? null} />
+
             {p.gender === "woman" && !p.is_admin ? (
-              <div className="mt-4 rounded-2xl border border-border bg-bg p-3">
-                <p className="text-sm text-gold">
-                  Reward points (last 6 months): {w?.eligible_earnings ?? 0} /{" "}
-                  {ECONOMY.withdrawCreditsRequired}
-                </p>
-                <p className="text-xs text-muted">Lifetime points: {w?.earnings ?? 0}</p>
-                <p className="text-xs text-muted">
-                  Reach {ECONOMY.withdrawCreditsRequired} points to notify admin. Admin may release ~$
-                  {ECONOMY.withdrawUsd} cash or {ECONOMY.withdrawCreditReward} credits — not automatic.
-                  Buyer payments stay with the platform.
-                </p>
-                <button
-                  type="button"
-                  className="mt-2 rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
-                  disabled={withdraw.isPending}
-                  onClick={() => withdraw.mutate()}
-                >
-                  Request reward from admin
-                </button>
-              </div>
+              <EarningsBox usd={w?.eligible_usd ?? 0} tokens={w?.eligible_earnings ?? 0} lifetime={w?.earnings ?? 0} onMsg={setMsg} />
             ) : null}
 
             <SupportBox />
@@ -153,6 +216,152 @@ function Me() {
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function SelfieRetake({ warned }: { warned: boolean }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(warned);
+  const save = useMutation({
+    mutationFn: (x: { data: string; pose: string }) => saveSelfie({ data: x }),
+    onSuccess: () => {
+      setOpen(false);
+      void qc.invalidateQueries({ queryKey: ["me"] });
+    },
+  });
+  return (
+    <div className="mt-4 rounded-2xl border border-gold/60 bg-bg p-3" data-testid="selfie-warning">
+      <p className="text-sm text-gold">
+        {warned
+          ? "Please upload a correct selfie, or your account will be banned automatically in 2 days."
+          : "Add your live selfie so our team can check your account."}
+      </p>
+      {open ? (
+        <div className="mt-2">
+          <SelfieCapture busy={save.isPending} onCapture={(data, pose) => save.mutate({ data, pose })} />
+        </div>
+      ) : (
+        <button type="button" className="mt-2 rounded-full border border-border px-4 py-1.5 text-sm" onClick={() => setOpen(true)}>
+          Take selfie
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Tasks 24-26: her 10% earnings, withdraw (min $20, UPI / bank / PayPal), convert to tokens. */
+function EarningsBox({
+  usd,
+  tokens,
+  lifetime,
+  onMsg,
+}: {
+  usd: number;
+  tokens: number;
+  lifetime: number;
+  onMsg: (m: string) => void;
+}) {
+  const qc = useQueryClient();
+  const [method, setMethod] = useState<PayoutMethod["method"]>("upi");
+  const [upiId, setUpi] = useState("");
+  const [accountName, setAccName] = useState("");
+  const [accountNumber, setAccNo] = useState("");
+  const [ifsc, setIfsc] = useState("");
+  const [paypal, setPaypal] = useState("");
+  // Earnings from men on other phones (Firestore ledger, read-only for her).
+  useQuery({
+    queryKey: ["remote-earnings"],
+    queryFn: async () => {
+      const n = await syncRemoteEarnings();
+      if (n) void qc.invalidateQueries({ queryKey: ["me"] });
+      return n;
+    },
+  });
+  const payout = (): PayoutMethod =>
+    method === "upi"
+      ? { method, upiId }
+      : method === "bank"
+        ? { method, accountName, accountNumber, ifsc }
+        : { method, email: paypal };
+  const withdraw = useMutation({
+    mutationFn: () => requestWithdraw(payout()),
+    onSuccess: (res) => {
+      onMsg(res.message);
+      void qc.invalidateQueries({ queryKey: ["me"] });
+    },
+  });
+  const convert = useMutation({
+    mutationFn: () => convertEarnings(),
+    onSuccess: (res) => {
+      onMsg(res.message);
+      void qc.invalidateQueries({ queryKey: ["me"] });
+    },
+  });
+  const field = "w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm";
+  return (
+    <div className="mt-4 rounded-2xl border border-border bg-bg p-3" data-testid="earnings-box">
+      <p className="text-sm text-gold">
+        Earnings: ${usd.toFixed(2)} <span className="text-muted">({tokens} tokens)</span>
+      </p>
+      <p className="text-xs text-muted">
+        You earn {Math.round(BATCH3.earningsShare * 100)}% of what men spend on you (paid messages, unlocks, gifts, calls).
+        Lifetime: {lifetime} tokens. Withdraw from ${BATCH3.withdrawMinUsd}, or turn earnings into tokens at the price buyers pay.
+      </p>
+      <button
+        type="button"
+        className="mt-2 rounded-full border border-border px-4 py-1.5 text-sm"
+        disabled={convert.isPending || tokens < 1}
+        onClick={() => convert.mutate()}
+      >
+        Convert to {Math.floor(tokens)} tokens
+      </button>
+      <div className="mt-3 space-y-2">
+        <div className="flex gap-2 text-xs">
+          {(["upi", "bank", "paypal"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={method === m}
+              onClick={() => setMethod(m)}
+              className={method === m ? "rounded-full bg-primary px-3 py-1 text-primary-fg" : "rounded-full border border-border px-3 py-1"}
+            >
+              {m === "upi" ? "UPI" : m === "bank" ? "Bank (India)" : "PayPal"}
+            </button>
+          ))}
+        </div>
+        {method === "upi" ? (
+          <input className={field} placeholder="UPI ID (name@bank)" value={upiId} onChange={(e) => setUpi(e.target.value)} />
+        ) : null}
+        {method === "bank" ? (
+          <>
+            <input className={field} placeholder="Account holder name" value={accountName} onChange={(e) => setAccName(e.target.value)} />
+            <input
+              className={field}
+              placeholder="Account number"
+              inputMode="numeric"
+              value={accountNumber}
+              onChange={(e) => setAccNo(e.target.value)}
+            />
+            <input className={field} placeholder="IFSC code" value={ifsc} onChange={(e) => setIfsc(e.target.value.toUpperCase())} />
+          </>
+        ) : null}
+        {method === "paypal" ? (
+          <input className={field} placeholder="PayPal email" value={paypal} onChange={(e) => setPaypal(e.target.value)} />
+        ) : null}
+        <button
+          type="button"
+          className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
+          disabled={withdraw.isPending}
+          onClick={() => withdraw.mutate()}
+        >
+          Request withdraw
+        </button>
+        <p className="text-[11px] text-muted">
+          The admin checks your request against your records. If there is no answer in 7 days it is checked automatically and
+          paid in the next payout round.
+        </p>
+      </div>
     </div>
   );
 }

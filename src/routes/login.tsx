@@ -38,7 +38,9 @@ function Login() {
       <div className="relative">
         <p className="font-display text-5xl text-fg">RadiusMeet</p>
         <p className="mt-2 max-w-xs text-muted">
-          Account stays on this phone only. Uninstall the app and your profile is gone — you’ll set up again.
+          {isFirebaseConfigured()
+            ? "Your account is saved online. Sign in on any phone to get your profile and credits back."
+            : "Account stays on this phone only. Uninstall the app and your profile is gone — you’ll set up again."}
         </p>
       </div>
       <form className="relative mt-8 space-y-3" onSubmit={onSubmit}>

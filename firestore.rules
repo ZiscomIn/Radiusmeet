@@ -1,0 +1,221 @@
+rules_version = '2';
+// RadiusMeet Firestore rules.
+// Money-like data (wallets, ledger, purchases, withdraw requests, support) is written ONLY by
+// Cloud Functions (Admin SDK bypasses these rules). Clients may read their own rows; admins
+// (custom claim admin == true) may read everything.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+
+    // Task 20: men <-> women only. Exactly one of the two profiles is a woman (nonbinary = men's side).
+    // A missing profile fails the check. The admin is exempt.
+    function genderOf(uid) { return get(/databases/$(database)/documents/profiles/$(uid)).data.gender; }
+    function oppositePair(a, b) { return isAdmin() || ((genderOf(a) == 'woman') != (genderOf(b) == 'woman')); }
+
+    match /profiles/{userId} {
+      // Fields only the admin sets: Star badge (task 27), ban (task 28), selfie review (task 29).
+      function adminKeys() { return ['star', 'banned', 'bannedReason', 'selfieReview', 'selfieWarnAt']; }
+      function ownerKeysOk() {
+        return resource == null
+          ? !request.resource.data.keys().hasAny(adminKeys())
+          : !request.resource.data.diff(resource.data).affectedKeys().hasAny(adminKeys());
+      }
+      allow read: if signedIn();
+      // Admin may change only the admin fields on anyone's profile.
+      allow update: if isAdmin() && resource != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(adminKeys());
+      // Owner writes their profile, but can never make themselves admin through it.
+      allow create, update: if isMe(userId)
+        && ownerKeysOk()
+        // Spender badge shown to others (task 27); the server re-checks it later (task 30).
+        && (!('badge' in request.resource.data)
+            || request.resource.data.badge in ['bronze', 'silver', 'gold', 'diamond'])
+        && (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == false || isAdmin())
+        // Online status (task 7d) and user status (task 13).
+        && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt is int)
+        && (!('status' in request.resource.data)
+            || request.resource.data.status in ['available', 'looking', 'busy', 'away']);
+      allow delete: if isMe(userId) || isAdmin();
+    }
+
+    match /wallets/{userId} {
+      allow read: if isMe(userId) || isAdmin();
+      allow write: if false;
+      match /ledger/{entryId} {
+        allow read: if isMe(userId) || isAdmin();
+        allow write: if false;
+      }
+    }
+
+    match /purchases/{purchaseId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /withdrawRequests/{requestId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /supportThreads/{userId} {
+      allow read: if isMe(userId) || isAdmin();
+      allow write: if false;
+      match /messages/{messageId} {
+        allow read: if isMe(userId) || isAdmin();
+        allow write: if false;
+      }
+    }
+
+    // WebRTC signaling (BUG-003). Only the two people on a call can see or change it.
+    match /calls/{callId} {
+      function onCall(data) {
+        return signedIn() && (request.auth.uid == data.callerUid || request.auth.uid == data.calleeUid);
+      }
+      allow create: if signedIn()
+        && request.resource.data.callerUid == request.auth.uid
+        && request.resource.data.calleeUid is string
+        && request.resource.data.kind in ['video', 'audio']
+        && oppositePair(request.auth.uid, request.resource.data.calleeUid)
+        // Blocked either way: no calls (task 6).
+        && !exists(/databases/$(database)/documents/blocks/$(request.resource.data.calleeUid)/blocked/$(request.auth.uid))
+        && !exists(/databases/$(database)/documents/blocks/$(request.auth.uid)/blocked/$(request.resource.data.calleeUid));
+      allow read: if onCall(resource.data);
+      // Callee may answer / both may end; nobody may change who is on the call.
+      allow update: if onCall(resource.data)
+        && request.resource.data.callerUid == resource.data.callerUid
+        && request.resource.data.calleeUid == resource.data.calleeUid;
+      allow delete: if onCall(resource.data);
+
+      match /{side}/{candidateId} {
+        allow read: if signedIn() && onCall(get(/databases/$(database)/documents/calls/$(callId)).data);
+        allow create: if signedIn() && (side == 'callerCandidates' || side == 'calleeCandidates')
+          && onCall(get(/databases/$(database)/documents/calls/$(callId)).data);
+        allow update, delete: if false;
+      }
+    }
+
+    // Report / block (task 6). The blocker owns the list; the blocked person may read the one doc
+    // about themselves so their app can refuse to message / call / gift.
+    match /blocks/{userId}/blocked/{peerId} {
+      allow read: if isMe(userId) || isMe(peerId) || isAdmin();
+      allow create, update: if (isMe(userId) && request.resource.data.by == userId)
+        // Task 28: the admin can block someone from chosen users only.
+        || (isAdmin() && request.resource.data.by == 'admin');
+      // The user can't lift an admin block.
+      allow delete: if (isMe(userId) && resource.data.by != 'admin') || isAdmin();
+    }
+
+    // Task 24: one row per spend on a real member. Only the spender creates it; the receiver can
+    // read it (her earnings) but never change it. The server re-checks these rows (task 30).
+    match /spendLedger/{entryId} {
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['spenderUid', 'receiverUid', 'kind', 'tokens', 'share', 'createdAt'])
+        && request.resource.data.spenderUid == request.auth.uid
+        && request.resource.data.receiverUid is string
+        && request.resource.data.receiverUid != request.auth.uid
+        && request.resource.data.kind in ['text', 'unlock_text', 'unlock_gift', 'unlock_photo', 'gift', 'gift_tokens', 'call_connect', 'call_minute']
+        && request.resource.data.tokens is int && request.resource.data.tokens > 0 && request.resource.data.tokens <= 10000
+        && request.resource.data.share is number && request.resource.data.share >= 0
+        && request.resource.data.share <= request.resource.data.tokens * 0.1
+        && request.resource.data.createdAt is int;
+      allow read: if isAdmin()
+        || (signedIn() && (resource.data.spenderUid == request.auth.uid || resource.data.receiverUid == request.auth.uid));
+      allow update, delete: if false;
+    }
+
+    // Task 29: live selfie. Owner writes; only the admin reads (it's never shown to other users).
+    match /selfies/{userId} {
+      allow create, update: if isMe(userId)
+        && request.resource.data.keys().hasOnly(['data', 'pose', 'at'])
+        && request.resource.data.data is string && request.resource.data.data.size() <= 300000
+        && request.resource.data.data.matches('^data:image/(jpeg|png|webp);base64,.*')
+        && request.resource.data.pose is string && request.resource.data.pose.size() <= 100
+        && request.resource.data.at is int;
+      allow read: if isAdmin() || isMe(userId);
+      allow delete: if isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow create: if signedIn()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.peerId is string
+        && request.resource.data.reason in ['spam', 'harassment', 'fake', 'nudity', 'underage', 'other']
+        && request.resource.data.details is string && request.resource.data.details.size() <= 1000
+        && request.resource.data.status == 'open';
+      allow read: if isAdmin();
+      allow update: if isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    // Call ratings (task 7): raters create; only admins read.
+    match /callRatings/{ratingId} {
+      allow create: if signedIn()
+        && request.resource.data.raterUid == request.auth.uid
+        && request.resource.data.stars is int
+        && request.resource.data.stars >= 1 && request.resource.data.stars <= 5
+        && request.resource.data.comment is string && request.resource.data.comment.size() <= 500;
+      allow read: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Real chat between members (BUG-017). Doc id = the two uids sorted and joined with "_".
+    function notBlockedPair(m) {
+      return !exists(/databases/$(database)/documents/blocks/$(m[0])/blocked/$(m[1]))
+        && !exists(/databases/$(database)/documents/blocks/$(m[1])/blocked/$(m[0]));
+    }
+    match /conversations/{convId} {
+      function validPair(d) {
+        return d.members is list && d.members.size() == 2 && d.members[0] < d.members[1]
+          && convId == d.members[0] + '_' + d.members[1];
+      }
+      function validSummary(d) {
+        return d.keys().hasOnly(['members', 'lastBody', 'lastAt', 'lastSender', 'unread'])
+          && d.lastBody is string && d.lastBody.size() <= 140
+          && d.lastAt is int && d.lastSender == request.auth.uid && d.unread is map;
+      }
+      allow read: if signedIn() && request.auth.uid in resource.data.members;
+      allow create: if signedIn() && validPair(request.resource.data)
+        && request.auth.uid in request.resource.data.members
+        && oppositePair(request.resource.data.members[0], request.resource.data.members[1])
+        && validSummary(request.resource.data)
+        && notBlockedPair(request.resource.data.members);
+      allow update: if signedIn() && request.auth.uid in resource.data.members
+        && request.resource.data.members == resource.data.members
+        && (
+          // New message: summary + unread counters (sender must be me, not blocked).
+          (validSummary(request.resource.data) && notBlockedPair(resource.data.members))
+          // Mark read: only my own unread counter changes.
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unread'])
+              && request.resource.data.unread.diff(resource.data.unread).affectedKeys().hasOnly([request.auth.uid]))
+        );
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        function convAfter() {
+          return getAfter(/databases/$(database)/documents/conversations/$(convId)).data;
+        }
+        allow read: if signedIn()
+          && request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.members;
+        allow create: if signedIn()
+          && request.resource.data.senderUid == request.auth.uid
+          && request.auth.uid in convAfter().members
+          && notBlockedPair(convAfter().members)
+          && oppositePair(convAfter().members[0], convAfter().members[1])
+          && request.resource.data.keys().hasOnly(['senderUid', 'body', 'kind', 'payload', 'createdAt'])
+          && request.resource.data.body is string && request.resource.data.body.size() <= 2000
+          && request.resource.data.kind in ['text', 'gift']
+          && (request.resource.data.payload == null
+              || (request.resource.data.payload is string && request.resource.data.payload.size() <= 200))
+          && request.resource.data.createdAt is int;
+        // Messages are never edited or deleted from the app.
+        allow update, delete: if false;
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -3,8 +3,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { HOBBY_OPTIONS, type SmokeDrink } from "@/lib/economy";
-import { saveProfile } from "@/lib/local-api";
-import { getSessionAccount, localSignOut } from "@/lib/local-store";
+import { saveProfile, saveSelfie } from "@/lib/local-api";
+import { SelfieCapture } from "@/components/selfie-capture";
+import { getProfile, getSessionAccount, localSignOut } from "@/lib/local-store";
 
 export const Route = createFileRoute("/setup")({
   component: () => (
@@ -41,10 +42,13 @@ function Setup() {
   const [lng, setLng] = useState<number | null>(null);
   const [locStatus, setLocStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Task 29: live selfie at sign-up (skipped when editing a profile that already has one).
+  const [hasSelfie] = useState(() => Boolean(getProfile()?.selfie));
+  const [selfie, setSelfie] = useState<{ data: string; pose: string } | null>(null);
 
   const save = useMutation({
-    mutationFn: () =>
-      saveProfile({
+    mutationFn: async () => {
+      await saveProfile({
         data: {
           displayName: name.trim(),
           age,
@@ -63,7 +67,9 @@ function Setup() {
           lng,
           searchRadiusKm: radiusKm,
         },
-      }),
+      });
+      if (selfie) await saveSelfie({ data: selfie });
+    },
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["me"] });
       await qc.invalidateQueries({ queryKey: ["discover"] });
@@ -196,6 +202,10 @@ function Setup() {
           }
           if (!email.trim() || !phone.trim()) {
             setError("Email and phone are required.");
+            return;
+          }
+          if (!hasSelfie && !selfie) {
+            setError("Take your live selfie first.");
             return;
           }
           if (!area.trim() || area.trim().length < 2) {
@@ -420,6 +430,22 @@ function Setup() {
             className="w-full rounded-2xl border border-border bg-surface px-4 py-3"
           />
         </label>
+
+        {!hasSelfie ? (
+          selfie ? (
+            <div className="flex items-center gap-3 rounded-2xl border border-border bg-surface p-3" data-testid="selfie-done">
+              <img src={selfie.data} alt="Your selfie" className="h-20 w-16 rounded-lg object-cover" />
+              <div className="text-xs text-muted">
+                <p className="text-fg">Selfie taken</p>
+                <button type="button" className="underline" onClick={() => setSelfie(null)}>
+                  Take again
+                </button>
+              </div>
+            </div>
+          ) : (
+            <SelfieCapture onCapture={(data, pose) => setSelfie({ data, pose })} />
+          )
+        ) : null}
 
         {error ? <p className="text-sm text-primary">{error}</p> : null}
         <button

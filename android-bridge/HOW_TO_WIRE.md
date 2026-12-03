@@ -59,5 +59,9 @@ Inject that script before the React app loads, or from native as in Option A.
 
 ## Consume purchases
 
-Credit packs should be **consumed** so the user can buy again.  
-`BillingBridge.kt` calls `consumeAsync` after a successful purchase.
+Credit packs must be **consumed** so the user can buy again, but only **after** the credits
+were granted (BUG-007). `BillingBridge.kt` no longer consumes inside `onPurchasesUpdated`.
+The web app calls `window.RadiusMeetBilling.consume(token)` once the credits are in the wallet
+(backend on: after the `verifyPlayPurchase` Cloud Function granted them and acknowledged the
+purchase with Google). `listUnconsumed()` returns paid-but-unconsumed purchases; the app sends
+them to the `retryMyPurchases` function on start, so a payment is never lost or auto-refunded.

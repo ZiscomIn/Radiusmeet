@@ -3,7 +3,20 @@
  * Delete the app / clear site data → profile is gone. No backend.
  */
 
-import { ECONOMY, type MessageKind } from "@/lib/economy";
+import {
+  BADGE_INFO,
+  BATCH3,
+  ECONOMY,
+  badgeForSpendUsd,
+  canPairGenders,
+  freeMessagesPerDayFor,
+  isChatPaywallEnabled,
+  isWomanSide,
+  tokensToUsd,
+  type MessageKind,
+  type SpenderBadge,
+} from "@/lib/economy";
+import type { UserStatus } from "@/lib/presence";
 
 export type Gender = "woman" | "man" | "nonbinary";
 export type Seeking = "women" | "men" | "everyone";
@@ -30,6 +43,20 @@ export type LocalProfile = {
   searchRadiusKm: number;
   /** Set for admin accounts */
   isAdmin?: boolean;
+  /** Last time the app was open for this account, ms (task 7d). */
+  lastActiveAt?: number;
+  /** Available / Looking to chat / Busy / Away (task 13). */
+  status?: UserStatus;
+  /** Task 27: ⭐ Star, given by the admin only. */
+  star?: boolean;
+  /** Task 28/29: banned by the admin (or the selfie deadline). */
+  banned?: boolean;
+  bannedReason?: string;
+  /** Task 29: live selfie from sign-up (never from the gallery). */
+  selfie?: { data: string; pose: string; at: number };
+  /** Task 29: admin review: auto (approved straight away), ok, warned. */
+  selfieReview?: "auto" | "ok" | "warned";
+  selfieWarnAt?: number;
 };
 
 export type LocalWallet = {
@@ -46,7 +73,23 @@ export type LocalWallet = {
   womanBonusGranted?: boolean;
 };
 
-export type EarningsEntry = { amount: number; at: number; reason: string };
+export type EarningsEntry = {
+  amount: number;
+  at: number;
+  reason: string;
+  /** Task 24/25: the spend this came from + who paid. */
+  spendId?: string;
+  fromId?: string;
+  /** Task 25/26: set when used by a withdraw request ("w:<id>") or a conversion ("convert"). */
+  claimedBy?: string;
+};
+
+export type PayoutMethod =
+  | { method: "upi"; upiId: string }
+  | { method: "bank"; accountName: string; accountNumber: string; ifsc: string }
+  | { method: "paypal"; email: string };
+
+export type WithdrawLine = { spenderId: string; spenderName: string; kinds: Record<string, number>; tokens: number; share: number };
 
 export type WithdrawRequest = {
   id: string;
@@ -56,8 +99,14 @@ export type WithdrawRequest = {
   phone: string;
   amountCredits: number;
   amountUsd: number;
-  status: "pending" | "paid" | "rejected" | "credits_rewarded";
+  status: "pending" | "approved" | "paid" | "rejected" | "credits_rewarded";
   createdAt: number;
+  /** Task 25 */
+  earnedTokens?: number;
+  payout?: PayoutMethod;
+  breakdown?: WithdrawLine[];
+  autoApproved?: boolean;
+  checkedAt?: number;
   /** How admin fulfilled: cash outside app, or in-app credits */
   fulfillNote?: string;
 };
@@ -70,6 +119,8 @@ export type SupportMessage = {
   phone: string;
   body: string;
   fromAdmin: boolean;
+  /** Task 32: written by the FAQ bot, not the admin. */
+  auto?: boolean;
   createdAt: number;
   readByAdmin: boolean;
 };
@@ -78,8 +129,12 @@ export type LocalConversation = {
   id: string;
   peerId: string;
   peerKind: "sample" | "user";
+  /** Account that owns this chat (BUG-013). Old rows without one are adopted by the signed-in account. */
+  ownerId?: string;
   lastBody: string;
   lastAt: string;
+  /** Unread count from Firestore (BUG-017, real members only). */
+  unread?: number;
 };
 
 export type LocalMessage = {
@@ -93,12 +148,49 @@ export type LocalMessage = {
   payload?: string;
   /** Incoming content locked until user pays to unlock */
   locked: boolean;
+  /** Firestore message id (BUG-017): de-duplicates the live listener echo. */
+  remoteId?: string;
+};
+
+export type ReportReason = "spam" | "harassment" | "fake" | "nudity" | "underage" | "other";
+export type SafetyReport = {
+  id: string;
+  reporterId: string;
+  reporterName: string;
+  reporterEmail: string;
+  peerId: string;
+  peerKind: "sample" | "user";
+  peerName: string;
+  reason: ReportReason;
+  details: string;
+  /** Where the report was made from. */
+  context: "chat" | "call";
+  conversationId: string;
+  createdAt: number;
+  status: "open" | "resolved";
+};
+export type CallRating = {
+  id: string;
+  raterId: string;
+  raterName: string;
+  peerId: string;
+  peerName: string;
+  kind: "video" | "audio";
+  stars: number;
+  comment: string;
+  durationSeconds: number;
+  conversationId: string;
+  createdAt: number;
 };
 
 type Account = {
   userId: string;
   email: string;
-  password: string;
+  /** SHA-256(salt + password), hex. */
+  passwordHash?: string;
+  salt?: string;
+  /** Legacy plain-text password (pre-hashing); migrated and removed on next sign-in. */
+  password?: string;
 };
 
 type Store = {
@@ -111,10 +203,35 @@ type Store = {
   withdrawRequests: WithdrawRequest[];
   supportMessages: SupportMessage[];
   /** email -> open|closed */
-  supportTickets: Record<string, { status: "open" | "closed"; closedAt?: number }>;
+  supportTickets: Record<string, { status: "open" | "closed"; closedAt?: number; number?: string; openedAt?: number }>;
   conversations: LocalConversation[];
   messages: LocalMessage[];
   messageSeq: number;
+  /** userId -> peer ids that user blocked */
+  blocks: Record<string, string[]>;
+  reports: SafetyReport[];
+  callRatings: CallRating[];
+  /** Task 24: every token spend: who spent, on whom, what, how many. */
+  spendLedger: SpendEntry[];
+  /** Task 8: daily login reward state per user. */
+  dailyRewards: Record<string, { lastDay: string; streak: number }>;
+  /** Task 28: person id -> user ids the admin blocked them from. */
+  adminBlocks: Record<string, string[]>;
+};
+
+export type SpendKind = "text" | "unlock_text" | "unlock_gift" | "unlock_photo" | "gift" | "gift_tokens" | "call_connect" | "call_minute";
+export const SPEND_KINDS: SpendKind[] = ["text", "unlock_text", "unlock_gift", "unlock_photo", "gift", "gift_tokens", "call_connect", "call_minute"];
+export type SpendEntry = {
+  id: string;
+  spenderId: string;
+  receiverId: string;
+  receiverKind: "sample" | "user";
+  kind: SpendKind;
+  tokens: number;
+  conversationId: string;
+  at: number;
+  /** Receiver's share in tokens (0 unless the receiver is a woman and the spender a man). */
+  share: number;
 };
 
 const KEY = "radiusmeet.local.v2";
@@ -144,6 +261,12 @@ function emptyStore(): Store {
     conversations: [],
     messages: [],
     messageSeq: 1,
+    blocks: {},
+    reports: [],
+    callRatings: [],
+    spendLedger: [],
+    dailyRewards: {},
+    adminBlocks: {},
   };
 }
 
@@ -153,6 +276,11 @@ function read(): Store {
     const raw = localStorage.getItem(KEY);
     if (!raw) return emptyStore();
     const parsed = { ...emptyStore(), ...JSON.parse(raw) } as Store;
+    // BUG-013 migration: chats from before owners existed go to the account signed in now.
+    if (parsed.sessionUserId && parsed.conversations.some((c) => !c.ownerId)) {
+      for (const c of parsed.conversations) if (!c.ownerId) c.ownerId = parsed.sessionUserId;
+      write(parsed);
+    }
     return parsed;
   } catch {
     return emptyStore();
@@ -188,25 +316,62 @@ export function getSessionAccount(): Account | null {
   return Object.values(s.accounts).find((a) => a.userId === s.sessionUserId) ?? null;
 }
 
-export function localSignUp(email: string, password: string): { ok: true } | { ok: false; error: string } {
+function randomSalt(): string {
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashPassword(password: string, salt: string): Promise<string> {
+  const data = new TextEncoder().encode(salt + password);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+export async function localSignUp(
+  email: string,
+  password: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const e = email.trim().toLowerCase();
   if (!e || password.length < 4) return { ok: false, error: "Email and password (min 4 chars) required." };
+  const salt = randomSalt();
+  const passwordHash = await hashPassword(password, salt);
   const s = read();
   if (s.accounts[e]) return { ok: false, error: "Account already exists on this phone. Sign in instead." };
   const userId = uid();
-  s.accounts[e] = { userId, email: e, password };
+  s.accounts[e] = { userId, email: e, salt, passwordHash };
   s.wallets[userId] = emptyWallet();
   s.sessionUserId = userId;
   write(s);
   return { ok: true };
 }
 
-export function localSignIn(email: string, password: string): { ok: true } | { ok: false; error: string } {
+export async function localSignIn(
+  email: string,
+  password: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
   const e = email.trim().toLowerCase();
+  const fail = { ok: false as const, error: "Wrong email or password on this device." };
+  const acc = read().accounts[e];
+  if (!acc) return fail;
+  let migrate = false;
+  if (acc.passwordHash && acc.salt) {
+    if ((await hashPassword(password, acc.salt)) !== acc.passwordHash) return fail;
+  } else if (typeof acc.password === "string" && acc.password === password) {
+    migrate = true; // legacy plain-text account: upgrade to salted hash now
+  } else {
+    return fail;
+  }
+  const salt = migrate ? randomSalt() : "";
+  const passwordHash = migrate ? await hashPassword(password, salt) : "";
   const s = read();
-  const acc = s.accounts[e];
-  if (!acc || acc.password !== password) return { ok: false, error: "Wrong email or password on this device." };
-  s.sessionUserId = acc.userId;
+  const cur = s.accounts[e];
+  if (!cur) return fail;
+  if (migrate) {
+    cur.salt = salt;
+    cur.passwordHash = passwordHash;
+    delete cur.password;
+  }
+  s.sessionUserId = cur.userId;
   write(s);
   return { ok: true };
 }
@@ -222,6 +387,28 @@ export function getProfile(userId?: string): LocalProfile | null {
   const id = userId ?? s.sessionUserId;
   if (!id) return null;
   return s.profiles[id] ?? null;
+}
+
+/** Presence heartbeat (task 7d) for the signed-in account. */
+export function touchLocalPresence(now = Date.now()): LocalProfile | null {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  if (!p) return null;
+  p.lastActiveAt = now;
+  write(s);
+  return { ...p };
+}
+
+/** Set my status (task 13). */
+export function setLocalStatus(status: UserStatus): LocalProfile | null {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  if (!p) return null;
+  p.status = status;
+  write(s);
+  return { ...p };
 }
 
 /** Other completed profiles on this device (for same-browser multi-account testing). */
@@ -257,6 +444,16 @@ export function saveLocalProfile(
     lng: data.lng,
     searchRadiusKm: data.searchRadiusKm,
     isAdmin: data.isAdmin,
+    // Keep presence + status across profile edits.
+    lastActiveAt: data.lastActiveAt ?? s.profiles[userId]?.lastActiveAt,
+    status: data.status ?? s.profiles[userId]?.status,
+    // Admin-set fields and the selfie are never changed by a profile edit (batch 3).
+    star: s.profiles[userId]?.star ?? (data.star || undefined),
+    banned: s.profiles[userId]?.banned,
+    bannedReason: s.profiles[userId]?.bannedReason,
+    selfie: s.profiles[userId]?.selfie,
+    selfieReview: s.profiles[userId]?.selfieReview,
+    selfieWarnAt: s.profiles[userId]?.selfieWarnAt,
   };
   s.profiles[userId] = profile;
   const w = ensureWallet(s, userId);
@@ -286,7 +483,9 @@ export function addCredits(packCredits: number) {
   const id = s.sessionUserId;
   if (!id) throw new Error("Not signed in");
   const w = ensureWallet(s, id);
-  w.credits += packCredits;
+  // Task 27: Gold +5% / Diamond +10% bonus tokens on purchases.
+  const bonus = packCredits > 0 ? Math.floor(packCredits * BADGE_INFO[spenderBadgeOf(s, id)].bonus) : 0;
+  w.credits += packCredits + bonus;
   w.creditsPurchased = (w.creditsPurchased || 0) + packCredits;
   if (packCredits > 0) w.hasPlan = true;
   s.wallets[id] = w;
@@ -344,8 +543,67 @@ export function setPayoutPaypal(email: string) {
   localStorage.setItem(PAYOUT_KEY, email.trim());
 }
 
+/** Hook so the backend (src/lib/backend.ts) can mirror every local spend on the server wallet. */
+type SpendListener = (amount: number, reason: string, ref?: string) => void;
+let spendListener: SpendListener | null = null;
+export function setSpendListener(fn: SpendListener | null) {
+  spendListener = fn;
+}
+function notifySpend(amount: number, reason: string, ref?: string) {
+  try {
+    spendListener?.(amount, reason, ref);
+  } catch {
+    /* never break a local spend because of sync */
+  }
+}
+
+/** Give back credits that were spent (e.g. unanswered call fee). Does not grant a plan. */
+export function refundCredits(amount: number) {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id || amount <= 0) return getWallet();
+  const w = ensureWallet(s, id);
+  w.credits += amount;
+  w.creditsSpent = Math.max(0, (w.creditsSpent || 0) - amount);
+  s.wallets[id] = w;
+  write(s);
+  return { ...w };
+}
+
+/** Replace the local wallet cache with the server-held wallet (backend mode). */
+export function setWalletFromServer(server: {
+  credits: number;
+  earnings?: number;
+  hasPlan: boolean;
+  creditsSpent?: number;
+  creditsPurchased?: number;
+}) {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return;
+  const w = ensureWallet(s, id);
+  w.credits = server.credits;
+  w.hasPlan = server.hasPlan;
+  if (typeof server.creditsSpent === "number") w.creditsSpent = server.creditsSpent;
+  if (typeof server.creditsPurchased === "number") w.creditsPurchased = server.creditsPurchased;
+  w.womanBonusGranted = true; // server grants the welcome credits in backend mode
+  s.wallets[id] = w;
+  write(s);
+}
+
+/** Set or clear the admin flag on the current profile (backend mode: from the custom claim). */
+export function setLocalAdminFlag(isAdmin: boolean) {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  if (!id || !p || Boolean(p.isAdmin) === isAdmin) return;
+  p.isAdmin = isAdmin;
+  write(s);
+}
+
 export function spendCredits(
   amount: number,
+  meta?: { reason?: string; ref?: string; conversationId?: string; kind?: SpendKind },
 ): { ok: true; wallet: LocalWallet } | { ok: false; reason: "paywall"; wallet: LocalWallet } {
   const s = read();
   const id = s.sessionUserId;
@@ -357,7 +615,9 @@ export function spendCredits(
   w.credits -= amount;
   w.creditsSpent = (w.creditsSpent || 0) + amount;
   s.wallets[id] = w;
+  if (meta?.conversationId && meta.kind) recordSpend(s, id, meta.conversationId, meta.kind, amount);
   write(s);
+  notifySpend(amount, meta?.reason ?? "spend", meta?.ref);
   return { ok: true, wallet: { ...w } };
 }
 
@@ -375,39 +635,112 @@ export function countPeerTexts(conversationId: string): number {
   ).length;
 }
 
-/** How many free sends left in this chat (0 if has plan = unlimited via credits path). */
-export function freeSendsLeft(conversationId: string): number {
-  // TEMP (quick publish): normal text chat is free — no send limits.
-  void conversationId;
-  return 9999;
+function sameLocalDay(iso: string, now: Date): boolean {
+  const d = new Date(iso);
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+}
+
+/** My sends of this kind today (phone's own calendar day), across all my chats (task 16). */
+export function countMySendsToday(kind: MessageKind = "text", now = new Date()): number {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me) return 0;
+  const mine = new Set(s.conversations.filter((c) => c.ownerId === me).map((c) => c.id));
+  return s.messages.filter(
+    (m) => mine.has(m.conversationId) && m.sender === "me" && (m.kind ?? "text") === kind && sameLocalDay(m.createdAt, now),
+  ).length;
+}
+
+/** Free text messages per day for the signed-in account (woman 50 / others 10 by default). */
+export function freeMessagesPerDay(): number {
+  const s = read();
+  const id = s.sessionUserId;
+  return freeMessagesPerDayFor(id ? s.profiles[id]?.gender : undefined);
+}
+
+/**
+ * Free sends left TODAY, across all chats (9999 = unlimited). The argument is ignored
+ * (kept so older callers still work): the free count is daily, not per chat.
+ */
+export function freeSendsLeft(_conversationId?: string): number {
+  if (!isChatPaywallEnabled()) return 9999;
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return 0;
+  const w = ensureWallet(s, id);
+  if (w.hasPlan || s.profiles[id]?.isAdmin) return 9999;
+  return Math.max(0, freeMessagesPerDay() - countMySendsToday("text"));
+}
+
+/** Women: free gifts left today (task 16). Men always pay for gifts, so 0. */
+export function freeGiftsLeftToday(): number {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  if (!p || p.gender !== "woman" || p.isAdmin) return 0;
+  return Math.max(0, ECONOMY.womanFreeGiftsPerDay - countMySendsToday("gift"));
 }
 
 /** Whether the next peer reply should be free to read. */
 export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
-  // TEMP (quick publish): all peer text replies are free to read.
-  void conversationId;
-  return true;
+  if (!isChatPaywallEnabled()) return true;
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return false;
+  const w = ensureWallet(s, id);
+  if (w.hasPlan || s.profiles[id]?.isAdmin) return true;
+  if (womanReplyIsFree(s, id, conversationId)) return true;
+  return countPeerTexts(conversationId) < ECONOMY.freeReadsPerChat;
 }
 
 /**
- * Send text: first freeSendsPerChat messages in this conversation are free,
- * then 1 credit each. Requires conversationId.
- *
- * TEMP (quick publish): normal text messages are always free (no credits / plan).
- * Gifts, video, and paid unlocks still use the credit system.
+ * Send text: the first freeMessagesPerDay messages each day (all chats together) are free,
+ * then sendMessageCredits each. Free for everyone when the paywall switch is off.
  */
 export function spendForSendText(conversationId: string):
   | { ok: true; freeLeft: number }
   | { ok: false; reason: "paywall" } {
-  void conversationId;
-  return { ok: true, freeLeft: 9999 };
+  if (!isChatPaywallEnabled()) return { ok: true, freeLeft: 9999 };
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return { ok: false, reason: "paywall" };
+  const w = ensureWallet(s, id);
+  if (s.profiles[id]?.isAdmin) return { ok: true, freeLeft: 9999 };
+  // Task 22: a woman never pays to reply to a man who is chatting with her.
+  if (womanReplyIsFree(s, id, conversationId)) return { ok: true, freeLeft: 9999 };
+
+  // Daily free messages across all chats (task 16); the count is derived from today's messages.
+  const perDay = freeMessagesPerDay();
+  const used = countMySendsToday("text");
+  if (used < perDay) {
+    return { ok: true, freeLeft: perDay - used - 1 };
+  }
+  // After the free quota, spend credits (with or without a plan)
+  if (w.credits >= ECONOMY.sendMessageCredits) {
+    w.credits -= ECONOMY.sendMessageCredits;
+    w.creditsSpent = (w.creditsSpent ?? 0) + ECONOMY.sendMessageCredits;
+    s.wallets[id] = w;
+    recordSpend(s, id, conversationId, "text", ECONOMY.sendMessageCredits);
+    write(s);
+    notifySpend(ECONOMY.sendMessageCredits, "text", conversationId);
+    return { ok: true, freeLeft: 0 };
+  }
+  return { ok: false, reason: "paywall" };
 }
 
 /** Can this user open a new chat? (max freeChatsOnSignup without a plan) */
 export function canOpenNewChat():
   | { ok: true }
   | { ok: false; reason: "chat_limit" } {
-  // TEMP (quick publish): unlimited chats while payment is disabled for text.
+  if (!isChatPaywallEnabled()) return { ok: true };
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return { ok: false, reason: "chat_limit" };
+  const w = ensureWallet(s, id);
+  if (w.hasPlan || s.profiles[id]?.isAdmin) return { ok: true };
+  if (s.conversations.filter((c) => c.ownerId === id).length >= ECONOMY.freeChatsOnSignup) {
+    return { ok: false, reason: "chat_limit" };
+  }
   return { ok: true };
 }
 
@@ -430,10 +763,50 @@ export function getEligibleEarnings(userId?: string): number {
   if (!id) return 0;
   const cutoff = Date.now() - ECONOMY.withdrawWindowMs;
   const ledger = s.earningsLedger[id] ?? [];
-  return ledger.filter((e) => e.at >= cutoff).reduce((sum, e) => sum + e.amount, 0);
+  const sum = ledger.filter((e) => e.at >= cutoff && !e.claimedBy).reduce((acc, e) => acc + e.amount, 0);
+  return Math.round(sum * 100) / 100;
 }
 
-export function createWithdrawRequest():
+/** Task 25: payout details are required (UPI / bank in India, or PayPal). */
+export function validatePayout(p: PayoutMethod | undefined): string | null {
+  if (!p) return "Choose how you want to be paid.";
+  if (p.method === "upi") return /^[\w.\-]{2,}@[a-z]{2,}$/i.test(p.upiId.trim()) ? null : "Enter a valid UPI ID (name@bank).";
+  if (p.method === "bank") {
+    if (!p.accountName.trim()) return "Enter the account holder name.";
+    if (!/^\d{9,18}$/.test(p.accountNumber.trim())) return "Enter a valid bank account number.";
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(p.ifsc.trim())) return "Enter a valid IFSC code.";
+    return null;
+  }
+  if (p.method === "paypal") return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email.trim()) ? null : "Enter your PayPal email.";
+  return "Choose how you want to be paid.";
+}
+
+function breakdownOf(s: Store, entries: EarningsEntry[]): WithdrawLine[] {
+  const by = new Map<string, WithdrawLine>();
+  for (const e of entries) {
+    const key = e.fromId ?? "other";
+    let line = by.get(key);
+    if (!line) {
+      line = {
+        spenderId: key,
+        spenderName: s.profiles[key]?.displayName ?? (key === "other" ? "Other / older points" : "Member"),
+        kinds: {},
+        tokens: 0,
+        share: 0,
+      };
+      by.set(key, line);
+    }
+    const spend = e.spendId ? s.spendLedger.find((x) => x.id === e.spendId) : undefined;
+    const tokens = spend?.tokens ?? 0;
+    line.kinds[e.reason] = (line.kinds[e.reason] ?? 0) + tokens;
+    line.tokens += tokens;
+    line.share = Math.round((line.share + e.amount) * 100) / 100;
+  }
+  return [...by.values()].sort((x, y) => y.share - x.share);
+}
+
+/** Task 25: a woman asks for her earnings (min $20). Her unclaimed earnings are reserved for it. */
+export function createWithdrawRequest(payout?: PayoutMethod):
   | { ok: true; request: WithdrawRequest }
   | { ok: false; message: string } {
   const s = read();
@@ -441,26 +814,32 @@ export function createWithdrawRequest():
   if (!id) return { ok: false, message: "Not signed in" };
   const profile = s.profiles[id];
   if (!profile || profile.gender !== "woman") {
-    return { ok: false, message: "Reward requests are for woman accounts." };
+    return { ok: false, message: "Withdraw is for woman accounts." };
   }
+  const pending = s.withdrawRequests.find((r) => r.userId === id && (r.status === "pending" || r.status === "approved"));
+  if (pending) return { ok: false, message: "You already have a withdraw request waiting. The admin will review it." };
   const eligible = getEligibleEarnings(id);
-  if (eligible < ECONOMY.withdrawCreditsRequired) {
-    return {
-      ok: false,
-      message: `Need ${ECONOMY.withdrawCreditsRequired} points (you have ${eligible}). Keep chatting to earn more.`,
-    };
+  const usd = tokensToUsd(eligible);
+  if (usd < BATCH3.withdrawMinUsd) {
+    return { ok: false, message: `Minimum withdraw is $${BATCH3.withdrawMinUsd} (you have $${usd.toFixed(2)}).` };
   }
-  const pending = s.withdrawRequests.find((r) => r.userId === id && r.status === "pending");
-  if (pending) return { ok: false, message: "You already have a pending reward request. Admin will review it." };
-
+  const bad = validatePayout(payout);
+  if (bad) return { ok: false, message: bad };
+  const reqId = uid();
+  const cutoff = Date.now() - ECONOMY.withdrawWindowMs;
+  const entries = (s.earningsLedger[id] ?? []).filter((e) => e.at >= cutoff && !e.claimedBy);
+  for (const e of entries) e.claimedBy = `w:${reqId}`;
   const req: WithdrawRequest = {
-    id: uid(),
+    id: reqId,
     userId: id,
     displayName: profile.displayName,
     email: profile.email,
     phone: profile.phone,
-    amountCredits: ECONOMY.withdrawCreditsRequired,
-    amountUsd: ECONOMY.withdrawUsd,
+    amountCredits: Math.round(eligible),
+    amountUsd: usd,
+    earnedTokens: eligible,
+    payout,
+    breakdown: breakdownOf(s, entries),
     status: "pending",
     createdAt: Date.now(),
   };
@@ -469,25 +848,72 @@ export function createWithdrawRequest():
   return { ok: true, request: req };
 }
 
-/** Admin: mark request paid (cash outside app) or grant credit reward. */
+/** Do this request's reserved earnings still match the spend ledger? (task 25 auto-check) */
+function withdrawRecordsMatch(s: Store, r: WithdrawRequest): boolean {
+  const entries = (s.earningsLedger[r.userId] ?? []).filter((e) => e.claimedBy === `w:${r.id}`);
+  if (!entries.length) return false;
+  let sum = 0;
+  for (const e of entries) {
+    const spend = e.spendId ? s.spendLedger.find((x) => x.id === e.spendId) : undefined;
+    if (!spend || spend.receiverId !== r.userId || Math.abs(spend.share - e.amount) > 0.001) return false;
+    sum += e.amount;
+  }
+  return Math.abs(sum - (r.earnedTokens ?? -1)) < 0.01;
+}
+
+/**
+ * Task 25: requests the admin hasn't handled within 7 days are checked automatically: if the
+ * records match they move to "Ready to pay" (approved); the payout itself is still sent by hand.
+ */
+export function autoCheckWithdraws(now = Date.now()): number {
+  const s = read();
+  let moved = 0;
+  for (const r of s.withdrawRequests) {
+    if (r.status !== "pending" || now - r.createdAt < BATCH3.withdrawAutoApproveMs) continue;
+    r.checkedAt = now;
+    if (withdrawRecordsMatch(s, r)) {
+      r.status = "approved";
+      r.autoApproved = true;
+      r.fulfillNote = "Auto-approved after 7 days: records match";
+      moved++;
+    } else {
+      r.fulfillNote = "Auto-check: records don't match, needs the admin";
+    }
+  }
+  write(s);
+  return moved;
+}
+
+/** Admin: approve (ready to pay), mark paid (cash sent outside the app), reject, or grant credits. */
 export function adminFulfillWithdraw(
   requestId: string,
-  mode: "paid" | "credits_rewarded" | "rejected",
+  mode: "approved" | "paid" | "credits_rewarded" | "rejected",
 ): { ok: true } | { ok: false; message: string } {
   const s = read();
   const r = s.withdrawRequests.find((x) => x.id === requestId);
   if (!r) return { ok: false, message: "Request not found" };
-  if (r.status !== "pending") return { ok: false, message: "Already handled" };
+  const open = r.status === "pending" || (r.status === "approved" && mode !== "approved");
+  if (!open) return { ok: false, message: "Already handled" };
 
   if (mode === "rejected") {
     r.status = "rejected";
     r.fulfillNote = "Rejected by admin";
+    // Give the reserved earnings back.
+    for (const e of s.earningsLedger[r.userId] ?? []) {
+      if (e.claimedBy === `w:${r.id}`) e.claimedBy = undefined;
+    }
+    write(s);
+    return { ok: true };
+  }
+  if (mode === "approved") {
+    r.status = "approved";
+    r.fulfillNote = "Approved by admin: ready to pay";
     write(s);
     return { ok: true };
   }
   if (mode === "paid") {
     r.status = "paid";
-    r.fulfillNote = `Cash ~$${r.amountUsd} paid outside app`;
+    r.fulfillNote = `$${r.amountUsd} paid outside the app`;
     write(s);
     return { ok: true };
   }
@@ -580,6 +1006,7 @@ export function setSupportTicketStatus(
   if (!s.supportTickets) s.supportTickets = {};
   const key = email.trim().toLowerCase();
   s.supportTickets[key] = {
+    ...s.supportTickets[key],
     status,
     closedAt: status === "closed" ? Date.now() : undefined,
   };
@@ -662,23 +1089,33 @@ export function listUserStats() {
 export function listConversations(): LocalConversation[] {
   const s = read();
   if (!s.sessionUserId) return [];
-  return [...s.conversations].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1));
+  const me = s.sessionUserId;
+  return s.conversations.filter((c) => c.ownerId === me).sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1));
 }
 
-export function openLocalChat(peerId: string, peerKind: "sample" | "user"): string {
+export function openLocalChat(
+  peerId: string,
+  peerKind: "sample" | "user",
+  opts?: { bypassLimit?: boolean },
+): string {
   const s = read();
   const id = s.sessionUserId;
   if (!id) throw new Error("Not signed in");
-  const existing = s.conversations.find((c) => c.peerId === peerId && c.peerKind === peerKind);
+  const existing = s.conversations.find(
+    (c) => c.ownerId === id && c.peerId === peerId && c.peerKind === peerKind,
+  );
   if (existing) return existing.id;
-  // New conversation — enforce free chat limit
-  const gate = canOpenNewChat();
-  if (!gate.ok) throw new Error("CHAT_LIMIT");
+  // New conversation — enforce free chat limit (skipped when accepting a call someone else started)
+  if (!opts?.bypassLimit) {
+    const gate = canOpenNewChat();
+    if (!gate.ok) throw new Error("CHAT_LIMIT");
+  }
   const convId = uid();
   s.conversations.push({
     id: convId,
     peerId,
     peerKind,
+    ownerId: id,
     lastBody: "",
     lastAt: new Date().toISOString(),
   });
@@ -692,10 +1129,11 @@ export function getMessages(conversationId: string): LocalMessage[] {
     .filter((m) => m.conversationId === conversationId)
     .map((m) => {
       const kind = m.kind ?? "text";
-      // TEMP (quick publish): text is free; only honor explicit locks on gifts/photos
+      // Paywall off: text is free; only honor explicit locks on gifts/photos
+      const paywall = isChatPaywallEnabled();
       const locked =
         typeof m.locked === "boolean"
-          ? m.locked && (kind === "gift" || kind === "photo")
+          ? m.locked && (paywall || kind === "gift" || kind === "photo")
           : false;
       return {
         ...m,
@@ -707,7 +1145,8 @@ export function getMessages(conversationId: string): LocalMessage[] {
 }
 
 export function getConversation(conversationId: string): LocalConversation | null {
-  return read().conversations.find((c) => c.id === conversationId) ?? null;
+  const s = read();
+  return s.conversations.find((c) => c.id === conversationId && c.ownerId === s.sessionUserId) ?? null;
 }
 
 export function appendMessage(
@@ -717,6 +1156,9 @@ export function appendMessage(
   const s = read();
   const conv = s.conversations.find((c) => c.id === conversationId);
   if (!conv) throw new Error("Chat not found");
+  // The live listener may already have stored this Firestore message (BUG-017).
+  const dup = msg.remoteId ? s.messages.find((m) => m.remoteId === msg.remoteId && m.conversationId === conversationId) : null;
+  if (dup) return dup;
   const now = msg.createdAt ?? new Date().toISOString();
   const full: LocalMessage = {
     id: s.messageSeq++,
@@ -727,6 +1169,7 @@ export function appendMessage(
     payload: msg.payload,
     locked: msg.locked ?? false,
     createdAt: now,
+    ...(msg.remoteId ? { remoteId: msg.remoteId } : {}),
   };
   s.messages.push(full);
   conv.lastBody =
@@ -734,6 +1177,76 @@ export function appendMessage(
   conv.lastAt = now;
   write(s);
   return full;
+}
+
+/** Firestore conversation summary -> local inbox row (BUG-017). Creates the local chat if needed (no chat limit: the peer started it). */
+export function applyRemoteConversation(
+  peerId: string,
+  info: { lastBody: string; lastAt: string; unread: number },
+): string | null {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me) return null;
+  let conv = s.conversations.find((c) => c.ownerId === me && c.peerId === peerId && c.peerKind === "user");
+  if (!conv) {
+    conv = { id: uid(), peerId, peerKind: "user", ownerId: me, lastBody: "", lastAt: info.lastAt };
+    s.conversations.push(conv);
+  }
+  if (info.lastAt >= conv.lastAt || !conv.lastBody) {
+    conv.lastBody = info.lastBody;
+    conv.lastAt = info.lastAt;
+  }
+  conv.unread = info.unread;
+  write(s);
+  return conv.id;
+}
+
+/** Merge Firestore messages into a local chat (BUG-017). Returns how many were new. */
+export function mergeRemoteMessages(
+  conversationId: string,
+  rows: Array<{ remoteId: string; mine: boolean; body: string; kind: MessageKind; payload?: string; createdAt: string }>,
+): number {
+  const s = read();
+  const conv = s.conversations.find((c) => c.id === conversationId && c.ownerId === s.sessionUserId);
+  if (!conv) return 0;
+  const seen = new Set(s.messages.filter((m) => m.conversationId === conversationId && m.remoteId).map((m) => m.remoteId));
+  let added = 0;
+  for (const r of rows) {
+    if (seen.has(r.remoteId)) continue;
+    seen.add(r.remoteId);
+    const peerCount = s.messages.filter((m) => m.conversationId === conversationId && m.sender === "peer").length;
+    // Text from the peer follows the paywall (free reads first); received gifts always show.
+    const me = s.sessionUserId!;
+    const paid = ensureWallet(s, me).hasPlan || Boolean(s.profiles[me]?.isAdmin);
+    const locked =
+      !r.mine && r.kind === "text" && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
+    s.messages.push({
+      id: s.messageSeq++,
+      conversationId,
+      sender: r.mine ? "me" : "peer",
+      body: r.body,
+      kind: r.kind,
+      payload: r.payload,
+      locked,
+      createdAt: r.createdAt,
+      remoteId: r.remoteId,
+    });
+    if (r.createdAt >= conv.lastAt) {
+      conv.lastAt = r.createdAt;
+      conv.lastBody = r.kind === "gift" ? "🎁 Gift" : r.kind === "photo" ? "📷 Photo" : r.body;
+    }
+    added++;
+  }
+  if (added) write(s);
+  return added;
+}
+
+export function setLocalUnread(conversationId: string, unread: number) {
+  const s = read();
+  const conv = s.conversations.find((c) => c.id === conversationId && c.ownerId === s.sessionUserId);
+  if (!conv || conv.unread === unread) return;
+  conv.unread = unread;
+  write(s);
 }
 
 export function unlockMessage(messageId: number):
@@ -747,10 +1260,9 @@ export function unlockMessage(messageId: number):
   if (!msg) return { ok: false, reason: "not_found" };
   if (!msg.locked) return { ok: true };
 
-  // TEMP (quick publish): text messages unlock for free.
-  // Gifts / photos still require plan + credits.
+  // Paywall off: text messages unlock for free. Gifts / photos still require plan + credits.
   const kind = msg.kind ?? "text";
-  if (kind === "text" || kind === "system") {
+  if (kind === "system" || (kind === "text" && !isChatPaywallEnabled())) {
     msg.locked = false;
     write(s);
     return { ok: true };
@@ -770,9 +1282,12 @@ export function unlockMessage(messageId: number):
         : ECONOMY.unlockMessageCredits;
   if (w.credits < cost) return { ok: false, reason: "paywall" };
   w.credits -= cost;
+  w.creditsSpent = (w.creditsSpent || 0) + cost;
   msg.locked = false;
   s.wallets[id] = w;
+  recordSpend(s, id, msg.conversationId, `unlock_${kind}` as SpendKind, cost);
   write(s);
+  notifySpend(cost, `unlock_${kind}`, String(messageId));
   return { ok: true };
 }
 
@@ -789,4 +1304,500 @@ export function isCurrentUserAdmin(): boolean {
 /** Admin and chats with admin: never charge. */
 export function shouldSkipCharges(): boolean {
   return isCurrentUserAdmin();
+}
+
+// ---------- safety: block / report (task 6) ----------
+
+export function listBlockedPeers(userId?: string): string[] {
+  const s = read();
+  const id = userId ?? s.sessionUserId;
+  return id ? [...(s.blocks[id] ?? [])] : [];
+}
+
+export function setPeerBlocked(peerId: string, blocked: boolean) {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) throw new Error("Not signed in");
+  const cur = new Set(s.blocks[id] ?? []);
+  if (blocked) cur.add(peerId);
+  else cur.delete(peerId);
+  s.blocks[id] = [...cur];
+  write(s);
+}
+
+/** Either side blocked the other (same-device accounts; remote blocks are checked via Firestore). */
+export function isBlockedEitherWay(peerId: string): boolean {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return false;
+  return Boolean(
+    s.blocks[id]?.includes(peerId) ||
+      s.blocks[peerId]?.includes(id) ||
+      // Task 28: the admin blocked one of us from the other.
+      s.adminBlocks?.[peerId]?.includes(id) ||
+      s.adminBlocks?.[id]?.includes(peerId),
+  );
+}
+
+export function addLocalReport(r: Omit<SafetyReport, "id" | "reporterId" | "reporterName" | "reporterEmail" | "createdAt" | "status">): SafetyReport {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) throw new Error("Not signed in");
+  const p = s.profiles[id];
+  const report: SafetyReport = {
+    ...r,
+    id: uid(),
+    reporterId: id,
+    reporterName: p?.displayName ?? "User",
+    reporterEmail: p?.email ?? "",
+    createdAt: Date.now(),
+    status: "open",
+  };
+  s.reports.push(report);
+  write(s);
+  return report;
+}
+
+export function listLocalReports(): SafetyReport[] {
+  return [...read().reports].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function setLocalReportStatus(reportId: string, status: "open" | "resolved") {
+  const s = read();
+  const rep = s.reports.find((x) => x.id === reportId);
+  if (!rep) return false;
+  rep.status = status;
+  write(s);
+  return true;
+}
+
+// ---------- call rating (task 7) ----------
+
+export function addLocalCallRating(r: Omit<CallRating, "id" | "raterId" | "raterName" | "createdAt">): CallRating {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) throw new Error("Not signed in");
+  const rating: CallRating = {
+    ...r,
+    id: uid(),
+    raterId: id,
+    raterName: s.profiles[id]?.displayName ?? "User",
+    createdAt: Date.now(),
+  };
+  s.callRatings.push(rating);
+  write(s);
+  return rating;
+}
+
+export function listLocalCallRatings(): CallRating[] {
+  return [...read().callRatings].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+// ---------- batch 3 (tasks 8, 20-29) ----------
+
+/** Firestore mirror of each spend (task 24); set by local-api. */
+type LedgerListener = (entry: SpendEntry) => void;
+let ledgerListener: LedgerListener | null = null;
+export function setLedgerListener(fn: LedgerListener | null) {
+  ledgerListener = fn;
+}
+
+/**
+ * Task 24: record a spend (spender, receiver, kind, tokens). If the receiver is a woman on this
+ * device and the spender is on the men's side, she earns BATCH3.earningsShare of it right away.
+ * Receivers on other phones get theirs from the Firestore ledger (server check: task 30).
+ * Admin spends are left out (free, no earnings).
+ */
+function recordSpend(s: Store, spenderId: string, conversationId: string, kind: SpendKind, tokens: number) {
+  const conv = s.conversations.find((c) => c.id === conversationId);
+  if (!conv || tokens <= 0 || s.profiles[spenderId]?.isAdmin) return;
+  const receiver = conv.peerKind === "user" ? s.profiles[conv.peerId] : undefined;
+  const spender = s.profiles[spenderId];
+  const earns =
+    conv.peerKind === "user" && isWomanSide(receiver?.gender ?? (spender && !isWomanSide(spender.gender) ? "woman" : undefined)) &&
+    !isWomanSide(spender?.gender) && !receiver?.isAdmin;
+  const entry: SpendEntry = {
+    id: uid(),
+    spenderId,
+    receiverId: conv.peerId,
+    receiverKind: conv.peerKind,
+    kind,
+    tokens,
+    conversationId,
+    at: Date.now(),
+    share: earns ? Math.round(tokens * BATCH3.earningsShare * 100) / 100 : 0,
+  };
+  if (!s.spendLedger) s.spendLedger = [];
+  s.spendLedger.push(entry);
+  if (entry.share > 0 && receiver) {
+    const w = ensureWallet(s, receiver.userId);
+    w.earnings = Math.round(((w.earnings || 0) + entry.share) * 100) / 100;
+    if (!s.earningsLedger[receiver.userId]) s.earningsLedger[receiver.userId] = [];
+    s.earningsLedger[receiver.userId]!.push({ amount: entry.share, at: entry.at, reason: kind, spendId: entry.id, fromId: spenderId });
+  }
+  try {
+    ledgerListener?.(entry);
+  } catch {
+    /* sync never breaks a spend */
+  }
+}
+
+export function listSpendLedger(): SpendEntry[] {
+  return [...(read().spendLedger ?? [])].sort((a, b) => b.at - a.at);
+}
+
+/** Merge earnings from a Firestore ledger entry someone on another phone spent on me (task 24). */
+export function applyRemoteEarning(e: { id: string; spenderUid: string; kind: string; tokens: number; share: number; createdAt: number }) {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me || !(e.share > 0)) return false;
+  const list = (s.earningsLedger[me] ??= []);
+  if (list.some((x) => x.spendId === e.id)) return false;
+  const w = ensureWallet(s, me);
+  w.earnings = Math.round(((w.earnings || 0) + e.share) * 100) / 100;
+  list.push({ amount: e.share, at: e.createdAt, reason: e.kind, spendId: e.id, fromId: e.spenderUid });
+  write(s);
+  return true;
+}
+
+/** Task 22: a woman replying to a man who messaged her first never pays (texts or reads). */
+function womanReplyIsFree(s: Store, me: string, conversationId: string): boolean {
+  const mine = s.profiles[me];
+  if (!isWomanSide(mine?.gender)) return false;
+  const conv = s.conversations.find((c) => c.id === conversationId);
+  if (!conv) return false;
+  const peerGender =
+    conv.peerKind === "user" ? s.profiles[conv.peerId]?.gender ?? "man" : "man";
+  if (isWomanSide(peerGender)) return false;
+  return s.messages.some((m) => m.conversationId === conversationId && m.sender === "peer");
+}
+
+export function isWomanReplyFree(conversationId: string): boolean {
+  const s = read();
+  return Boolean(s.sessionUserId && womanReplyIsFree(s, s.sessionUserId, conversationId));
+}
+
+/** Task 27: USD spent in the last 30 days (tokens spent x token price). */
+function spentUsd30d(s: Store, userId: string, now = Date.now()): number {
+  const tokens = (s.spendLedger ?? [])
+    .filter((e) => e.spenderId === userId && now - e.at <= BATCH3.badgeWindowMs)
+    .reduce((a, e) => a + e.tokens, 0);
+  return tokensToUsd(tokens);
+}
+function spenderBadgeOf(s: Store, userId: string): SpenderBadge {
+  return badgeForSpendUsd(spentUsd30d(s, userId));
+}
+export function getBadge(userId?: string): { badge: SpenderBadge; star: boolean; spentUsd30d: number } {
+  const s = read();
+  const id = userId ?? s.sessionUserId;
+  if (!id) return { badge: "bronze", star: false, spentUsd30d: 0 };
+  return { badge: spenderBadgeOf(s, id), star: Boolean(s.profiles[id]?.star), spentUsd30d: spentUsd30d(s, id) };
+}
+
+/** Task 20: may I chat / call / gift this person? Men <-> women only (admin exempt). */
+export function canPairWith(peerGender: string | undefined | null): boolean {
+  const s = read();
+  const me = s.sessionUserId ? s.profiles[s.sessionUserId] : null;
+  if (!me || me.isAdmin) return true;
+  return canPairGenders(me.gender, peerGender);
+}
+
+/**
+ * Task 23: "Gift tokens": move tokens from me to the receiver. Counts as spending on her
+ * (ledger + her 10%). Receiver on this device gets them now; on another phone they arrive
+ * with the server (task 30), so the app only allows same-device / sample receivers to be credited.
+ */
+/** BUG-018: gift tokens can only be delivered to a member whose profile is on this device. */
+export function canCreditGiftTokensLocally(conversationId: string): boolean {
+  const s = read();
+  const conv = s.conversations.find((c) => c.id === conversationId && c.ownerId === s.sessionUserId);
+  return !!conv && conv.peerKind === "user" && !!s.profiles[conv.peerId];
+}
+
+export function transferGiftTokens(conversationId: string, tokens: number):
+  | { ok: true; credited: boolean }
+  | { ok: false; reason: "paywall" | "not_allowed" | "not_deliverable" } {
+  const s = read();
+  const id = s.sessionUserId;
+  const conv = s.conversations.find((c) => c.id === conversationId && c.ownerId === id);
+  if (!id || !conv) return { ok: false, reason: "not_allowed" };
+  if (isWomanSide(s.profiles[id]?.gender)) return { ok: false, reason: "not_allowed" };
+  // BUG-018: never debit unless the receiver can be credited right now (same device only).
+  if (!canCreditGiftTokensLocally(conversationId)) return { ok: false, reason: "not_deliverable" };
+  const w = ensureWallet(s, id);
+  if (!s.profiles[id]?.isAdmin && w.credits < tokens) return { ok: false, reason: "paywall" };
+  if (!s.profiles[id]?.isAdmin) {
+    w.credits -= tokens;
+    w.creditsSpent = (w.creditsSpent || 0) + tokens;
+  }
+  let credited = false;
+  const receiver = conv.peerKind === "user" ? s.profiles[conv.peerId] : undefined;
+  if (receiver) {
+    const rw = ensureWallet(s, receiver.userId);
+    rw.credits += tokens;
+    credited = true;
+  }
+  recordSpend(s, id, conversationId, "gift_tokens", tokens);
+  write(s);
+  notifySpend(tokens, "gift_tokens", conversationId);
+  return { ok: true, credited };
+}
+
+function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/**
+ * Task 8: daily login reward for men: dailyRewardMen tokens a day (phone's calendar day),
+ * plus dailyStreakBonus on every 7th day in a row. Women and admins get none.
+ */
+export function claimDailyReward(now = new Date()):
+  | { granted: true; tokens: number; streak: number; bonus: boolean }
+  | { granted: false; streak: number } {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  if (!id || !p || p.isAdmin || isWomanSide(p.gender) || p.banned) return { granted: false, streak: 0 };
+  if (!s.dailyRewards) s.dailyRewards = {};
+  const today = dayKey(now);
+  const cur = s.dailyRewards[id];
+  if (cur?.lastDay === today) return { granted: false, streak: cur.streak };
+  const y = new Date(now);
+  y.setDate(y.getDate() - 1);
+  const streak = cur?.lastDay === dayKey(y) ? cur.streak + 1 : 1;
+  const bonus = streak % BATCH3.dailyStreakDays === 0;
+  const tokens = BATCH3.dailyRewardMen + (bonus ? BATCH3.dailyStreakBonus : 0);
+  s.dailyRewards[id] = { lastDay: today, streak };
+  const w = ensureWallet(s, id);
+  w.credits += tokens;
+  write(s);
+  return { granted: true, tokens, streak, bonus };
+}
+
+export function getDailyRewardState(): { lastDay: string | null; streak: number } {
+  const s = read();
+  const id = s.sessionUserId;
+  const cur = id ? s.dailyRewards?.[id] : undefined;
+  return { lastDay: cur?.lastDay ?? null, streak: cur?.streak ?? 0 };
+}
+
+/** Task 26: turn all my unclaimed earnings into tokens, 1:1 (= the price buyers pay). */
+export function convertEarningsToTokens(): { ok: true; tokens: number } | { ok: false; message: string } {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return { ok: false, message: "Not signed in" };
+  const cutoff = Date.now() - ECONOMY.withdrawWindowMs;
+  const entries = (s.earningsLedger[id] ?? []).filter((e) => e.at >= cutoff && !e.claimedBy);
+  const total = Math.round(entries.reduce((a, e) => a + e.amount, 0) * 100) / 100;
+  const tokens = Math.floor(total);
+  if (tokens < 1) return { ok: false, message: "You need at least 1 token of earnings to convert." };
+  for (const e of entries) e.claimedBy = "convert";
+  const rest = Math.round((total - tokens) * 100) / 100;
+  if (rest > 0) s.earningsLedger[id]!.push({ amount: rest, at: Date.now(), reason: "remainder" });
+  const w = ensureWallet(s, id);
+  w.credits += tokens;
+  write(s);
+  return { ok: true, tokens };
+}
+
+// ----- task 28: reports, hide, ban, admin block -----
+
+/** Distinct reporters per person. */
+function reportersOf(s: Store, peerId: string): Set<string> {
+  return new Set(s.reports.filter((r) => r.peerId === peerId).map((r) => r.reporterId));
+}
+
+/** People hidden from me: 3+ different people reported them and I am one of them. Also banned people. */
+export function hiddenPeerIdsForMe(): Set<string> {
+  const s = read();
+  const me = s.sessionUserId;
+  const out = new Set<string>();
+  for (const p of Object.values(s.profiles)) if (p.banned) out.add(p.userId);
+  if (!me) return out;
+  for (const peer of new Set(s.reports.map((r) => r.peerId))) {
+    const who = reportersOf(s, peer);
+    if (who.size >= BATCH3.reportsToHide && who.has(me)) out.add(peer);
+  }
+  for (const [person, from] of Object.entries(s.adminBlocks ?? {})) if (from.includes(me)) out.add(person);
+  return out;
+}
+
+/** Admin: people with 3+ distinct reporters, with their badge. */
+export function listFlaggedPeople() {
+  const s = read();
+  const peers = new Set(s.reports.map((r) => r.peerId));
+  const out = [];
+  for (const peerId of peers) {
+    const who = reportersOf(s, peerId);
+    if (who.size < BATCH3.reportsToHide) continue;
+    const p = s.profiles[peerId];
+    const reps = s.reports.filter((r) => r.peerId === peerId);
+    out.push({
+      peerId,
+      name: p?.displayName ?? reps[0]?.peerName ?? "Member",
+      email: p?.email ?? "",
+      reporters: who.size,
+      reasons: [...new Set(reps.map((r) => r.reason))],
+      badge: spenderBadgeOf(s, peerId),
+      star: Boolean(p?.star),
+      banned: Boolean(p?.banned),
+      blockedFrom: s.adminBlocks?.[peerId] ?? [],
+      reporterIds: [...who],
+    });
+  }
+  return out.sort((a, b) => b.reporters - a.reporters);
+}
+
+export function adminSetBanned(userId: string, banned: boolean, reason = "Banned by admin"): boolean {
+  const s = read();
+  const p = s.profiles[userId];
+  if (!p) return false;
+  p.banned = banned || undefined;
+  p.bannedReason = banned ? reason : undefined;
+  write(s);
+  return true;
+}
+
+export function adminSetStar(userId: string, star: boolean): boolean {
+  const s = read();
+  const p = s.profiles[userId];
+  if (!p) return false;
+  p.star = star || undefined;
+  write(s);
+  return true;
+}
+
+/** Admin: block one person from chosen users only (instead of a ban). */
+export function adminBlockFrom(personId: string, userIds: string[], blocked = true) {
+  const s = read();
+  if (!s.adminBlocks) s.adminBlocks = {};
+  const cur = new Set(s.adminBlocks[personId] ?? []);
+  for (const u of userIds) {
+    if (u === personId) continue;
+    if (blocked) cur.add(u);
+    else cur.delete(u);
+  }
+  s.adminBlocks[personId] = [...cur];
+  write(s);
+  return [...cur];
+}
+
+export function findUserIdByEmail(email: string): string | null {
+  const s = read();
+  const e = email.trim().toLowerCase();
+  const p = Object.values(s.profiles).find((x) => (x.email || "").toLowerCase() === e);
+  if (p) return p.userId;
+  return Object.values(s.accounts).find((a) => a.email.toLowerCase() === e)?.userId ?? null;
+}
+
+// ----- task 29: selfie -----
+
+export function saveLocalSelfie(data: string, pose: string, now = Date.now()) {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  if (!p) throw new Error("Not signed in");
+  if (!/^data:image\/(jpeg|png|webp);base64,/.test(data)) throw new Error("Selfie must be a camera photo");
+  const wasWarned = p.selfieReview === "warned";
+  p.selfie = { data, pose, at: now };
+  // Approved straight away; a re-upload after a warning goes back to the admin's list.
+  p.selfieReview = "auto";
+  if (wasWarned) p.selfieWarnAt = undefined;
+  write(s);
+  return { ...p };
+}
+
+/** Admin review: ok, warn (auto-ban in 2 days unless re-uploaded), or ban. */
+export function adminReviewSelfie(userId: string, action: "ok" | "warn" | "ban", now = Date.now()): boolean {
+  const s = read();
+  const p = s.profiles[userId];
+  if (!p) return false;
+  if (action === "ok") p.selfieReview = "ok";
+  if (action === "warn") {
+    p.selfieReview = "warned";
+    p.selfieWarnAt = now;
+  }
+  if (action === "ban") {
+    p.banned = true;
+    p.bannedReason = "Selfie rejected by admin";
+  }
+  write(s);
+  return true;
+}
+
+/** Ban accounts whose selfie warning ran out without a new selfie. Returns banned ids. */
+export function enforceSelfieDeadlines(now = Date.now()): string[] {
+  const s = read();
+  const out: string[] = [];
+  for (const p of Object.values(s.profiles)) {
+    if (p.selfieReview !== "warned" || !p.selfieWarnAt || p.banned) continue;
+    if (now - p.selfieWarnAt >= BATCH3.selfieWarnMs) {
+      p.banned = true;
+      p.bannedReason = "No correct selfie within 2 days of the warning";
+      out.push(p.userId);
+    }
+  }
+  if (out.length) write(s);
+  return out;
+}
+
+/** Selfies the admin hasn't looked at yet (auto-approved) or warned. */
+export function listSelfieReviews() {
+  return Object.values(read().profiles)
+    .filter((p) => !p.isAdmin && (p.selfie || p.selfieReview === "warned") && p.selfieReview !== "ok")
+    .map((p) => ({
+      userId: p.userId,
+      name: p.displayName,
+      email: p.email,
+      photo: p.photoData ?? p.photos?.[0] ?? null,
+      selfie: p.selfie ?? null,
+      review: p.selfieReview ?? "auto",
+      warnAt: p.selfieWarnAt ?? null,
+      banned: Boolean(p.banned),
+    }));
+}
+
+// ----- task 32: automatic support ticket + FAQ reply -----
+
+/** Open (or reuse) my support ticket; returns its short number like "#A1B2C3". */
+export function openLocalAutoTicket(): string {
+  const s = read();
+  const id = s.sessionUserId;
+  const p = id ? s.profiles[id] : null;
+  const key = (p?.email || id || "unknown").toLowerCase();
+  if (!s.supportTickets) s.supportTickets = {};
+  const cur = s.supportTickets[key];
+  if (cur?.status === "open" && cur.number) return cur.number;
+  const number = `#${uid().slice(0, 6).toUpperCase()}`;
+  s.supportTickets[key] = { status: "open", number, openedAt: Date.now() };
+  write(s);
+  return number;
+}
+
+/** Bot answer in my support thread (marked auto, so the admin still sees the ticket as unanswered). */
+export function addLocalAutoSupportReply(body: string) {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return;
+  const p = s.profiles[id];
+  s.supportMessages.push({
+    id: uid(),
+    userId: id,
+    displayName: p?.displayName ?? "User",
+    email: p?.email ?? "",
+    phone: p?.phone ?? "",
+    body,
+    fromAdmin: true,
+    auto: true,
+    createdAt: Date.now() + 1,
+    readByAdmin: true,
+  });
+  write(s);
+}
+
+/** My own support thread (user side). */
+export function listMySupportMessages(): SupportMessage[] {
+  const s = read();
+  const id = s.sessionUserId;
+  return s.supportMessages.filter((m) => m.userId === id).sort((a, b) => a.createdAt - b.createdAt);
 }

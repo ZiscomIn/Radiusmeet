@@ -1,0 +1,1184 @@
+#!/usr/bin/env node
+/**
+ * RadiusMeet end-to-end tester.
+ *
+ * Runs against the dev server (`npm run dev`, default http://127.0.0.1:8080) in a real
+ * Chromium with a FAKE camera + microphone, so video/audio calls can be exercised.
+ *
+ *   node scripts/e2e/run-e2e.mjs                 # all suites
+ *   node scripts/e2e/run-e2e.mjs --only chat,payment
+ *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
+ *
+ * Suites: presence, dailyfree, chatsync, auth, profile, discover, chat, paywall, gifts, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
+ * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
+ *
+ * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
+ * created with saveLocalProfile directly, so nothing is pushed to Firebase even if configured.
+ */
+import { chromium } from "playwright";
+import fs from "node:fs";
+import path from "node:path";
+
+const BASE = (process.env.E2E_BASE_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
+const OUT = path.resolve("screenshots/e2e");
+fs.mkdirSync(OUT, { recursive: true });
+const onlyArg = process.argv.find((a) => a.startsWith("--only"));
+const ONLY = onlyArg
+  ? (onlyArg.includes("=") ? onlyArg.split("=")[1] : process.argv[process.argv.indexOf(onlyArg) + 1])
+      .split(",")
+      .map((s) => s.trim())
+  : null;
+
+const results = [];
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+// ---------- helpers that run inside the page (Vite serves /src modules) ----------
+async function inApp(page, fn, arg) {
+  try {
+    return await inAppOnce(page, fn, arg);
+  } catch (e) {
+    if (!/Execution context was destroyed/.test(String(e?.message))) throw e;
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return inAppOnce(page, fn, arg);
+  }
+}
+
+async function inAppOnce(page, fn, arg) {
+  return page.evaluate(
+    async ({ src, arg }) => {
+      const api = await import("/src/lib/local-api.ts");
+      const store = await import("/src/lib/local-store.ts");
+      const economy = await import("/src/lib/economy.ts");
+      const billing = await import("/src/lib/billing.ts");
+      // eslint-disable-next-line no-new-func
+      const f = new Function("ctx", `return (${src})(ctx);`);
+      return f({ api, store, economy, billing, arg });
+    },
+    { src: fn.toString(), arg },
+  );
+}
+
+async function freshUser(page, { email, gender = "man", seeking = "everyone", admin = false } = {}) {
+  return inApp(
+    page,
+    async ({ store, arg }) => {
+      const r = await store.localSignUp(arg.email, "test1234");
+      if (!r.ok) await store.localSignIn(arg.email, "test1234");
+      store.saveLocalProfile({
+        displayName: arg.email.split("@")[0],
+        age: 27,
+        gender: arg.gender,
+        seeking: arg.seeking,
+        bio: "E2E test user",
+        photoData: arg.pixel,
+        photos: [arg.pixel, arg.pixel, arg.pixel],
+        email: arg.email,
+        phone: "+10000000000",
+        hobbies: [],
+        smoke: "no",
+        drink: "no",
+        area: "Testville",
+        lat: null,
+        lng: null,
+        searchRadiusKm: 50,
+        isAdmin: arg.admin,
+      });
+      return store.getSessionUserId();
+    },
+    { email, gender, seeking, admin, pixel: PIXEL },
+  );
+}
+
+async function openSampleChat(page) {
+  return inApp(page, async ({ api }) => {
+    const d = await api.listDiscover();
+    const peer = d.people.find((p) => p.kind === "sample");
+    const r = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+    return { conversationId: r.conversationId, peer };
+  });
+}
+
+// ---------- suites ----------
+const suites = {
+
+  // Task 7d + 13: real online status from lastActiveAt, and the user status picker.
+  async presence(page) {
+    const A = await freshUser(page, { email: "presA@t.io", gender: "woman" });
+    const B = await freshUser(page, { email: "presB@t.io" });
+    const r = await inApp(page, async ({ api, store, arg }) => {
+      const pres = await import("/src/lib/presence.ts");
+      const out = {};
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      raw.profiles[arg.A].lastActiveAt = Date.now() - pres.PRESENCE.onlineWindowMs - 1000;
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      const d1 = await api.listDiscover();
+      out.staleA = d1.people.find((p) => p.id === arg.A);
+      // A's heartbeat 1 min ago -> online
+      raw.profiles[arg.A].lastActiveAt = Date.now() - 60_000;
+      raw.profiles[arg.A].status = "looking";
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      const d2 = await api.listDiscover();
+      out.freshA = d2.people.find((p) => p.id === arg.A);
+      out.firstIsOnline = d2.people[0]?.online;
+      const { conversationId } = await api.openChat({ data: { peerId: arg.A, peerKind: "user" } });
+      out.chatPeer = (await api.getChat({ data: { conversationId } })).peer;
+      out.inbox = (await api.listInbox()).conversations.find((c) => c.id === conversationId);
+      // My own heartbeat + status
+      await api.heartbeatPresence();
+      out.myLast = store.getProfile().lastActiveAt;
+      out.bad = await api.setMyStatus({ data: { status: "nope" } });
+      out.set = await api.setMyStatus({ data: { status: "busy" } });
+      out.me = (await api.getMe()).profile.status;
+      // A profile edit must keep status + lastActiveAt
+      const p = store.getProfile();
+      store.saveLocalProfile({ ...p, bio: "edited" });
+      out.afterEdit = store.getProfile().status;
+      out.helpers = [
+        pres.isOnlineAt(Date.now() - 1000),
+        pres.isOnlineAt(Date.now() - pres.PRESENCE.onlineWindowMs - 1),
+        pres.isOnlineAt(undefined),
+      ];
+      return out;
+    }, { A, B });
+    assert(r.staleA && r.staleA.online === false, "member with an old lastActiveAt should be offline");
+    assert(r.freshA && r.freshA.online === true, "member active 1 min ago should be online");
+    assert(r.freshA.status === "looking", "Discover should carry the member's status");
+    assert(r.firstIsOnline === true, "online people should come first in Discover");
+    assert(r.chatPeer.online === true && r.chatPeer.status === "looking", "chat header should show member online + status");
+    assert(r.inbox && r.inbox.peer_online === true, "inbox should show member online");
+    assert(Math.abs(Date.now() - r.myLast) < 60_000, "heartbeat should set my lastActiveAt");
+    assert(!r.bad.ok && r.set.ok && r.me === "busy", "setMyStatus validation / save failed");
+    assert(r.afterEdit === "busy", "editing the profile dropped the status");
+    assert(r.helpers.join() === "true,false,false", "isOnlineAt window wrong");
+
+    // UI: status picker on the profile page, status chip in Discover
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("status-picker").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Looking to chat" }).click();
+    await page.locator('[data-status="looking"][aria-pressed="true"]').waitFor({ timeout: 10000 });
+    assert((await inApp(page, async ({ store }) => store.getProfile().status)) === "looking", "picker did not save status");
+    await freshUser(page, { email: "presA@t.io", gender: "woman" });
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("discover-status").first().waitFor({ timeout: 15000 });
+    const chip = await page.getByTestId("discover-status").first().innerText();
+    assert(/looking to chat|available|busy|away/i.test(chip), `Discover status chip wrong (got "${chip}")`);
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("request.resource.data.lastActiveAt is int"), "rules: lastActiveAt must be an int");
+    assert(rules.includes("['available', 'looking', 'busy', 'away']"), "rules: status must be one of the 4 values");
+  },
+
+  // Task 16: free messages reset daily (women 50 / men 10, all chats together) with the paywall ON;
+  // unlimited with it OFF. Gifts: men always pay; women get womanFreeGiftsPerDay free ones a day.
+  async dailyfree(page) {
+    const run = async (email, gender) => {
+      await freshUser(page, { email, gender });
+      return inApp(page, async ({ api, store, economy }) => {
+        const E = economy.ECONOMY;
+        const limit = economy.freeMessagesPerDayFor(store.getProfile().gender);
+        const d = await api.listDiscover();
+        const used = new Set(store.listConversations().map((x) => x.peerId));
+        const peers = d.people.filter((p) => p.kind === "sample" && !used.has(p.id)).slice(0, 3);
+        const convs = [];
+        for (const p of peers) convs.push((await api.openChat({ data: { peerId: p.id, peerKind: "sample" } })).conversationId);
+        const out = { limit, paywall: economy.isChatPaywallEnabled() };
+        let ok = 0;
+        for (let i = 0; i < limit; i++) {
+          if ((await api.sendMessage({ data: { conversationId: convs[i % convs.length], body: "d" + i } })).ok) ok++;
+        }
+        out.ok = ok;
+        out.leftAfter = store.freeSendsLeft();
+        out.over = await api.sendMessage({ data: { conversationId: convs[0], body: "over" } });
+        out.chatWallet = (await api.getChat({ data: { conversationId: convs[1] } })).wallet;
+        // Next day: move today's messages to yesterday -> the free count is back.
+        const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+        const y = new Date(Date.now() - 86_400_000).toISOString();
+        for (const m of raw.messages) if (convs.includes(m.conversationId)) m.createdAt = y;
+        localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+        out.leftNextDay = store.freeSendsLeft();
+        out.nextDay = await api.sendMessage({ data: { conversationId: convs[0], body: "new day" } });
+        // Gifts
+        const gid = economy.GIFT_PRESETS[0].id;
+        const credits0 = store.getWallet().credits;
+        out.gifts = [];
+        for (let i = 0; i < E.womanFreeGiftsPerDay + 1; i++) {
+          out.gifts.push(await api.sendGift({ data: { conversationId: convs[2], giftId: gid } }));
+        }
+        out.giftSpent = credits0 - store.getWallet().credits;
+        out.freeGiftsLeft = store.freeGiftsLeftToday();
+        return out;
+      });
+    };
+    const E = await inApp(page, async ({ economy }) => ({ ...economy.ECONOMY, flag: economy.CHAT_PAYWALL_ENABLED }));
+    // Paywall OFF (default): no daily cap.
+    const offMan = await run("dfOffM@t.io", "man");
+    if (!E.flag) assert(!offMan.paywall && offMan.over.ok && offMan.leftAfter >= 9999, "paywall off: messages must stay unlimited");
+    assert(offMan.gifts.every((g) => !g.ok && g.reason === "paywall"), "men with 0 credits must pay for every gift");
+    const offWoman = await run("dfOffW@t.io", "woman");
+    const fg = E.womanFreeGiftsPerDay;
+    assert(offWoman.gifts.slice(0, fg).every((g) => g.ok && g.free), `women: first ${fg} gifts a day should be free`);
+    assert(offWoman.gifts[fg].ok && !offWoman.gifts[fg].free, "women: gifts past the free count should be paid");
+    assert(offWoman.giftSpent === E.sendGiftCredits, `women: only the extra gift should cost (spent ${offWoman.giftSpent})`);
+    assert(offWoman.freeGiftsLeft === 0, "women: free gifts left should be 0");
+
+    // Paywall ON
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    try {
+      for (const [email, gender, want] of [
+        ["dfOnM@t.io", "man", E.freeMessagesPerDayMen],
+        ["dfOnW@t.io", "woman", E.freeMessagesPerDayWomen],
+      ]) {
+        const r = await run(email, gender);
+        assert(r.paywall, "override should turn the paywall on");
+        assert(r.limit === want, `${gender}: ${want} free messages a day expected, got ${r.limit}`);
+        assert(r.ok === want, `${gender}: all ${want} free messages should send (sent ${r.ok})`);
+        assert(r.leftAfter === 0, `${gender}: free messages left should be 0 after the daily quota`);
+        assert(r.chatWallet.free_sends_left === 0 && r.chatWallet.free_sends_per_day === want, `${gender}: other chats should share the same daily count`);
+        if (gender === "man") assert(!r.over.ok && r.over.reason === "paywall", "man with 0 credits should hit the paywall after the daily quota");
+        assert(r.leftNextDay === want && r.nextDay.ok, `${gender}: free messages should reset the next day (left ${r.leftNextDay})`);
+      }
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    }
+  },
+
+  // BUG-017: real-member chat goes through the Firestore layer (here an in-memory mock with the
+  // same interface), reaches the other account, shows gifts to the receiver, tracks unread.
+  // Firestore rules can't run without the emulator (not installed), so they are checked statically.
+  async chatsync(page) {
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    const conv = rules.slice(rules.indexOf("Real chat between members (BUG-017)"));
+    for (const [needle, why] of [
+      ["request.auth.uid in resource.data.members", "read must be members only"],
+      ["request.resource.data.senderUid == request.auth.uid", "sender must be the signed-in user"],
+      ["blocks/$(m[0])/blocked/$(m[1])", "must refuse when blocked (one way)"],
+      ["blocks/$(m[1])/blocked/$(m[0])", "must refuse when blocked (other way)"],
+      ["request.resource.data.body.size() <= 2000", "message size cap"],
+      ["allow update, delete: if false;", "messages must not be editable"],
+      ["convId == d.members[0] + '_' + d.members[1]", "conversation id must be the sorted pair"],
+    ]) assert(conv.includes(needle), `firestore.rules: ${why}`);
+
+    const A = await freshUser(page, { email: "sa@t.io" });
+    const B = await freshUser(page, { email: "sb@t.io", gender: "woman" });
+    const r = await inApp(
+      page,
+      async ({ store, api, arg }) => {
+        const rc = await import("/src/lib/chat-remote.ts");
+        // In-memory "Firestore" shared by both accounts; `who` = uid of the signed-in device.
+        const fsm = { convs: {}, msgs: {}, inboxW: [], msgW: [], sends: 0, who: null };
+        const uidOf = { [arg.A]: "uidA", [arg.B]: "uidB" };
+        const fire = () => {
+          for (const w of fsm.inboxW) {
+            w.cb(Object.values(fsm.convs).filter((c) => c.members.includes(w.me)).map((c) => ({
+              peerUid: c.members.find((m) => m !== w.me), lastBody: c.lastBody,
+              lastAt: new Date(c.lastAt).toISOString(), unread: c.unread[w.me] ?? 0,
+            })));
+          }
+          for (const w of fsm.msgW) w.cb((fsm.msgs[w.id] ?? []).slice());
+        };
+        let seq = 0;
+        rc.__setRemoteChatImpl({
+          myUid: async () => fsm.who,
+          newMessageId: () => `m${++seq}`,
+          async send(me, peer, m) {
+            fsm.sends++;
+            const id = rc.conversationIdFor(me, peer);
+            const c = (fsm.convs[id] ??= { members: [me, peer].sort(), unread: {} });
+            c.lastBody = m.kind === "gift" ? "🎁 Gift" : m.body; c.lastAt = Date.now();
+            c.unread[peer] = (c.unread[peer] ?? 0) + 1; c.unread[me] = 0;
+            (fsm.msgs[id] ??= []).push({ remoteId: m.id, senderUid: me, body: m.body, kind: m.kind, payload: m.payload, createdAt: new Date().toISOString() });
+            fire();
+          },
+          async markRead(me, peer) { const c = fsm.convs[rc.conversationIdFor(me, peer)]; if (c) c.unread[me] = 0; },
+          watchInbox(me, cb) { const w = { me, cb }; fsm.inboxW.push(w); fire(); return () => fsm.inboxW.splice(fsm.inboxW.indexOf(w), 1); },
+          watchMessages(me, peer, cb) { const w = { id: rc.conversationIdFor(me, peer), cb }; fsm.msgW.push(w); fire(); return () => fsm.msgW.splice(fsm.msgW.indexOf(w), 1); },
+        });
+        const out = {};
+        try {
+          // Phone 1: A (uidA) writes to member uidB and sends a gift.
+          await store.localSignIn("sa@t.io", "test1234"); fsm.who = uidOf[arg.A];
+          store.addCredits(50);
+          const open = await api.openChat({ data: { peerId: "uidB", peerKind: "user" } });
+          out.send = await api.sendMessage({ data: { conversationId: open.conversationId, body: "hi from A" } });
+          out.gift = await api.sendGift({ data: { conversationId: open.conversationId, giftId: arg.giftId } });
+          out.aMsgs = store.getMessages(open.conversationId);
+          out.remoteSends = fsm.sends;
+          // Sample peers never touch Firestore.
+          const d = await api.listDiscover();
+          const sp = d.people.find((p) => p.kind === "sample");
+          const so = await api.openChat({ data: { peerId: sp.id, peerKind: "sample" } });
+          await api.sendMessage({ data: { conversationId: so.conversationId, body: "sample hi" } });
+          out.sendsAfterSample = fsm.sends;
+
+          // Phone 2: B (uidB) gets it through the inbox + chat listeners.
+          store.localSignOut();
+          await store.localSignIn("sb@t.io", "test1234"); fsm.who = uidOf[arg.B];
+          let changed = 0;
+          const stopInbox = api.watchRemoteInbox(() => changed++);
+          await new Promise((res) => setTimeout(res, 50));
+          const inbox = await api.listInbox();
+          out.bInbox = inbox.conversations.map((c) => ({ peer: c.peer_id, unread: c.unread, last: c.last_body, online: c.peer_online }));
+          const bConv = inbox.conversations.find((c) => c.peer_id === "uidA");
+          const stopChat = api.watchRemoteChat(bConv.id, () => changed++);
+          await new Promise((res) => setTimeout(res, 50));
+          const chat = await api.getChat({ data: { conversationId: bConv.id } });
+          out.bMsgs = chat.messages.map((m) => ({ sender: m.sender, kind: m.kind, body: m.body, locked: m.locked }));
+          out.bUnreadAfter = (await api.listInbox()).conversations.find((c) => c.id === bConv.id).unread;
+          out.remoteUnreadB = fsm.convs["uidA_uidB"].unread.uidB;
+          // Echo of own message is not duplicated.
+          await api.sendMessage({ data: { conversationId: bConv.id, body: "hi back" } });
+          out.bMineCount = store.getMessages(bConv.id).filter((m) => m.body === "hi back").length;
+          out.changed = changed;
+          stopChat(); stopInbox();
+        } finally {
+          rc.__setRemoteChatImpl(null);
+        }
+        return out;
+      },
+      { A, B, giftId: (await inApp(page, async ({ economy }) => economy.GIFT_PRESETS[0].id)) },
+    );
+    assert(r.send.ok && r.gift.ok, `send/gift failed ${JSON.stringify([r.send, r.gift])}`);
+    assert(r.remoteSends === 2, `member message + gift should go to Firestore (got ${r.remoteSends})`);
+    assert(r.aMsgs.every((m) => m.remoteId), "sent messages should carry the Firestore id");
+    assert(r.sendsAfterSample === 2, "sample chat must stay local");
+    const row = r.bInbox.find((c) => c.peer === "uidA");
+    assert(row && row.unread === 2 && row.last === "🎁 Gift", `receiver inbox wrong ${JSON.stringify(r.bInbox)}`);
+    assert(row.online === false, "member with no recent lastActiveAt must show offline (task 7d), not faked online");
+    assert(r.bMsgs.length === 2 && r.bMsgs.every((m) => m.sender === "peer"), `receiver messages wrong ${JSON.stringify(r.bMsgs)}`);
+    assert(r.bMsgs.some((m) => m.kind === "gift" && !m.locked), "gift must show for the receiver");
+    assert(r.bUnreadAfter === 0 && r.remoteUnreadB === 0, "opening the chat should mark it read");
+    assert(r.bMineCount === 1, "own message duplicated by listener echo");
+  },
+  async auth(page) {
+    const r = await inApp(page, async ({ store }) => {
+      const out = {};
+      out.badPw = await store.localSignUp("x@t.io", "12");
+      out.signup = await store.localSignUp("auth@t.io", "test1234");
+      out.dup = await store.localSignUp("auth@t.io", "test1234");
+      store.localSignOut();
+      out.afterOut = store.getSessionUserId();
+      out.wrong = await store.localSignIn("auth@t.io", "nope");
+      out.right = await store.localSignIn("auth@t.io", "test1234");
+      out.session = store.getSessionUserId();
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      out.stored = raw.accounts["auth@t.io"];
+      // Legacy plain-text account must still sign in and be migrated.
+      raw.accounts["legacy@t.io"] = { userId: "legacy-uid", email: "legacy@t.io", password: "oldpass1" };
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      store.localSignOut();
+      out.legacyWrong = await store.localSignIn("legacy@t.io", "nope");
+      out.legacy = await store.localSignIn("legacy@t.io", "oldpass1");
+      out.legacyStored = JSON.parse(localStorage.getItem("radiusmeet.local.v2")).accounts["legacy@t.io"];
+      store.localSignOut();
+      out.legacyAgain = await store.localSignIn("legacy@t.io", "oldpass1");
+      return out;
+    });
+    assert(!r.badPw.ok, "short password should be rejected");
+    assert(r.signup.ok, "sign up failed");
+    assert(!r.dup.ok, "duplicate sign up should fail");
+    assert(r.afterOut === null, "sign out did not clear session");
+    assert(!r.wrong.ok, "wrong password accepted");
+    assert(r.right.ok && r.session, "sign in failed");
+    assert(!("password" in r.stored) && /^[0-9a-f]{64}$/.test(r.stored.passwordHash) && r.stored.salt, "password not stored as salted hash");
+    assert(!r.legacyWrong.ok, "legacy account accepted wrong password");
+    assert(r.legacy.ok, "legacy plain-text account could not sign in");
+    assert(!("password" in r.legacyStored) && r.legacyStored.passwordHash, "legacy account not migrated to hash");
+    assert(r.legacyAgain.ok, "migrated legacy account could not sign in again");
+  },
+
+  async profile(page) {
+    await inApp(page, async ({ store }) => await store.localSignUp("prof@t.io", "test1234"));
+    const r = await inApp(
+      page,
+      async ({ api, arg }) => {
+        const base = {
+          displayName: "Prof", age: 25, gender: "man", seeking: "women", bio: "", photoData: null,
+          email: "prof@t.io", phone: "+1", hobbies: [], smoke: "no", drink: "no",
+          area: "Testville", lat: null, lng: null, searchRadiusKm: 30,
+        };
+        let tooFew = null;
+        try { await api.saveProfile({ data: { ...base, photos: [arg] } }); } catch (e) { tooFew = e.message; }
+        let noPhone = null;
+        try { await api.saveProfile({ data: { ...base, phone: "", photos: [arg, arg, arg] } }); } catch (e) { noPhone = e.message; }
+        return { tooFew, noPhone };
+      },
+      PIXEL,
+    );
+    assert(/3 photos/.test(r.tooFew || ""), "profile with <3 photos should be rejected");
+    assert(/phone/i.test(r.noPhone || ""), "profile without phone should be rejected");
+    await freshUser(page, { email: "prof@t.io", gender: "man", seeking: "women" });
+    const me = await inApp(page, async ({ api }) => api.getMe());
+    assert(me.profile && me.profile.photos.length === 3, "profile not saved");
+  },
+
+  async discover(page) {
+    await freshUser(page, { email: "disc@t.io", seeking: "women" });
+    const d = await inApp(page, async ({ api }) => api.listDiscover());
+    assert(d.people.length > 0, "discover feed empty");
+    assert(d.people.every((p) => p.gender === "woman"), "seeking=women filter leaks other genders");
+    const firstOffline = d.people.findIndex((p) => !p.online);
+    if (firstOffline >= 0) assert(d.people.slice(firstOffline).every((p) => !p.online), "online people not sorted first");
+  },
+
+  async chat(page) {
+    await freshUser(page, { email: "chat@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(
+      page,
+      async ({ api, arg }) => {
+        const again = await api.openChat({ data: { peerId: (await api.getChat({ data: { conversationId: arg } })).peerId, peerKind: "sample" } });
+        const sent = await api.sendMessage({ data: { conversationId: arg, body: "  hello e2e  " } });
+        const reply = await api.deliverSampleReply({ data: { conversationId: arg } });
+        const chat = await api.getChat({ data: { conversationId: arg } });
+        const inbox = await api.listInbox();
+        return { sameConv: again.conversationId === arg, sent, reply, chat, inbox };
+      },
+      conversationId,
+    );
+    assert(r.sameConv, "re-opening chat created a duplicate conversation");
+    assert(r.sent.ok && r.sent.willReply, "sendMessage failed");
+    assert(r.reply.ok, "sample reply not delivered");
+    const bodies = r.chat.messages.map((m) => m.body);
+    assert(bodies.includes("hello e2e"), "sent message missing / not trimmed");
+    assert(r.chat.messages.some((m) => m.sender === "peer" && !m.locked), "peer reply missing or locked");
+    assert(r.inbox.conversations.some((c) => c.id === conversationId), "conversation not in inbox");
+
+    // UI: type + send in the real chat screen
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    const input = page.getByPlaceholder("Message");
+    await input.waitFor({ timeout: 15000 });
+    await input.fill("ui message e2e");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("ui message e2e").waitFor({ timeout: 10000 });
+  },
+
+  async paywall(page) {
+    // Default mode: switch is OFF, text chat is free and unlimited.
+    await freshUser(page, { email: "pwoff@t.io" });
+    const off = await inApp(page, async ({ api, store, economy }) => {
+      const d = await api.listDiscover();
+      const peer = d.people.find((p) => p.kind === "sample");
+      const { conversationId: c } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+      const before = store.getWallet().credits;
+      let allOk = true;
+      for (let i = 0; i < economy.ECONOMY.freeMessagesPerDayMen + 3; i++) {
+        const r = await api.sendMessage({ data: { conversationId: c, body: "m" + i } });
+        allOk = allOk && r.ok;
+      }
+      for (let i = 0; i < economy.ECONOMY.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: c } });
+      const chat = await api.getChat({ data: { conversationId: c } });
+      return {
+        flag: economy.CHAT_PAYWALL_ENABLED, enabled: economy.isChatPaywallEnabled(), allOk,
+        spent: before - store.getWallet().credits, locked: chat.messages.filter((m) => m.locked).length,
+        canOpen: store.canOpenNewChat().ok, sendsLeft: store.freeSendsLeft(c),
+      };
+    });
+    if (!off.flag) {
+      assert(!off.enabled, "paywall should be off by default");
+      assert(off.allOk && off.spent === 0, "texts should be free with paywall off");
+      assert(off.locked === 0, "peer replies should not be locked with paywall off");
+      assert(off.canOpen && off.sendsLeft >= 9999, "chat limits should be off with paywall off");
+    }
+
+    // Paywall ON (runtime override, same code path as CHAT_PAYWALL_ENABLED = true).
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    await freshUser(page, { email: "pwon@t.io" });
+    const on = await inApp(page, async ({ api, store, economy }) => {
+      const E = economy.ECONOMY;
+      const out = { E, enabled: economy.isChatPaywallEnabled() };
+      const d = await api.listDiscover();
+      // Local conversations are shared by all accounts on the device, so use a peer nobody chatted with.
+      const usedPeers = new Set(store.listConversations().map((x) => x.peerId));
+      const samples = d.people.filter((p) => p.kind === "sample" && !usedPeers.has(p.id));
+      const { conversationId: c } = await api.openChat({ data: { peerId: samples[0].id, peerKind: "sample" } });
+      // free sends: daily, counted across ALL chats (task 16) -> split them over two chats
+      const { conversationId: c2 } = await api.openChat({ data: { peerId: samples[1].id, peerKind: "sample" } });
+      out.freeResults = [];
+      for (let i = 0; i < E.freeMessagesPerDayMen; i++) {
+        const r = await api.sendMessage({ data: { conversationId: i % 2 ? c2 : c, body: "f" + i } });
+        out.freeResults.push(r.ok);
+      }
+      out.sendsLeftAfterFree = store.freeSendsLeft(c);
+      // over quota with 0 credits -> paywall
+      out.broke = await api.sendMessage({ data: { conversationId: c, body: "nope" } });
+      // peer replies: first freeReadsPerChat free, then locked
+      for (let i = 0; i < E.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: c } });
+      const chat = await api.getChat({ data: { conversationId: c } });
+      const peerTexts = chat.messages.filter((m) => m.sender === "peer" && m.kind === "text");
+      out.freePeer = peerTexts.filter((m) => !m.locked).length;
+      out.lockedPeer = peerTexts.filter((m) => m.locked).length;
+      out.chatPaywallFlag = chat.wallet.chat_paywall;
+      // locked text without a plan cannot be read for free
+      const lockedMsg = peerTexts.find((m) => m.locked);
+      out.unlockNoPlan = lockedMsg ? await api.unlockChatMessage({ data: { messageId: lockedMsg.id } }) : null;
+      // inbox teaser (no plan yet)
+      const inbox = await api.listInbox();
+      out.teaser = inbox.conversations.find((x) => x.id === c);
+      // max free chats without a plan
+      out.convCountBefore = store.listConversations().length;
+      for (let i = 0; i < E.freeChatsOnSignup + 5 && store.canOpenNewChat().ok; i++) {
+        await api.openChat({ data: { peerId: "d-limit-" + i, peerKind: "sample" } });
+      }
+      out.convCount = store.listConversations().length;
+      out.canOpen = store.canOpenNewChat();
+      out.overLimit = await api.openChat({ data: { peerId: "d-limit-test", peerKind: "sample" } });
+      // with credits -> charged per message (any purchase also gives a plan, so do this last)
+      store.addCredits(10);
+      const b = store.getWallet().credits;
+      out.paid = await api.sendMessage({ data: { conversationId: c, body: "paid1" } });
+      out.paidCost = b - store.getWallet().credits;
+      out.canOpenWithPlan = store.canOpenNewChat().ok;
+      localStorage.removeItem("radiusmeet.chatPaywall");
+      out.offAgain = economy.isChatPaywallEnabled();
+      return out;
+    });
+    assert(on.enabled, "paywall override did not turn it on");
+    assert(on.freeResults.length === on.E.freeMessagesPerDayMen && on.freeResults.every(Boolean), "free sends should succeed");
+    assert(on.sendsLeftAfterFree === 0, "free sends left should be 0 after the free quota");
+    assert(!on.broke.ok && on.broke.reason === "paywall", "send past free quota with 0 credits should hit paywall");
+    assert(on.paid.ok && on.paidCost === on.E.sendMessageCredits, `paid send should cost ${on.E.sendMessageCredits}, cost ${on.paidCost}`);
+    assert(on.freePeer === on.E.freeReadsPerChat && on.lockedPeer === 2, `first ${on.E.freeReadsPerChat} peer replies free, rest locked (free ${on.freePeer}, locked ${on.lockedPeer})`);
+    assert(on.chatPaywallFlag === true, "getChat should report chat_paywall");
+    assert(on.unlockNoPlan && !on.unlockNoPlan.ok, "locked text should not unlock for free without a plan");
+    assert(on.teaser && on.teaser.locked_preview, "inbox should show locked teaser with paywall on");
+    assert(on.convCount === Math.max(on.convCountBefore, on.E.freeChatsOnSignup), `chat limit should stop at ${on.E.freeChatsOnSignup} chats, got ${on.convCount}`);
+    assert(!on.canOpen.ok && on.canOpen.reason === "chat_limit", "canOpenNewChat should block past free chat limit");
+    assert(!on.overLimit.ok && on.overLimit.reason === "chat_limit", "openChat should hit chat_limit");
+    assert(on.canOpenWithPlan, "a plan should lift the chat limit");
+    if (!off.flag) assert(!on.offAgain, "removing override should turn paywall off again");
+  },
+
+  async gifts(page) {
+    await freshUser(page, { email: "gift@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(
+      page,
+      async ({ api, store, economy, arg }) => {
+        const gid = economy.GIFT_PRESETS[0].id;
+        const broke = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
+        store.addCredits(20);
+        const before = store.getWallet().credits;
+        const ok = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
+        const after = store.getWallet().credits;
+        const unknown = await api.sendGift({ data: { conversationId: arg, giftId: "nope" } });
+        return { broke, ok, spent: before - after, cost: economy.ECONOMY.sendGiftCredits, unknown };
+      },
+      conversationId,
+    );
+    assert(!r.broke.ok && r.broke.reason === "paywall", "gift with 0 credits should hit paywall");
+    assert(r.ok.ok && r.spent === r.cost, `gift should cost ${r.cost}, spent ${r.spent}`);
+    assert(!r.unknown.ok, "unknown gift accepted");
+  },
+
+  async video(page) {
+    await freshUser(page, { email: "video@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(
+      page,
+      async ({ api, store, economy, arg }) => {
+        const broke = await api.startVideo({ data: { conversationId: arg } });
+        store.addCredits(40);
+        const b = store.getWallet().credits;
+        const start = await api.startVideo({ data: { conversationId: arg } });
+        const afterStart = store.getWallet().credits;
+        const tick = await api.tickVideoMinute();
+        const afterTick = store.getWallet().credits;
+        const end = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 75, creditsUsed: 20, peerName: "X", practice: false } });
+        // Q7: no answer refunds the connect fee (once); caller cancel keeps it.
+        const w0 = store.getWallet().credits;
+        await api.startVideo({ data: { conversationId: arg } });
+        const noAns = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 30, creditsUsed: 5, outcome: "no_answer" } });
+        const w1 = store.getWallet().credits;
+        const noAnsAgain = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 30, creditsUsed: 5, outcome: "no_answer" } });
+        const w2 = store.getWallet().credits;
+        await api.startVideo({ data: { conversationId: arg } });
+        const cancel = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 4, creditsUsed: 5, outcome: "cancelled" } });
+        const w3 = store.getWallet().credits;
+        return { broke, start, startCost: b - afterStart, tick, tickCost: afterStart - afterTick, end, E: economy.ECONOMY,
+          noAns, noAnsNet: w0 - w1, doubleRefund: w2 - w1, cancel, cancelNet: w2 - w3 };
+      },
+      conversationId,
+    );
+    assert(!r.broke.ok && r.broke.reason === "paywall", "video with 0 credits should hit paywall");
+    assert(r.start.ok && r.startCost === r.E.videoCallStartCredits, "video connect fee wrong");
+    assert(r.tick.ok && r.tickCost === r.E.videoCreditsPerMinute, "per-minute video charge wrong");
+    assert(/1 min 15 sec/.test(r.end.body), "call summary message wrong: " + r.end.body);
+    assert(r.noAnsNet === 0 && /No answer/.test(r.noAns.body) && /refunded/.test(r.noAns.body), "no-answer call should refund connect fee: " + r.noAns.body);
+    assert(r.doubleRefund === 0, "connect fee refunded twice");
+    assert(r.cancelNet === r.E.videoCallStartCredits && /^📹 Cancelled/.test(r.cancel.body), "cancelled call should keep fee and say Cancelled: " + r.cancel.body);
+
+    // UI: call screen opens camera (fake device) and Cancel returns to chat
+    await page.goto(`${BASE}/call/${conversationId}`);
+    await page.getByText(/Calling|Ringing/).first().waitFor({ timeout: 15000 });
+    await page
+      .waitForFunction(() => {
+        const v = document.querySelector("video");
+        return !!(v && v.srcObject && v.srcObject.getVideoTracks().length);
+      }, null, { timeout: 15000 })
+      .catch(() => {});
+    const media = await page.evaluate(() => {
+      const v = document.querySelector("video");
+      const s = v && v.srcObject;
+      return {
+        hasVideo: !!v,
+        videoTracks: s ? s.getVideoTracks().length : 0,
+        audioTracks: s ? s.getAudioTracks().length : 0,
+        cameraError: document.body.innerText.includes("Camera needs") ,
+      };
+    });
+    assert(media.hasVideo && media.videoTracks > 0, "local camera preview not attached");
+    assert(media.audioTracks > 0, "microphone track missing from call stream");
+    await inApp(page, async ({ api, arg }) => api.startVideo({ data: { conversationId: arg } }), conversationId);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForURL(/\/chats\//, { timeout: 15000 });
+    await page.getByText(/Cancelled/).first().waitFor({ timeout: 10000 });
+    const last = await inApp(page, async ({ api, arg }) => {
+      const c = await api.getChat({ data: { conversationId: arg } });
+      return c.messages.filter((m) => /Cancelled|No answer/.test(m.body)).map((m) => m.body);
+    }, conversationId);
+    assert(last.length === 4 && /^📹 Cancelled with /.test(last[3]), "UI Cancel should post 'Cancelled': " + last.join(" | "));
+  },
+
+  async audio(page) {
+    await freshUser(page, { email: "audio@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(
+      page,
+      async ({ api, store, economy, arg }) => {
+        const broke = await api.startAudio({ data: { conversationId: arg } });
+        store.addCredits(40);
+        const b = store.getWallet().credits;
+        const start = await api.startAudio({ data: { conversationId: arg } });
+        const afterStart = store.getWallet().credits;
+        const tick = await api.tickAudioMinute();
+        const afterTick = store.getWallet().credits;
+        const end = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 65, creditsUsed: 13, outcome: "ended", kind: "audio" } });
+        const w0 = store.getWallet().credits;
+        await api.startAudio({ data: { conversationId: arg } });
+        const noAns = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 30, creditsUsed: 3, outcome: "no_answer", kind: "audio" } });
+        const w1 = store.getWallet().credits;
+        await api.startAudio({ data: { conversationId: arg } });
+        const cancel = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 3, creditsUsed: 3, outcome: "cancelled", kind: "audio" } });
+        const w2 = store.getWallet().credits;
+        return { broke, start, startCost: b - afterStart, tick, tickCost: afterStart - afterTick, end,
+          noAns, noAnsNet: w0 - w1, cancel, cancelNet: w1 - w2, E: economy.ECONOMY };
+      },
+      conversationId,
+    );
+    assert(r.E.audioCallStartCredits > 0 && r.E.audioCreditsPerMinute > 0, "voice calls must be paid");
+    assert(!r.broke.ok && r.broke.reason === "paywall", "voice call with 0 credits should hit paywall");
+    assert(r.start.ok && r.start.kind === "audio" && r.startCost === r.E.audioCallStartCredits, "voice connect fee wrong");
+    assert(r.tick.ok && r.tickCost === r.E.audioCreditsPerMinute, "per-minute voice charge wrong");
+    assert(/^📞 Voice call ended/.test(r.end.body) && /1 min 05 sec/.test(r.end.body), "voice summary wrong: " + r.end.body);
+    assert(r.noAnsNet === 0 && /refunded/.test(r.noAns.body), "voice no-answer should refund: " + r.noAns.body);
+    assert(r.cancelNet === r.E.audioCallStartCredits && /^📞 Cancelled/.test(r.cancel.body), "voice cancel should keep fee: " + r.cancel.body);
+
+    // UI: Voice button in chat charges the fee and opens a mic-only call screen.
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    // BUG-021: the daily login reward lands with the first getMe after load; wait for it first.
+    await page.getByRole("button", { name: "Voice call" }).waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await inApp(page, async ({ api }) => api.getMe());
+    const before = await inApp(page, async ({ store }) => store.getWallet().credits);
+    await page.getByRole("button", { name: "Voice call" }).click();
+    await page.waitForURL(/\/call\/.*mode=audio/, { timeout: 15000 });
+    await page.getByText(/Voice calling/).first().waitFor({ timeout: 15000 });
+    await page.getByText(/mic on/).waitFor({ timeout: 15000 });
+    const ui = await page.evaluate(() => ({ videos: document.querySelectorAll("video").length }));
+    const after = await inApp(page, async ({ store }) => store.getWallet().credits);
+    assert(ui.videos === 0, "voice call should not show a camera preview");
+    assert(before - after === r.E.audioCallStartCredits, "Voice button did not charge the connect fee");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForURL(/\/chats\//, { timeout: 15000 });
+    await page.getByText(/📞 Cancelled/).first().waitFor({ timeout: 10000 });
+  },
+
+  async webrtc(page) {
+    // Real calls use WebRTC with Firestore signaling. Without two signed-in Firebase users we
+    // check the ICE config and run a local offer/answer loopback with the fake camera + mic.
+    await page.goto(`${BASE}/login`);
+    const r = await page.evaluate(async () => {
+      const rtc = await import("/src/lib/webrtc.ts");
+      const ice = rtc.iceServers();
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      const a = new RTCPeerConnection({ iceServers: [] });
+      const b = new RTCPeerConnection({ iceServers: [] });
+      a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+      b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+      const got = new Promise((res) => {
+        const kinds = new Set();
+        b.ontrack = (e) => { kinds.add(e.track.kind); if (kinds.size === 2) res([...kinds].sort()); };
+        setTimeout(() => res([...kinds].sort()), 8000);
+      });
+      stream.getTracks().forEach((t) => a.addTrack(t, stream));
+      const offer = await a.createOffer();
+      await a.setLocalDescription(offer);
+      await b.setRemoteDescription(offer);
+      const answer = await b.createAnswer();
+      await b.setLocalDescription(answer);
+      await a.setRemoteDescription(answer);
+      const kinds = await got;
+      const connected = await new Promise((res) => {
+        const ok = () => ["connected", "completed"].includes(b.iceConnectionState);
+        if (ok()) return res(true);
+        b.oniceconnectionstatechange = () => ok() && res(true);
+        setTimeout(() => res(ok()), 8000);
+      });
+      a.close(); b.close(); stream.getTracks().forEach((t) => t.stop());
+      return { hasStun: ice.some((s) => [].concat(s.urls).some((u) => u.startsWith("stun:"))), kinds, connected };
+    });
+    assert(r.hasStun, "ICE servers must include STUN");
+    assert(r.kinds.join(",") === "audio,video", "remote side did not receive audio + video tracks: " + r.kinds);
+    assert(r.connected, "WebRTC loopback did not connect");
+  },
+
+  async payment(page) {
+    await freshUser(page, { email: "pay@t.io" });
+    const r = await inApp(page, async ({ api, store, billing }) => {
+      const out = { packs: [] };
+      for (const p of billing.CREDIT_PACKS) {
+        const before = store.getWallet().credits;
+        const res = await api.purchaseCredits({ data: { packId: p.id } });
+        out.packs.push({ id: p.id, ok: res.ok, source: res.source, granted: store.getWallet().credits - before, expected: p.credits });
+      }
+      out.unknown = await api.purchaseCredits({ data: { packId: "bogus" } });
+      out.wallet = store.getWallet();
+      // native Play bridge: success + cancel paths
+      const backend = await import("/src/lib/backend.ts");
+      out.backend = backend.isBackendConfigured() && !(await backend.isBackendActive());
+      window.RadiusMeetBilling = { purchase: async (pid) => ({ purchaseToken: "tok-" + pid, productId: pid }) };
+      out.native = await api.purchaseCredits({ data: { packId: "starter" } });
+      // BUG-007: the app consumes the token only AFTER the credits were granted.
+      const consumed = [];
+      window.RadiusMeetBilling = {
+        purchase: async (pid) => ({ purchaseToken: "tok2-" + pid, productId: pid }),
+        consume: async (tok) => { consumed.push({ tok, credits: store.getWallet().credits }); },
+      };
+      const bc = store.getWallet().credits;
+      out.native2 = await api.purchaseCredits({ data: { packId: "plus" } });
+      out.consumed = consumed;
+      out.consumeBefore = bc;
+      window.RadiusMeetBilling = { purchase: async () => { throw new Error("User cancelled"); } };
+      const b = store.getWallet().credits;
+      out.cancel = await api.purchaseCredits({ data: { packId: "starter" } });
+      out.cancelDelta = store.getWallet().credits - b;
+      delete window.RadiusMeetBilling;
+      return out;
+    });
+    for (const p of r.packs) assert(p.ok && p.granted === p.expected, `pack ${p.id} granted ${p.granted}, expected ${p.expected}`);
+    assert(!r.unknown.ok, "unknown pack accepted");
+    assert(r.wallet.hasPlan, "buying credits should set hasPlan");
+    assert(!r.cancel.ok && r.cancel.reason === "cancelled" && r.cancelDelta === 0, "cancelled Play purchase must not grant credits");
+    if (r.backend) {
+      // BUG-025: backend on, no Firebase session -> native purchases stay pending, unconsumed (BUG-022).
+      assert(!r.native.ok && r.native.reason === "pending", "signed-out native purchase must be pending");
+      assert(!r.native2.ok && r.native2.reason === "pending" && r.consumed.length === 0, "signed-out Play purchase must not be consumed");
+    } else {
+    assert(r.native.ok && r.native.source === "play" && r.native.purchaseToken, "native Play purchase path failed");
+    assert(r.native2.ok && r.consumed.length === 1 && r.consumed[0].tok === "tok2-radiusmeet_credits_plus", "Play purchase was not consumed");
+    assert(r.consumed[0].credits === r.consumeBefore + 120, "purchase consumed before credits were granted");
+    }
+
+    // UI: wallet sandbox checkout
+    await page.goto(`${BASE}/wallet`);
+    const before = await inApp(page, async ({ store }) => store.getWallet().credits);
+    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByRole("button", { name: /Add credits \(sandbox\)/ }).click();
+    await page.waitForTimeout(1000);
+    const after = await inApp(page, async ({ store }) => store.getWallet().credits);
+    assert(after > before, "wallet UI purchase did not add credits");
+  },
+
+  async paymentSignedOut(page) {
+    // BUG-022: backend on + not signed in to Firebase -> never grant locally; keep the purchase
+    // queued and unconsumed. BUG-023: login wording matches the mode. (Mocked Play bridge.)
+    await freshUser(page, { email: "payout@t.io" });
+    const r = await inApp(page, async ({ api, store }) => {
+      const backend = await import("/src/lib/backend.ts");
+      const fb = await import("/src/lib/firebase.ts");
+      const out = { configured: backend.isBackendConfigured(), firebase: fb.isFirebaseConfigured() };
+      if (!out.configured) return out;
+      await fb.getFirebaseAuth()?.signOut?.();
+      out.active = await backend.isBackendActive();
+      const consumed = [];
+      window.RadiusMeetBilling = {
+        purchase: async (pid) => ({ purchaseToken: "tok-out-" + pid, productId: pid }),
+        consume: async (tok) => { consumed.push(tok); },
+      };
+      const before = store.getWallet().credits;
+      out.res = await api.purchaseCredits({ data: { packId: "starter" } });
+      out.delta = store.getWallet().credits - before;
+      out.consumed = consumed;
+      out.pending = backend.readPendingPurchases().map((p) => p.purchaseToken);
+      delete window.RadiusMeetBilling;
+      return out;
+    });
+    await inApp(page, async ({ store }) => store.localSignOut());
+    await page.goto(`${BASE}/login`);
+    await page.getByText("RadiusMeet").first().waitFor();
+    const body = await page.locator("body").innerText();
+    if (r.firebase) assert(!/stays on this phone only/i.test(body), "login says 'phone only' while Firebase is configured");
+    else assert(!/Firebase is configured/i.test(body), "login says Firebase is configured in local mode");
+    if (!r.configured) return; // backend-off server: purchase part only runs on a backend-on server
+    assert(!r.active, "test expects a signed-out Firebase session");
+    assert(!r.res.ok && r.res.reason === "pending" && /sign in/i.test(r.res.message), "signed-out purchase must be pending + ask to sign in");
+    assert(r.delta === 0, `signed-out purchase granted ${r.delta} credits locally`);
+    assert(r.consumed.length === 0, "signed-out purchase was consumed");
+    assert(r.pending.includes("tok-out-radiusmeet_credits_starter"), "signed-out purchase not kept in the pending queue");
+  },
+
+  async paymentReview(page) {
+    // BUG-024: a refused purchase is never dropped: kept as needsReview, retried <= once/day,
+    // never consumed unless granted, shown to the admin. (Mocked Play bridge + mocked server.)
+    await freshUser(page, { email: "payrev@t.io", admin: true });
+    const r = await inApp(page, async ({ api, store }) => {
+      const backend = await import("/src/lib/backend.ts");
+      localStorage.removeItem("radiusmeet.pendingPurchases.v1");
+      const consumed = [];
+      window.RadiusMeetBilling = {
+        purchase: async () => { throw new Error("x"); },
+        consume: async (tok) => { consumed.push(tok); },
+        listUnconsumed: async () => [{ productId: "radiusmeet_credits_plus", purchaseToken: "tok-native-bad" }],
+      };
+      backend.addPendingPurchase({ productId: "radiusmeet_credits_starter", purchaseToken: "tok-denied" });
+      backend.addPendingPurchase({ productId: "radiusmeet_credits_starter", purchaseToken: "tok-ok" });
+      const sent = [];
+      const send = async (q) => {
+        sent.push(q.map((x) => x.purchaseToken));
+        return { wallet: store.getWallet(), results: q.map((x) => ({ productId: x.productId, status: x.purchaseToken === "tok-ok" ? "granted" : x.purchaseToken === "tok-denied" ? "permission-denied" : "invalid-argument" })) };
+      };
+      const t0 = Date.now();
+      await api.retryPendingPurchasesWith(send, t0);
+      const after1 = backend.readPendingPurchases();
+      await api.retryPendingPurchasesWith(send, t0 + 60_000); // same day: no retry
+      await api.retryPendingPurchasesWith(send, t0 + 25 * 3600_000); // next day: retried once
+      const after3 = backend.readPendingPurchases();
+      const dash = await api.getAdminDashboard();
+      delete window.RadiusMeetBilling;
+      return { sent, consumed, after1, after3, review: dash.ok ? dash.paymentsNeedingReview : null };
+    });
+    assert(r.consumed.length === 1 && r.consumed[0] === "tok-ok", "only granted purchases may be consumed: " + r.consumed);
+    const toks = r.after1.map((p) => p.purchaseToken).sort().join(",");
+    assert(toks === "tok-denied,tok-native-bad", "refused purchases must stay queued: " + toks);
+    assert(r.after1.every((p) => p.needsReview && p.reviewError && p.reviewAt), "refused purchases not marked needsReview");
+    assert(r.sent.length === 2, `needsReview purchases retried ${r.sent.length - 1} times in a day window (expected 1 retry next day)`);
+    assert(r.after3.length === 2 && r.after3.every((p) => p.needsReview), "needsReview purchases lost after retry");
+    assert(r.review && r.review.some((p) => p.id === "tok-denied" && /permission-denied/.test(p.error)), "admin does not see payments needing review");
+    await page.goto(`${BASE}/admin`);
+    await page.getByText(/Payments needing review \(2\)/).waitFor({ timeout: 15000 });
+  },
+
+  async earnings(page) {
+    // BUG-020: task 25 = payout method required, $20 minimum, 7-day auto-approve, per-spender breakdown.
+    await freshUser(page, { email: "woman@t.io", gender: "woman" });
+    const r = await inApp(page, async ({ api, store, economy }) => {
+      const B = economy.BATCH3;
+      const upi = { method: "upi", upiId: "e2e@upi" };
+      const welcome = store.getWallet().credits;
+      const early = await api.requestWithdraw(upi);
+      // Just under $20 must still be refused.
+      const minTokens = Math.ceil(B.withdrawMinUsd / B.tokenUsd);
+      store.addEarnings(minTokens - 2);
+      const under = await api.requestWithdraw(upi);
+      // Earnings that come from real spends (so the 7-day auto-check can match the records).
+      const me = store.getProfile().userId;
+      const KEY = "radiusmeet.local.v2";
+      const raw = JSON.parse(localStorage.getItem(KEY));
+      raw.earningsLedger[me] = [];
+      raw.spendLedger = raw.spendLedger || [];
+      const now = Date.now();
+      const spends = [
+        { id: "sp-a", spenderId: "man-a", tokens: 2000, share: 200, kind: "gift_tokens" },
+        { id: "sp-b", spenderId: "man-b", tokens: 1010, share: 101, kind: "video" },
+      ];
+      for (const sp of spends) {
+        raw.spendLedger.push({ ...sp, receiverId: me, receiverKind: "user", conversationId: "c-" + sp.id, at: now });
+        raw.earningsLedger[me].push({ amount: sp.share, at: now, reason: sp.kind, spendId: sp.id, fromId: sp.spenderId });
+      }
+      localStorage.setItem(KEY, JSON.stringify(raw));
+      const noMethod = await api.requestWithdraw();
+      const badUpi = await api.requestWithdraw({ method: "upi", upiId: "nope" });
+      const ok = await api.requestWithdraw(upi);
+      const dup = await api.requestWithdraw(upi);
+      const req = JSON.parse(localStorage.getItem(KEY)).withdrawRequests[0];
+      const tooSoon = store.autoCheckWithdraws(now + B.withdrawAutoApproveMs - 60000);
+      const moved = store.autoCheckWithdraws(now + B.withdrawAutoApproveMs + 60000);
+      const after = JSON.parse(localStorage.getItem(KEY)).withdrawRequests[0];
+      return { welcome, early, under, noMethod, badUpi, ok, dup, req, tooSoon, moved, after, E: economy.ECONOMY, B };
+    });
+    assert(r.welcome === r.E.womanWelcomeCredits, "woman welcome credits not granted");
+    assert(!r.early.ok, "withdraw with no earnings should fail");
+    assert(!r.under.ok && /Minimum withdraw is \$20/.test(r.under.message), "withdraw under $20 should fail: " + r.under.message);
+    assert(!r.noMethod.ok && /Choose how you want to be paid/.test(r.noMethod.message), "withdraw without payout method should fail");
+    assert(!r.badUpi.ok, "invalid UPI ID accepted");
+    assert(r.ok.ok, "withdraw at threshold failed: " + r.ok.message);
+    assert(!r.dup.ok, "duplicate pending withdraw allowed");
+    assert(r.req.payout?.method === "upi" && r.req.amountUsd >= r.B.withdrawMinUsd, "withdraw request missing payout/amount");
+    assert(r.tooSoon === 0, "auto-approve fired before 7 days");
+    assert(r.moved === 1 && r.after.status === "approved" && r.after.autoApproved, "7-day auto-approve did not approve matching records");
+  },
+
+  async admin(page) {
+    await freshUser(page, { email: "woman2@t.io", gender: "woman" });
+    await inApp(page, async ({ api, store, economy }) => {
+      // Earnings without matching spend records: the 7-day auto-check must leave it for the admin.
+      store.addEarnings(Math.ceil(economy.BATCH3.withdrawMinUsd / economy.BATCH3.tokenUsd) + 1);
+      const w = await api.requestWithdraw({ method: "paypal", email: "woman2@t.io" });
+      if (!w.ok) throw new Error("admin suite: withdraw request failed: " + w.message);
+      await api.contactSupport({ data: { body: "help e2e" } });
+    });
+    const denied = await inApp(page, async ({ api }) => api.getAdminDashboard());
+    assert(!denied.ok, "non-admin can open admin dashboard!");
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const r = await inApp(page, async ({ api, store, economy }) => {
+      const dash = await api.getAdminDashboard();
+      const req = dash.withdrawRequests[0];
+      const breakdown = req?.breakdown;
+      const autoMoved = store.autoCheckWithdraws(Date.now() + economy.BATCH3.withdrawAutoApproveMs + 60000);
+      const checked = (await api.getAdminDashboard()).withdrawRequests[0];
+      const before = store.getWallet(req.userId).credits;
+      const fulfil = await api.adminSetWithdraw({ data: { requestId: req.id, status: "credits_rewarded" } });
+      const again = await api.adminSetWithdraw({ data: { requestId: req.id, status: "paid" } });
+      const after = store.getWallet(req.userId).credits;
+      const grant = await api.adminGrantCredits({ data: { email: "woman2@t.io", amount: 10 } });
+      const neg = await api.adminGrantCredits({ data: { email: "woman2@t.io", amount: -999999 } });
+      const reply = await api.adminReplySupport({ data: { body: "hi", toEmail: "woman2@t.io" } });
+      const freeVideo = await api.startVideo({ data: { conversationId: "x" } });
+      const freeVoice = await api.startAudio({ data: { conversationId: "x" } });
+      return { dash, req, breakdown, autoMoved, checked, fulfil, again, reward: after - before, grant, neg, reply, freeVideo, freeVoice };
+    });
+    assert(r.dash.ok && r.dash.supportMessages.length > 0, "admin dashboard missing support messages");
+    assert(r.req && r.req.payout?.method === "paypal", "admin should see the payout method");
+    assert(Array.isArray(r.breakdown) && r.breakdown.length === 1 && r.breakdown[0].share > 0, "admin breakdown missing: " + JSON.stringify(r.breakdown));
+    assert(r.autoMoved === 0 && r.checked.status === "pending" && /don't match/.test(r.checked.fulfillNote || ""), "auto-check should leave unmatched records for the admin");
+    assert(r.fulfil.ok && r.reward > 0, "credit reward not granted");
+    assert(!r.again.ok, "withdraw request handled twice");
+    assert(r.grant.ok && !r.neg.ok, "admin grant credits checks failed");
+    assert(r.reply.ok, "admin support reply failed");
+    assert(r.freeVideo.ok && r.freeVideo.creditsCharged === 0, "admin video should be free");
+    assert(r.freeVoice.ok && r.freeVoice.creditsCharged === 0, "admin voice call should be free");
+  },
+
+  async isolation(page) {
+    // BUG-013: chats belong to one account; BUG-014: unlock counts as spent; BUG-015: incoming call skips the chat limit.
+    await page.evaluate(() => {
+      // An old ownerless chat from before the fix must be adopted by whoever is signed in.
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2") || "{}");
+      raw.conversations = [{ id: "legacy-conv", peerId: "legacy-peer", peerKind: "sample", lastBody: "", lastAt: new Date().toISOString() }];
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+    });
+    await freshUser(page, { email: "isoA@t.io" });
+    const a = await inApp(page, async ({ api, store }) => {
+      const legacy = store.listConversations().map((c) => c.id);
+      const d = await api.listDiscover();
+      const peer = d.people.find((p) => p.kind === "sample");
+      const { conversationId } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+      return { legacy, conversationId, peerId: peer.id };
+    });
+    assert(a.legacy.includes("legacy-conv"), "ownerless chat was not adopted by the signed-in account");
+    await freshUser(page, { email: "isoB@t.io" });
+    const b = await inApp(page, async ({ api, store, arg }) => {
+      const list = store.listConversations().map((c) => c.id);
+      const { conversationId } = await api.openChat({ data: { peerId: arg.peerId, peerKind: "sample" } });
+      return { list, conversationId, other: store.getConversation(arg.conversationId) };
+    }, a);
+    assert(b.list.length === 0, "account B sees account A's chats");
+    assert(b.conversationId !== a.conversationId, "account B reused account A's chat with the same peer");
+    assert(b.other === null, "account B can open account A's conversation");
+
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    await freshUser(page, { email: "isoC@t.io" });
+    const c = await inApp(page, async ({ api, store, economy }) => {
+      const E = economy.ECONOMY;
+      const out = {};
+      const d = await api.listDiscover();
+      const peer = d.people.find((p) => p.kind === "sample");
+      const { conversationId: conv } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+      for (let i = 0; i < E.freeReadsPerChat + 1; i++) await api.deliverSampleReply({ data: { conversationId: conv } });
+      const locked = (await api.getChat({ data: { conversationId: conv } })).messages.find((m) => m.locked);
+      store.addCredits(100);
+      const before = store.getWallet().creditsSpent;
+      out.unlock = await api.unlockChatMessage({ data: { messageId: locked.id } });
+      out.spentDelta = store.getWallet().creditsSpent - before;
+      out.cost = E.unlockMessageCredits;
+      return out;
+    });
+    assert(c.unlock.ok, "unlock with plan + credits failed");
+    assert(c.spentDelta === c.cost, `unlock should add ${c.cost} to creditsSpent, added ${c.spentDelta}`);
+    await freshUser(page, { email: "isoD@t.io" });
+    const dd = await inApp(page, async ({ api, store, economy }) => {
+      for (let i = 0; i < economy.ECONOMY.freeChatsOnSignup + 2 && store.canOpenNewChat().ok; i++) {
+        await api.openChat({ data: { peerId: "iso-limit-" + i, peerKind: "sample" } });
+      }
+      const blocked = await api.openChat({ data: { peerId: "caller-uid", peerKind: "user" } });
+      const accepted = await api.openChat({ data: { peerId: "caller-uid", peerKind: "user", incomingCall: true } });
+      localStorage.removeItem("radiusmeet.chatPaywall");
+      return { blocked, accepted };
+    });
+    assert(!dd.blocked.ok, "chat limit should block a normal new chat");
+    assert(dd.accepted.ok, "accepting an incoming call was blocked by the free chat limit");
+  },
+
+  async safety(page) {
+    // Task 6: report / block. Blocked = no messages, calls or gifts (either way); reports reach admin.
+    await freshUser(page, { email: "safeA@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(page, async ({ api, store, economy, arg }) => {
+      store.addCredits(100);
+      const out = {};
+      out.block = await api.blockPeer({ data: { conversationId: arg, blocked: true } });
+      out.state = await api.getSafetyState({ data: { conversationId: arg } });
+      const before = store.getWallet().credits;
+      out.msg = await api.sendMessage({ data: { conversationId: arg, body: "hi" } });
+      out.gift = await api.sendGift({ data: { conversationId: arg, giftId: economy.GIFT_PRESETS[0].id } });
+      out.video = await api.startVideo({ data: { conversationId: arg } });
+      out.voice = await api.startAudio({ data: { conversationId: arg } });
+      out.charged = before - store.getWallet().credits;
+      await api.blockPeer({ data: { conversationId: arg, blocked: false } });
+      out.msgAfter = await api.sendMessage({ data: { conversationId: arg, body: "hi again" } });
+      out.badReason = await api.reportPeer({ data: { conversationId: arg, reason: "nope", context: "chat" } });
+      out.report = await api.reportPeer({ data: { conversationId: arg, reason: "spam", details: "  sells stuff  ", context: "call" } });
+      return out;
+    }, conversationId);
+    assert(r.block.ok && r.state.blocked && r.state.blockedByMe, "block did not stick");
+    for (const k of ["msg", "gift", "video", "voice"]) assert(!r[k].ok && r[k].reason === "blocked", `${k} to a blocked person should fail with reason blocked`);
+    assert(r.charged === 0, "blocked actions must not charge credits");
+    assert(r.msgAfter.ok, "unblock did not restore messaging");
+    assert(!r.badReason.ok && r.report.ok, "report validation failed");
+
+    // Same-device member: B blocks A, so A can't message / call B either.
+    const aId = await inApp(page, async ({ store }) => store.getSessionUserId());
+    const bId = await freshUser(page, { email: "safeB@t.io", gender: "woman" });
+    await inApp(page, async ({ api, arg }) => {
+      const { conversationId } = await api.openChat({ data: { peerId: arg, peerKind: "user" } });
+      await api.blockPeer({ data: { conversationId, blocked: true } });
+    }, aId);
+    await freshUser(page, { email: "safeA@t.io" });
+    const rev = await inApp(page, async ({ api, store, arg }) => {
+      store.addCredits(50);
+      const { conversationId } = await api.openChat({ data: { peerId: arg, peerKind: "user" } });
+      return {
+        conversationId,
+        state: await api.getSafetyState({ data: { conversationId } }),
+        msg: await api.sendMessage({ data: { conversationId, body: "hey" } }),
+        call: await api.startAudio({ data: { conversationId } }),
+      };
+    }, bId);
+    assert(rev.state.blocked && !rev.state.blockedByMe, "blocked-by-peer not detected");
+    assert(!rev.msg.ok && !rev.call.ok, "a blocked person could still message / call");
+
+    // UI: report + block from the chat screen.
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    await page.getByPlaceholder("Message").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Report or block" }).click();
+    await page.getByLabel("Report reason").selectOption("harassment");
+    await page.getByPlaceholder("What happened? (optional)").fill("ui report e2e");
+    await page.getByRole("button", { name: "Send report" }).click();
+    await page.getByTestId("safety-done").waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: "Close" }).click();
+    await page.getByTestId("blocked-banner").waitFor({ timeout: 10000 });
+    assert(await page.getByRole("button", { name: "Send" }).isDisabled(), "Send should be disabled when blocked");
+    // Call screen has the button too.
+    await page.goto(`${BASE}/call/${rev.conversationId}?mode=audio`);
+    await page.getByRole("button", { name: "Report or block" }).waitFor({ timeout: 15000 });
+
+    // Admin sees the reports and can resolve one.
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const adm = await inApp(page, async ({ api }) => {
+      const d = await api.getAdminDashboard();
+      const ui = d.reports.find((x) => x.details === "ui report e2e");
+      const res = await api.adminSetReportStatus({ data: { reportId: ui.id, status: "resolved" } });
+      const d2 = await api.getAdminDashboard();
+      return { reports: d.reports, res, status: d2.reports.find((x) => x.id === ui.id).status };
+    });
+    assert(adm.reports.some((x) => x.reason === "spam" && x.details === "sells stuff" && x.context === "call"), "API report missing in admin");
+    assert(adm.reports.some((x) => x.reason === "harassment" && x.context === "chat"), "UI report missing in admin");
+    assert(adm.res.ok && adm.status === "resolved", "admin could not resolve a report");
+    await page.goto(`${BASE}/admin`);
+    await page.getByTestId("admin-reports").getByText("ui report e2e").waitFor({ timeout: 15000 });
+  },
+
+  async rating(page) {
+    // Task 7: 1-5 star call rating; admin sees low ratings.
+    await freshUser(page, { email: "rate@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(page, async ({ api, arg }) => ({
+      zero: await api.rateCall({ data: { conversationId: arg, stars: 0, kind: "video", durationSeconds: 60 } }),
+      six: await api.rateCall({ data: { conversationId: arg, stars: 6, kind: "video", durationSeconds: 60 } }),
+      low: await api.rateCall({ data: { conversationId: arg, stars: 1, comment: "rude e2e", kind: "audio", durationSeconds: 125 } }),
+      high: await api.rateCall({ data: { conversationId: arg, stars: 5, kind: "video", durationSeconds: 300 } }),
+    }), conversationId);
+    assert(!r.zero.ok && !r.six.ok, "stars outside 1-5 should be rejected");
+    assert(r.low.ok && r.high.ok, "valid ratings rejected");
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const d = await inApp(page, async ({ api }) => api.getAdminDashboard());
+    assert(d.lowRatings.some((x) => x.stars === 1 && x.comment === "rude e2e" && x.kind === "audio"), "1-star rating missing from low ratings");
+    assert(d.lowRatings.every((x) => x.stars <= 2), "low ratings list includes good ratings");
+    assert(d.ratingSummary.count >= 2, "rating summary count wrong");
+    await page.goto(`${BASE}/admin`);
+    await page.getByTestId("admin-low-ratings").getByText("rude e2e").waitFor({ timeout: 15000 });
+  },
+
+  async ui(page, ctx) {
+    await freshUser(page, { email: "ui@t.io" });
+    const routes = ["/discover", "/chats", "/wallet", "/me"];
+    for (const r of routes) {
+      ctx.errors.length = 0;
+      await page.goto(`${BASE}${r}`);
+      await page.waitForLoadState("networkidle").catch(() => {});
+      await page.waitForTimeout(800);
+      const text = (await page.locator("body").innerText()).trim();
+      await page.screenshot({ path: path.join(OUT, `route${r.replace(/\//g, "_")}.png`) });
+      assert(text.length > 20, `${r} rendered blank`);
+      assert(!/Lighting the room/.test(text) || text.length > 60, `${r} stuck on loading screen`);
+      assert(ctx.errors.length === 0, `${r} console errors: ${ctx.errors.join(" | ")}`);
+    }
+    await inApp(page, async ({ store }) => store.localSignOut());
+    await page.goto(`${BASE}/discover`);
+    await page.waitForURL(/\/login/, { timeout: 10000 });
+  },
+};
+
+// ---------- runner ----------
+const browser = await chromium.launch({
+  headless: !process.env.E2E_HEADED,
+  args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+});
+try {
+  const probe = await fetch(BASE).catch(() => null);
+  if (!probe) throw new Error(`App not reachable at ${BASE}. Start it with: npm run dev`);
+
+  for (const [name, fn] of Object.entries(suites)) {
+    if (ONLY && !ONLY.includes(name)) continue;
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, permissions: ["camera", "microphone"] });
+    const page = await context.newPage();
+    const ctx = { errors: [] };
+    page.on("pageerror", (e) => ctx.errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && ctx.errors.push(m.text()));
+    await page.goto(`${BASE}/login`);
+    await page.waitForLoadState("networkidle").catch(() => {});
+    const t0 = Date.now();
+    try {
+      const extra = await fn(page, ctx);
+      results.push({ suite: name, status: extra?.warning ? "warn" : "pass", ms: Date.now() - t0, note: extra?.warning });
+    } catch (e) {
+      const shot = path.join(OUT, `FAIL_${name}.png`);
+      await page.screenshot({ path: shot }).catch(() => {});
+      results.push({ suite: name, status: "fail", ms: Date.now() - t0, error: e.message, screenshot: shot });
+    }
+    await context.close();
+  }
+} finally {
+  await browser.close();
+}
+
+const icon = { pass: "PASS", fail: "FAIL", warn: "WARN" };
+for (const r of results) console.log(`${icon[r.status]}  ${r.suite.padEnd(9)} ${r.ms}ms ${r.error || r.note || ""}`);
+const failed = results.filter((r) => r.status === "fail").length;
+console.log(`\n${results.length - failed}/${results.length} suites passed`);
+fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify({ base: BASE, at: new Date().toISOString(), results }, null, 2));
+process.exit(failed ? 1 : 0);

@@ -1,17 +1,24 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppGate } from "@/components/app-gate";
+import { statusLabel } from "@/lib/presence";
 import { Portrait } from "@/components/portrait";
+import { SafetyMenu } from "@/components/safety-menu";
 import { ECONOMY, GIFT_PRESETS } from "@/lib/economy";
 import {
   deliverSampleReply,
   getChat,
+  getSafetyState,
   getSampleReplyTiming,
   sendGift,
+  sendGiftTokens,
+  badgeChip,
   sendMessage,
+  startAudio,
   startVideo,
   unlockChatMessage,
+  watchRemoteChat,
 } from "@/lib/local-api";
 
 export const Route = createFileRoute("/chats/$id")({
@@ -33,6 +40,30 @@ function Thread() {
     queryKey: ["chat", id],
     queryFn: () => getChat({ data: { conversationId: id } }),
   });
+  const safetyQ = useQuery({
+    queryKey: ["safety", id],
+    queryFn: () => getSafetyState({ data: { conversationId: id } }),
+  });
+  const isBlocked = Boolean(safetyQ.data?.blocked);
+  const isMemberChat = q.data?.peerKind === "user";
+  // Real members: live Firestore listener for this chat (BUG-017).
+  useEffect(() => {
+    if (!isMemberChat) return;
+    return watchRemoteChat(id, () => {
+      void qc.invalidateQueries({ queryKey: ["chat", id] });
+      void qc.invalidateQueries({ queryKey: ["inbox"] });
+    });
+  }, [id, isMemberChat, qc]);
+  const [blockedNote, setBlockedNote] = useState(false);
+  /** Blocked people can't message, call or gift: show a note instead of the wallet. */
+  const onFail = (res: { reason?: string }) => {
+    if (res.reason === "blocked") {
+      setBlockedNote(true);
+      void qc.invalidateQueries({ queryKey: ["safety", id] });
+      return;
+    }
+    void navigate({ to: "/wallet" });
+  };
 
   const refresh = async () => {
     await qc.invalidateQueries({ queryKey: ["chat", id] });
@@ -44,7 +75,7 @@ function Thread() {
     mutationFn: () => sendMessage({ data: { conversationId: id, body: text } }),
     onSuccess: async (res) => {
       if (res.ok === false) {
-        void navigate({ to: "/wallet" });
+        onFail(res);
         return;
       }
       setText("");
@@ -70,9 +101,24 @@ function Thread() {
     mutationFn: (giftId: string) => sendGift({ data: { conversationId: id, giftId } }),
     onSuccess: async (res) => {
       if (!res.ok) {
-        void navigate({ to: "/wallet" });
+        onFail(res);
         return;
       }
+      setShowGifts(false);
+      await refresh();
+    },
+  });
+
+  const [tokenNote, setTokenNote] = useState<string | null>(null);
+  const giftTokens = useMutation({
+    mutationFn: (tokens: number) => sendGiftTokens({ data: { conversationId: id, tokens } }),
+    onSuccess: async (res) => {
+      if (!res.ok) {
+        if (res.reason === "blocked") onFail(res);
+        else setTokenNote(res.message ?? "Could not send tokens");
+        return;
+      }
+      setTokenNote(null);
       setShowGifts(false);
       await refresh();
     },
@@ -95,10 +141,21 @@ function Thread() {
     mutationFn: () => startVideo({ data: { conversationId: id } }),
     onSuccess: (res) => {
       if (!res.ok) {
-        void navigate({ to: "/wallet" });
+        onFail(res);
         return;
       }
       void navigate({ to: "/call/$id", params: { id } });
+    },
+  });
+
+  const voice = useMutation({
+    mutationFn: () => startAudio({ data: { conversationId: id } }),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        onFail(res);
+        return;
+      }
+      void navigate({ to: "/call/$id", params: { id }, search: { mode: "audio" } });
     },
   });
 
@@ -118,24 +175,61 @@ function Thread() {
           <p className="font-medium">
             {data.peer.name}, {data.peer.age}
           </p>
-          <p className="text-xs text-muted">
+          <p className="text-xs text-muted" data-testid="peer-presence">
             {data.peer.sample
               ? data.peer.online
                 ? "Online · nearby"
                 : "Offline · may reply in a few minutes"
-              : "Member"}
+              : data.peer.online
+                ? "Online"
+                : "Offline"}
+            {statusLabel(data.peer.status) ? ` · ${statusLabel(data.peer.status)}` : ""}
+            {badgeChip(data.peer.badge, data.peer.star) ? (
+              <span data-testid="chat-badge"> · {badgeChip(data.peer.badge, data.peer.star)}</span>
+            ) : null}
           </p>
         </div>
+        <SafetyMenu conversationId={id} peerName={data.peer.name} context="chat" />
         <button
           className="rounded-full border border-border px-3 py-1.5 text-xs"
-          disabled={video.isPending}
+          disabled={voice.isPending || isBlocked}
+          onClick={() => voice.mutate()}
+          aria-label="Voice call"
+        >
+          Voice
+        </button>
+        <button
+          className="rounded-full border border-border px-3 py-1.5 text-xs"
+          disabled={video.isPending || isBlocked}
           onClick={() => video.mutate()}
         >
           Video
         </button>
       </div>
 
-      {/* TEMP (quick publish): text chat is free — no free-sends / paywall banners. */}
+      {isBlocked || blockedNote ? (
+        <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="blocked-banner">
+          {safetyQ.data?.blockedByMe
+            ? `You blocked ${data.peer.name}. Unblock from the ⚑ menu to message, call or send gifts.`
+            : "You can't message, call or send gifts to this person."}
+        </p>
+      ) : null}
+
+      {/* Free-sends / paywall banners only when the chat paywall switch is on (economy.ts). */}
+      {!data.wallet.chat_paywall || data.wallet.has_plan ? null : data.wallet.free_sends_left <= 0 ? (
+        <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
+          Today's free messages are used up ({data.wallet.free_sends_per_day} a day, back at midnight). Buy{" "}
+          <Link to="/wallet" className="text-gold underline">
+            Starter
+          </Link>{" "}
+          or use credits to keep chatting.
+        </p>
+      ) : data.wallet.free_sends_left < 100 ? (
+        <p className="mt-3 rounded-2xl border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
+          {data.wallet.free_sends_left} free message{data.wallet.free_sends_left === 1 ? "" : "s"} left today · first{" "}
+          {data.wallet.free_reads_per_chat} replies free to read
+        </p>
+      ) : null}
 
       <div className="mt-4 min-h-0 flex-1 space-y-2 overflow-y-auto">
         {data.messages.map((m) =>
@@ -198,13 +292,34 @@ function Thread() {
               disabled={gift.isPending}
               onClick={() => gift.mutate(g.id)}
             >
-              {g.emoji} {g.label} · {costs.sendGift} cr
+              {g.emoji} {g.label} · {data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
             </button>
           ))}
+          {data.wallet.can_gift_tokens ? (
+            <div className="flex w-full flex-wrap items-center gap-2" data-testid="gift-tokens">
+              <span className="text-xs text-muted">Gift tokens:</span>
+              {costs.giftTokenAmounts.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  data-tokens={n}
+                  className="rounded-2xl border border-gold/50 bg-surface px-3 py-1.5 text-xs"
+                  disabled={giftTokens.isPending}
+                  onClick={() => giftTokens.mutate(n)}
+                >
+                  🪙 {n}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {tokenNote ? <p className="w-full text-xs text-gold">{tokenNote}</p> : null}
           <button type="button" className="text-xs text-muted" onClick={() => setShowGifts(false)}>
             Cancel
           </button>
         </div>
+      ) : null}
+      {data.wallet.woman_reply_free && data.wallet.chat_paywall ? (
+        <p className="mt-1 text-[11px] text-muted" data-testid="reply-free">Replying to him is free for you.</p>
       ) : null}
 
       <form
@@ -218,6 +333,7 @@ function Thread() {
         <button
           type="button"
           className="rounded-full border border-border px-3 text-sm"
+          disabled={isBlocked}
           onClick={() => setShowGifts(true)}
         >
           🎁
@@ -225,19 +341,25 @@ function Thread() {
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Message"
+          placeholder={
+            !data.wallet.chat_paywall || data.wallet.has_plan || data.wallet.free_sends_left >= 100
+              ? "Message"
+              : data.wallet.free_sends_left > 0
+                ? `Message (${data.wallet.free_sends_left} free left today)`
+                : `Message (${costs.sendMessage} credit)`
+          }
           className="min-w-0 flex-1 rounded-full border border-border bg-surface px-4 py-2 text-sm"
         />
         <button
           type="submit"
-          disabled={send.isPending || !text.trim()}
+          disabled={send.isPending || !text.trim() || isBlocked}
           className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
         >
           Send
         </button>
       </form>
       <p className="pb-2 text-[10px] text-muted">
-        Video: {ECONOMY.videoCallStartCredits} credits to place a call · per-minute rates when both sides are live.
+        Voice: {ECONOMY.audioCallStartCredits} credits to call, {ECONOMY.audioCreditsPerMinute}/min · Video: {ECONOMY.videoCallStartCredits} credits to place a call · per-minute rates when both sides are live.
         See Wallet for terms.
       </p>
     </div>

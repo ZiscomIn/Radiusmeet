@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql } from "@/lib/db";
+import { ECONOMY } from "@/lib/economy";
 
 export const PACKS = [
   { id: "starter", name: "Starter", credits: 40, cents: 499, blurb: "A handful of extra texts" },
@@ -9,7 +10,6 @@ export const PACKS = [
   { id: "night", name: "Night", credits: 300, cents: 1999, blurb: "For people who stay up talking" },
 ] as const;
 
-export const VIDEO_COST = 25;
 export const EXTRA_TEXT_COST = 1;
 
 const genderZ = z.enum(["woman", "man", "nonbinary"]);
@@ -50,6 +50,7 @@ const DUMMY_PROFILES: Array<{
   bio: string;
   hue: number;
   tagline: string;
+  area?: string;
 }> = [
   { id: "d-01", display_name: "Aisha", age: 23, gender: "woman", bio: "Coffee, sketchbooks, and long evening walks.", hue: 18, tagline: "Quiet corners" },
   { id: "d-02", display_name: "Rohan", age: 27, gender: "man", bio: "Software by day, cricket on Sundays.", hue: 205, tagline: "Weekend pitch" },
@@ -272,7 +273,7 @@ export const listDiscover = createServerFn({ method: "GET" })
           distanceKm: range.distanceKm,
         };
       })
-      .filter(Boolean);
+      .filter((p): p is NonNullable<typeof p> => p !== null);
 
     // Offline dummies: show ~20 random people "around" the user's area
     // so the feed never feels empty and gives hope of activity nearby.
@@ -307,7 +308,7 @@ export const listDiscover = createServerFn({ method: "GET" })
         hue: s.hue,
         tagline: s.tagline,
         photo: null as string | null,
-        area: myArea || s.area,
+        area: myArea || s.area || "",
         distanceLabel: capped < 1 ? "Under 1 km" : `About ${capped} km away`,
         distanceKm: capped,
       };
@@ -491,10 +492,10 @@ export const startVideo = createServerFn({ method: "POST" })
     if (!conv) throw new Error("Chat not found");
     await ensureWallet(sql, context.userId);
     const [wallet] = await sql<{ credits: number }>`select credits from wallets where user_id = ${context.userId}`;
-    if (!wallet || wallet.credits < VIDEO_COST) {
+    if (!wallet || wallet.credits < ECONOMY.videoCallStartCredits) {
       return { ok: false as const, reason: "paywall" as const, credits: wallet?.credits ?? 0 };
     }
-    await sql`update wallets set credits = credits - ${VIDEO_COST} where user_id = ${context.userId}`;
+    await sql`update wallets set credits = credits - ${ECONOMY.videoCallStartCredits} where user_id = ${context.userId}`;
     return { ok: true as const };
   });
 

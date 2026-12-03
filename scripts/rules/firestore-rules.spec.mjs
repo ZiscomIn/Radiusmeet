@@ -1,0 +1,302 @@
+/**
+ * Firestore security rules tests (task 7e). Runs against the local Firestore emulator:
+ *   npm run test:rules
+ * (scripts/test-rules.mjs starts the emulator with firebase-tools and runs this file.)
+ * Uses a "demo-" project id, so nothing ever touches the real Firebase project.
+ */
+import { after, before, beforeEach, describe, test } from "node:test";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+} from "@firebase/rules-unit-testing";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel } from "firebase/firestore";
+
+// Denied writes are expected in these tests; keep the output readable.
+setLogLevel("silent");
+
+const PROJECT = "demo-radiusmeet";
+const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+
+let env;
+const A = "uidA";
+const B = "uidB";
+const C = "uidC";
+const D = "uidD";
+const PAIR = [A, B].sort();
+const CONV = PAIR.join("_");
+
+const db = (uid, claims) => (uid ? env.authenticatedContext(uid, claims).firestore() : env.unauthenticatedContext().firestore());
+const seed = (fn) => env.withSecurityRulesDisabled((ctx) => fn(ctx.firestore()));
+
+function sendBatch(fdb, me, peer, msg = {}) {
+  const members = [me, peer].sort();
+  const id = members.join("_");
+  const b = writeBatch(fdb);
+  b.set(
+    doc(fdb, "conversations", id),
+    { members, lastBody: "hi", lastAt: Date.now(), lastSender: me, unread: { [peer]: increment(1), [me]: 0 } },
+    { merge: true },
+  );
+  b.set(doc(fdb, "conversations", id, "messages", msg.id ?? "m1"), {
+    senderUid: msg.senderUid ?? me,
+    body: msg.body ?? "hello",
+    kind: msg.kind ?? "text",
+    payload: msg.payload ?? null,
+    createdAt: Date.now(),
+  });
+  return b.commit();
+}
+
+const profile = (uid, extra = {}) => ({
+  userId: uid, email: `${uid}@t.io`, displayName: uid, age: 25, gender: "woman", seeking: "men",
+  bio: "", photoData: null, area: "X", lat: null, lng: null, searchRadiusKm: 50, updatedAt: 1, ...extra,
+});
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: PROJECT,
+    firestore: { host, port: Number(port), rules: fs.readFileSync(path.resolve("firestore.rules"), "utf8") },
+  });
+});
+after(async () => env?.cleanup());
+beforeEach(async () => {
+  await env.clearFirestore();
+  // Task 20: chats/calls need the two profiles; A and C are men, B and D are women.
+  await seed(async (f) => {
+    await setDoc(doc(f, "profiles", A), profile(A, { gender: "man", seeking: "women" }));
+    await setDoc(doc(f, "profiles", B), profile(B));
+    await setDoc(doc(f, "profiles", C), profile(C, { gender: "man", seeking: "women" }));
+    await setDoc(doc(f, "profiles", D), profile(D));
+  });
+});
+
+describe("profiles", () => {
+  test("owner can write, others can't, signed-out can't read", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
+    await assertFails(setDoc(doc(db(B), "profiles", A), profile(A)));
+    await assertSucceeds(getDoc(doc(db(B), "profiles", A)));
+    await assertFails(getDoc(doc(db(null), "profiles", A)));
+  });
+  test("can't make yourself admin", async () => {
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { isAdmin: true })));
+    await assertSucceeds(setDoc(doc(db(A, { admin: true }), "profiles", A), profile(A, { isAdmin: true })));
+  });
+  test("presence + status (tasks 7d, 13)", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: Date.now(), status: "looking" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { status: "invisible" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: "now" }));
+    await assertFails(updateDoc(doc(db(B), "profiles", A), { lastActiveAt: Date.now() }));
+  });
+});
+
+describe("money data is server-only", () => {
+  test("wallets / purchases / withdraw / support can't be written by clients", async () => {
+    await assertFails(setDoc(doc(db(A), "wallets", A), { credits: 99999 }));
+    await assertFails(setDoc(doc(db(A), "wallets", A, "ledger", "x"), { amount: 1 }));
+    await assertFails(setDoc(doc(db(A), "purchases", "p"), { uid: A }));
+    await assertFails(setDoc(doc(db(A), "withdrawRequests", "w"), { userId: A }));
+    await assertFails(setDoc(doc(db(A), "supportThreads", A), { x: 1 }));
+  });
+  test("own wallet readable, other wallet not; admin reads all", async () => {
+    await seed((f) => setDoc(doc(f, "wallets", A), { credits: 5 }));
+    await assertSucceeds(getDoc(doc(db(A), "wallets", A)));
+    await assertFails(getDoc(doc(db(B), "wallets", A)));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "wallets", A)));
+  });
+});
+
+describe("conversations + messages (BUG-017)", () => {
+  test("members can send and read; others can't read", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await assertSucceeds(getDoc(doc(db(B), "conversations", CONV)));
+    await assertSucceeds(getDoc(doc(db(B), "conversations", CONV, "messages", "m1")));
+    await assertFails(getDoc(doc(db(C), "conversations", CONV)));
+    await assertFails(getDoc(doc(db(C), "conversations", CONV, "messages", "m1")));
+  });
+  test("sender must be the signed-in user", async () => {
+    await assertFails(sendBatch(db(A), A, B, { senderUid: B }));
+  });
+  test("outsider can't write into someone else's conversation", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    const f = db(C);
+    await assertFails(setDoc(doc(f, "conversations", CONV, "messages", "x"), {
+      senderUid: C, body: "spam", kind: "text", payload: null, createdAt: Date.now(),
+    }));
+  });
+  test("message size cap and kinds", async () => {
+    await assertFails(sendBatch(db(A), A, B, { body: "x".repeat(2001) }));
+    await assertFails(sendBatch(db(A), A, B, { kind: "photo" }));
+    await assertSucceeds(sendBatch(db(A), A, B, { kind: "gift", body: "Rose", payload: "rose" }));
+  });
+  test("messages can't be edited or deleted", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    const ref = doc(db(A), "conversations", CONV, "messages", "m1");
+    await assertFails(updateDoc(ref, { body: "changed" }));
+    await assertFails(deleteDoc(ref));
+  });
+  test("refused when blocked, either way", async () => {
+    await seed((f) => setDoc(doc(f, "blocks", B, "blocked", A), { by: B, peer: A, blockedAt: 1 }));
+    await assertFails(sendBatch(db(A), A, B));
+    await assertFails(sendBatch(db(B), B, A, { id: "m2" }));
+  });
+  test("mark read: only my own unread counter", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await assertSucceeds(updateDoc(doc(db(B), "conversations", CONV), { [`unread.${B}`]: 0 }));
+    await assertFails(updateDoc(doc(db(B), "conversations", CONV), { [`unread.${A}`]: 5 }));
+  });
+});
+
+describe("blocks", () => {
+  test("blocker owns the list; blocked person can read the doc about them", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "blocks", A, "blocked", B), { by: A, peer: B, blockedAt: 1 }));
+    await assertFails(setDoc(doc(db(C), "blocks", A, "blocked", C), { by: C, peer: C, blockedAt: 1 }));
+    await assertSucceeds(getDoc(doc(db(B), "blocks", A, "blocked", B)));
+    await assertFails(getDoc(doc(db(C), "blocks", A, "blocked", B)));
+    await assertFails(deleteDoc(doc(db(B), "blocks", A, "blocked", B)));
+    await assertSucceeds(deleteDoc(doc(db(A), "blocks", A, "blocked", B)));
+  });
+});
+
+describe("reports + call ratings", () => {
+  const report = (uid, extra = {}) => ({
+    reporterUid: uid, peerId: B, reason: "spam", details: "x", status: "open", createdAt: 1, ...extra,
+  });
+  test("anyone signed in can report; only admin reads / resolves", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "reports", "r1"), report(A)));
+    await assertFails(setDoc(doc(db(A), "reports", "r2"), report(B)));
+    await assertFails(setDoc(doc(db(A), "reports", "r3"), report(A, { reason: "boring" })));
+    await assertFails(setDoc(doc(db(A), "reports", "r4"), report(A, { details: "x".repeat(1001) })));
+    await assertFails(getDoc(doc(db(A), "reports", "r1")));
+    const admin = db(C, { admin: true });
+    await assertSucceeds(getDoc(doc(admin, "reports", "r1")));
+    await assertSucceeds(updateDoc(doc(admin, "reports", "r1"), { status: "resolved" }));
+    await assertFails(updateDoc(doc(admin, "reports", "r1"), { details: "edited" }));
+  });
+  test("call ratings: 1-5 stars, rater = me, admin-only read", async () => {
+    const r = (extra = {}) => ({ raterUid: A, stars: 4, comment: "", createdAt: 1, ...extra });
+    await assertSucceeds(addDoc(collection(db(A), "callRatings"), r()));
+    await assertFails(addDoc(collection(db(A), "callRatings"), r({ stars: 6 })));
+    await assertFails(addDoc(collection(db(A), "callRatings"), r({ raterUid: B })));
+    await assertSucceeds(setDoc(doc(db(A), "callRatings", "k"), r()));
+    await assertFails(getDoc(doc(db(A), "callRatings", "k")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "callRatings", "k")));
+  });
+});
+
+describe("calls (WebRTC signaling)", () => {
+  const call = (extra = {}) => ({ callerUid: A, calleeUid: B, callerName: "A", kind: "video", status: "ringing", ...extra });
+  test("caller creates, both read, outsiders can't", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertFails(setDoc(doc(db(A), "calls", "c2"), call({ callerUid: C })));
+    await assertFails(setDoc(doc(db(A), "calls", "c3"), call({ kind: "screen" })));
+    await assertSucceeds(getDoc(doc(db(B), "calls", "c1")));
+    await assertFails(getDoc(doc(db(C), "calls", "c1")));
+  });
+  test("callee answers; nobody swaps the people on the call", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertSucceeds(updateDoc(doc(db(B), "calls", "c1"), { status: "answered" }));
+    await assertFails(updateDoc(doc(db(B), "calls", "c1"), { calleeUid: C }));
+    await assertFails(updateDoc(doc(db(C), "calls", "c1"), { status: "ended" }));
+  });
+  test("ICE candidates: only people on the call", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertSucceeds(addDoc(collection(db(A), "calls", "c1", "callerCandidates"), { c: 1 }));
+    await assertFails(addDoc(collection(db(C), "calls", "c1", "callerCandidates"), { c: 1 }));
+    await assertFails(addDoc(collection(db(A), "calls", "c1", "otherSide"), { c: 1 }));
+  });
+  test("no calls when blocked, either way", async () => {
+    await seed((f) => setDoc(doc(f, "blocks", B, "blocked", A), { by: B, peer: A, blockedAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertFails(setDoc(doc(db(B), "calls", "c2"), call({ callerUid: B, calleeUid: A })));
+  });
+});
+
+describe("batch 3: men <-> women only (task 20)", () => {
+  test("man-man and woman-woman chats are refused, man-woman works", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await assertFails(sendBatch(db(A), A, C));
+    await assertFails(sendBatch(db(B), B, D));
+  });
+  test("same-side calls are refused", async () => {
+    const call = (callee) => ({ callerUid: A, calleeUid: callee, callerName: "A", kind: "audio", status: "ringing" });
+    await assertSucceeds(setDoc(doc(db(A), "calls", "k1"), call(B)));
+    await assertFails(setDoc(doc(db(A), "calls", "k2"), call(C)));
+  });
+  test("no chat with someone without a profile", async () => {
+    await assertFails(sendBatch(db(A), A, "uidNobody"));
+  });
+  test("a gift sent into an existing man-man conversation is refused", async () => {
+    const id = [A, C].sort().join("_");
+    await seed((f) => setDoc(doc(f, "conversations", id), { members: [A, C].sort(), lastBody: "", lastAt: 1, lastSender: A, unread: {} }));
+    await assertFails(sendBatch(db(A), A, C, { kind: "gift", body: "Rose", payload: "rose" }));
+  });
+});
+
+describe("batch 3: admin-only profile fields (tasks 27-29)", () => {
+  test("owner can't give themselves Star, unban, or clear a selfie warning", async () => {
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { star: true }));
+    await assertFails(setDoc(doc(db("uidNew"), "profiles", "uidNew"), profile("uidNew", { banned: false })));
+    await seed((f) => updateDoc(doc(f, "profiles", B), { banned: true, selfieReview: "warned", selfieWarnAt: 1 }));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { banned: false }));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { selfieReview: "ok" }));
+    await assertSucceeds(updateDoc(doc(db(B), "profiles", B), { bio: "still fine" }));
+  });
+  test("admin may change only the admin fields", async () => {
+    const admin = db(C, { admin: true });
+    await assertSucceeds(updateDoc(doc(admin, "profiles", B), { star: true }));
+    await assertSucceeds(updateDoc(doc(admin, "profiles", B), { banned: true, bannedReason: "x" }));
+    await assertFails(updateDoc(doc(admin, "profiles", B), { bio: "edited by admin" }));
+  });
+  test("badge values", async () => {
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { badge: "gold" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { badge: "platinum" }));
+  });
+  test("admin block-from-users: admin writes it, the user can't lift it", async () => {
+    const admin = db(C, { admin: true });
+    await assertSucceeds(setDoc(doc(admin, "blocks", B, "blocked", A), { by: "admin", peer: A, blockedAt: 1 }));
+    await assertFails(deleteDoc(doc(db(B), "blocks", B, "blocked", A)));
+    await assertFails(sendBatch(db(A), A, B));
+    await assertFails(setDoc(doc(db(D), "blocks", D, "blocked", A), { by: "admin", peer: A, blockedAt: 1 }));
+  });
+});
+
+describe("batch 3: spend ledger (task 24)", () => {
+  const row = (extra = {}) => ({ spenderUid: A, receiverUid: B, kind: "gift", tokens: 8, share: 0.8, createdAt: 1, ...extra });
+  test("spender creates; receiver reads but can't write; others can't read", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "spendLedger", "e1"), row()));
+    await assertSucceeds(getDoc(doc(db(B), "spendLedger", "e1")));
+    await assertFails(getDoc(doc(db(C), "spendLedger", "e1")));
+    await assertFails(updateDoc(doc(db(B), "spendLedger", "e1"), { tokens: 999 }));
+    await assertFails(deleteDoc(doc(db(B), "spendLedger", "e1")));
+    await assertFails(setDoc(doc(db(B), "spendLedger", "e2"), row()));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "spendLedger", "e1")));
+  });
+  test("share can't be more than 10%, kinds and sizes are checked", async () => {
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e3"), row({ share: 5 })));
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e4"), row({ kind: "bonus" })));
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e5"), row({ tokens: 0 })));
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e6"), row({ receiverUid: A })));
+  });
+});
+
+describe("batch 3: selfies (task 29)", () => {
+  const img = "data:image/jpeg;base64,AAAA";
+  test("owner writes a camera image; only owner and admin read", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "selfies", A), { data: img, pose: "Touch your nose", at: 1 }));
+    await assertFails(setDoc(doc(db(A), "selfies", A), { data: "https://x/y.png", pose: "p", at: 1 }));
+    await assertFails(setDoc(doc(db(B), "selfies", A), { data: img, pose: "p", at: 1 }));
+    await assertFails(getDoc(doc(db(B), "selfies", A)));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "selfies", A)));
+  });
+});
+
+describe("everything else is closed", () => {
+  test("unknown collections", async () => {
+    await assertFails(setDoc(doc(db(A), "anything", "x"), { a: 1 }));
+    await assertFails(getDoc(doc(db(A, { admin: true }), "anything", "x")));
+  });
+});

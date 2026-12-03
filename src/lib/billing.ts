@@ -57,7 +57,6 @@ export const CREDIT_PACKS: CreditPack[] = [
   },
 ];
 
-export const VIDEO_COST_CREDITS = 25;
 export const EXTRA_TEXT_COST_CREDITS = 1;
 
 export type PurchaseResult =
@@ -67,27 +66,41 @@ export type PurchaseResult =
       creditsGranted: number;
       /** play = real Play Billing; sandbox = preview / web */
       source: "play" | "sandbox";
-      /** Play purchase token when real (verify on backend if you add one later) */
+      /** Play purchase token when real (verified by the backend when it is on) */
       purchaseToken?: string;
+      /** Play product id (for server verification) */
+      productId?: string;
     }
   | { ok: false; reason: "cancelled" | "unavailable" | "error" | "unknown_pack"; message?: string };
 
-/** Detect Capacitor / Android Play Billing bridge if you inject one later */
-function getNativeBilling():
-  | {
-      purchase: (productId: string) => Promise<{
-        purchaseToken: string;
-        productId: string;
-      }>;
-    }
-  | null {
+/**
+ * Android bridge contract (android-bridge/BillingBridge.kt):
+ *  - purchase(productId) -> { purchaseToken, productId, orderId? }   (does NOT consume)
+ *  - consume(purchaseToken) -> void        called by the app only AFTER credits were granted
+ *  - listUnconsumed() -> [{ purchaseToken, productId }]   paid but not yet consumed (for retry)
+ */
+export type NativeBilling = {
+  purchase: (productId: string) => Promise<{ purchaseToken: string; productId: string; orderId?: string }>;
+  consume?: (purchaseToken: string) => Promise<unknown>;
+  listUnconsumed?: () => Promise<Array<{ purchaseToken: string; productId: string }>>;
+};
+
+export function getNativeBilling(): NativeBilling | null {
   if (typeof window === "undefined") return null;
-  const w = window as unknown as {
-    RadiusMeetBilling?: {
-      purchase: (productId: string) => Promise<{ purchaseToken: string; productId: string }>;
-    };
-  };
+  const w = window as unknown as { RadiusMeetBilling?: NativeBilling };
   return w.RadiusMeetBilling ?? null;
+}
+
+/** Consume a Play purchase after the credits were granted. Errors are swallowed (retry later). */
+export async function consumeNativePurchase(purchaseToken: string): Promise<boolean> {
+  const native = getNativeBilling();
+  if (!native?.consume) return false;
+  try {
+    await native.consume(purchaseToken);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function isNativePlayBillingAvailable(): boolean {
@@ -113,6 +126,7 @@ export async function purchasePack(packId: PackId): Promise<PurchaseResult> {
         creditsGranted: pack.credits,
         source: "play",
         purchaseToken: result.purchaseToken,
+        productId: result.productId || pack.playProductId,
       };
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);

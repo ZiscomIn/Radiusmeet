@@ -10,7 +10,11 @@ export default defineConfig({
     port: 8080,
   },
   plugins: [
-    tanstackStart(),
+    tanstackStart({
+      spa: {
+        enabled: true,
+      },
+    }),
     react(),
     tailwindcss(),
   ],

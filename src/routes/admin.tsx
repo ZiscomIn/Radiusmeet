@@ -8,11 +8,13 @@ import {
   adminReopenSupportTicket,
   adminReplySupport,
   adminSetPayoutPaypal,
+  adminSetReportStatus,
   adminSetWithdraw,
   getAdminDashboard,
   getMe,
 } from "@/lib/local-api";
 import { PAYOUT_PAYPAL_EMAIL } from "@/lib/admin";
+import { SafetyAdmin, WithdrawAdmin } from "@/components/admin-batch3";
 
 export const Route = createFileRoute("/admin")({
   component: () => (
@@ -160,7 +162,10 @@ function AdminPage() {
   }
 
   const d = dash.data?.ok ? dash.data : null;
+  const reports = d?.reports ?? [];
+  const lowRatings = d?.lowRatings ?? [];
   const supportMsgs = d?.supportMessages ?? [];
+  const reviewPays = d?.paymentsNeedingReview ?? [];
 
   return (
     <div className="px-5 pb-10">
@@ -253,56 +258,12 @@ function AdminPage() {
         </p>
       </section>
 
-      {/* Withdrawals */}
-      <section className="mt-6">
-        <h2 className="text-lg font-medium text-gold">Pending reward requests</h2>
-        <p className="text-xs text-muted">
-          Women collect points only. You release cash outside the app or grant in-app credits. User purchases stay
-          with the platform (Play → your bank).
-        </p>
-        <ul className="mt-3 space-y-2">
-          {!d?.withdrawRequests?.filter((r) => r.status === "pending").length ? (
-            <li className="text-sm text-muted">No pending requests</li>
-          ) : null}
-          {d?.withdrawRequests
-            ?.filter((r) => r.status === "pending")
-            .map((r) => (
-              <li key={r.id} className="rounded-2xl border border-border bg-surface p-4 text-sm">
-                <p className="font-medium">
-                  {r.displayName} · ${r.amountUsd}
-                </p>
-                <p className="text-muted">
-                  {r.email} · {r.phone}
-                </p>
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="rounded-full bg-primary px-3 py-1 text-xs text-primary-fg"
-                    onClick={() => setStatus.mutate({ requestId: r.id, status: "paid" })}
-                  >
-                    Mark cash paid
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded-full border border-gold px-3 py-1 text-xs text-gold"
-                    onClick={() => setStatus.mutate({ requestId: r.id, status: "credits_rewarded" })}
-                  >
-                    Grant credit reward
-                  </button>
-                  <button
-                    type="button"
-                    className="rounded-full border border-border px-3 py-1 text-xs"
-                    onClick={() => setStatus.mutate({ requestId: r.id, status: "rejected" })}
-                  >
-                    Reject
-                  </button>
-                </div>
-              </li>
-            ))}
-        </ul>
-      </section>
+      {/* Withdrawals (task 25) + safety / selfie / Star (tasks 27-29) */}
+      <WithdrawAdmin requests={(d?.withdrawRequests ?? []) as never[]} onNote={setNote} />
+      {d && "flagged" in d ? (
+        <SafetyAdmin flagged={d.flagged} selfies={d.selfieReviews} users={d.users as never[]} onNote={setNote} />
+      ) : null}
 
-      
       {/* Support inbox — threads + popup */}
       <section className="mt-8">
         <h2 className="text-lg font-medium text-gold">Support inbox</h2>
@@ -433,6 +394,94 @@ function AdminPage() {
           </div>
         </div>
       ) : null}
+
+      {/* BUG-024: paid purchases the server refused; kept and tracked, never dropped */}
+      <section className="mt-8" data-testid="admin-payments-review">
+        <h2 className="text-lg font-medium text-gold">Payments needing review ({reviewPays.length})</h2>
+        {reviewPays.length === 0 ? (
+          <p className="mt-2 text-sm text-muted">No payments need review.</p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {reviewPays.map((p) => (
+              <li key={p.source + p.id} className="rounded-xl border border-white/10 p-3 text-sm">
+                <div className="font-medium">{p.productId}</div>
+                <div className="text-muted break-all">
+                  {p.source === "device" ? "This device" : "Server"} · {p.error || "unknown"} ·{" "}
+                  {p.at ? new Date(p.at).toLocaleString() : ""}
+                </div>
+                <div className="text-xs text-muted break-all">{p.id.slice(0, 24)}…</div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Reports from the report / block button (task 6) */}
+      <section className="mt-8" data-testid="admin-reports">
+        <h2 className="text-lg font-medium text-gold">
+          Reports ({reports.filter((r) => r.status === "open").length} open)
+        </h2>
+        {reports.length === 0 ? (
+          <p className="mt-2 text-sm text-muted">No reports.</p>
+        ) : (
+          <ul className="mt-2 space-y-2">
+            {reports.map((r) => (
+              <li key={r.id} className="rounded-2xl border border-border bg-surface p-3 text-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-medium">
+                    {r.peerName} <span className="text-xs text-muted">({r.peerKind} · {r.peerId.slice(0, 10)})</span>
+                  </p>
+                  <span className={`text-xs ${r.status === "open" ? "text-primary" : "text-muted"}`}>{r.status}</span>
+                </div>
+                <p className="mt-1 text-xs text-muted">
+                  {r.reason} · from {r.context} · by {r.reporterName} {r.reporterEmail ? `<${r.reporterEmail}>` : ""} ·{" "}
+                  {new Date(r.createdAt).toLocaleString()}
+                </p>
+                {r.details ? <p className="mt-1 whitespace-pre-wrap">{r.details}</p> : null}
+                <button
+                  type="button"
+                  className="mt-2 rounded-full border border-border px-3 py-1 text-xs"
+                  onClick={() =>
+                    void adminSetReportStatus({
+                      data: { reportId: r.id, status: r.status === "open" ? "resolved" : "open" },
+                    }).then(() => qc.invalidateQueries({ queryKey: ["admin-dash"] }))
+                  }
+                >
+                  {r.status === "open" ? "Mark resolved" : "Reopen"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Low call ratings (task 7) */}
+      <section className="mt-8" data-testid="admin-low-ratings">
+        <h2 className="text-lg font-medium text-gold">Low call ratings</h2>
+        <p className="mt-1 text-xs text-muted">
+          {d?.ratingSummary.count
+            ? `${d.ratingSummary.count} ratings · average ${d.ratingSummary.average?.toFixed(1)} ★`
+            : "No call ratings yet."}{" "}
+          Showing 1–2 stars.
+        </p>
+        {lowRatings.length === 0 ? null : (
+          <ul className="mt-2 space-y-2">
+            {lowRatings.map((r) => (
+              <li key={r.id} className="rounded-2xl border border-border bg-surface p-3 text-sm">
+                <p>
+                  <span className="text-gold">{"★".repeat(r.stars)}</span>
+                  <span className="text-muted">{"★".repeat(5 - r.stars)}</span> · {r.peerName} ·{" "}
+                  {r.kind === "audio" ? "voice" : "video"} · {Math.round(r.durationSeconds / 60)} min
+                </p>
+                <p className="mt-1 text-xs text-muted">
+                  by {r.raterName} · {new Date(r.createdAt).toLocaleString()}
+                </p>
+                {r.comment ? <p className="mt-1 whitespace-pre-wrap">{r.comment}</p> : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section className="mt-8">
         <h2 className="text-lg font-medium text-gold">Top spenders</h2>
