@@ -47,7 +47,11 @@ function Inbox() {
                     {c.unread}
                   </span>
                 ) : null}
-                {c.peer_online == null ? null : (
+                {c.peer_demo ? (
+                  <span data-testid="inbox-demo-label" className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold text-muted uppercase">
+                    Demo profile
+                  </span>
+                ) : c.peer_online == null ? null : (
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
                     c.peer_online

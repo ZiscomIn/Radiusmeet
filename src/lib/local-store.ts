@@ -83,6 +83,8 @@ export type LocalWallet = {
   creditsPurchased: number;
   /** One-time woman welcome pack already applied */
   womanBonusGranted?: boolean;
+  /** Task 50: founding member welcome credits given (once). */
+  foundingBonusGranted?: boolean;
 };
 
 export type EarningsEntry = {
@@ -229,6 +231,11 @@ type Store = {
   dailyRewards: Record<string, { lastDay: string; streak: number }>;
   /** Task 28: person id -> user ids the admin blocked them from. */
   adminBlocks: Record<string, string[]>;
+  /**
+   * Task 50: founding members. userId -> member number (1..limit), or null when the account was
+   * checked after the limit was reached. Kept outside the profile so a profile edit can't change it.
+   */
+  founding?: Record<string, { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server" }>;
 };
 
 export type SpendKind = "text" | "unlock_text" | "unlock_gift" | "unlock_photo" | "gift" | "gift_tokens" | "call_connect" | "call_minute";
@@ -279,6 +286,7 @@ function emptyStore(): Store {
     spendLedger: [],
     dailyRewards: {},
     adminBlocks: {},
+    founding: {},
   };
 }
 
@@ -666,6 +674,8 @@ export function spendCredits(
   const profile = s.profiles[id];
   if (profile?.isAdmin) return { ok: true, wallet: { ...w } };
   if (w.credits < amount) return { ok: false, reason: "paywall", wallet: { ...w } };
+  // Task 50: never spend credits on a demo profile (the API refuses these first; this is the backstop).
+  if (meta?.conversationId && isDemoConv(s, meta.conversationId)) return { ok: false, reason: "paywall", wallet: { ...w } };
   w.credits -= amount;
   w.creditsSpent = (w.creditsSpent || 0) + amount;
   s.wallets[id] = w;
@@ -673,6 +683,17 @@ export function spendCredits(
   write(s);
   notifySpend(amount, meta?.reason ?? "spend", meta?.ref);
   return { ok: true, wallet: { ...w } };
+}
+
+// ---------- Task 50: demo (sample) profiles never cost or earn anything ----------
+
+function isDemoConv(s: Store, conversationId: string): boolean {
+  return s.conversations.find((c) => c.id === conversationId)?.peerKind === "sample";
+}
+
+/** Is this chat with a demo profile? Demo chats are free: no paid texts, unlocks, gifts or calls. */
+export function isDemoConversation(conversationId: string): boolean {
+  return isDemoConv(read(), conversationId);
 }
 
 /** Count my text sends in a conversation. */
@@ -699,7 +720,8 @@ export function countMySendsToday(kind: MessageKind = "text", now = new Date()):
   const s = read();
   const me = s.sessionUserId;
   if (!me) return 0;
-  const mine = new Set(s.conversations.filter((c) => c.ownerId === me).map((c) => c.id));
+  // Demo chats are free and don't use up the daily free messages (task 50).
+  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample").map((c) => c.id));
   return s.messages.filter(
     (m) => mine.has(m.conversationId) && m.sender === "me" && (m.kind ?? "text") === kind && sameLocalDay(m.createdAt, now),
   ).length;
@@ -743,6 +765,7 @@ export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
   if (!id) return false;
   const w = ensureWallet(s, id);
   if (w.hasPlan || s.profiles[id]?.isAdmin) return true;
+  if (isDemoConv(s, conversationId)) return true;
   if (womanReplyIsFree(s, id, conversationId)) return true;
   return countPeerTexts(conversationId) < ECONOMY.freeReadsPerChat;
 }
@@ -760,6 +783,8 @@ export function spendForSendText(conversationId: string):
   if (!id) return { ok: false, reason: "paywall" };
   const w = ensureWallet(s, id);
   if (s.profiles[id]?.isAdmin) return { ok: true, freeLeft: 9999 };
+  // Task 50: texting a demo profile is always free and doesn't count.
+  if (isDemoConv(s, conversationId)) return { ok: true, freeLeft: freeSendsLeft() };
   // Task 22: a woman never pays to reply to a man who is chatting with her.
   if (womanReplyIsFree(s, id, conversationId)) return { ok: true, freeLeft: 9999 };
 
@@ -792,7 +817,7 @@ export function canOpenNewChat():
   if (!id) return { ok: false, reason: "chat_limit" };
   const w = ensureWallet(s, id);
   if (w.hasPlan || s.profiles[id]?.isAdmin) return { ok: true };
-  if (s.conversations.filter((c) => c.ownerId === id).length >= ECONOMY.freeChatsOnSignup) {
+  if (s.conversations.filter((c) => c.ownerId === id && c.peerKind !== "sample").length >= ECONOMY.freeChatsOnSignup) {
     return { ok: false, reason: "chat_limit" };
   }
   return { ok: true };
@@ -1159,8 +1184,9 @@ export function openLocalChat(
     (c) => c.ownerId === id && c.peerId === peerId && c.peerKind === peerKind,
   );
   if (existing) return existing.id;
-  // New conversation — enforce free chat limit (skipped when accepting a call someone else started)
-  if (!opts?.bypassLimit) {
+  // New conversation — enforce free chat limit (skipped when accepting a call someone else started,
+  // and for demo profiles, which are always free: task 50)
+  if (!opts?.bypassLimit && peerKind !== "sample") {
     const gate = canOpenNewChat();
     if (!gate.ok) throw new Error("CHAT_LIMIT");
   }
@@ -1313,6 +1339,12 @@ export function unlockMessage(messageId: number):
   const msg = s.messages.find((m) => m.id === messageId);
   if (!msg) return { ok: false, reason: "not_found" };
   if (!msg.locked) return { ok: true };
+  // Task 50: nothing in a demo chat is ever paid for.
+  if (isDemoConv(s, msg.conversationId)) {
+    msg.locked = false;
+    write(s);
+    return { ok: true };
+  }
 
   // Paywall off: text messages unlock for free. Gifts / photos still require plan + credits.
   const kind = msg.kind ?? "text";
@@ -1464,7 +1496,7 @@ export function setLedgerListener(fn: LedgerListener | null) {
  */
 function recordSpend(s: Store, spenderId: string, conversationId: string, kind: SpendKind, tokens: number) {
   const conv = s.conversations.find((c) => c.id === conversationId);
-  if (!conv || tokens <= 0 || s.profiles[spenderId]?.isAdmin) return;
+  if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin) return;
   const receiver = conv.peerKind === "user" ? s.profiles[conv.peerId] : undefined;
   const spender = s.profiles[spenderId];
   const earns =
@@ -1854,4 +1886,55 @@ export function listMySupportMessages(): SupportMessage[] {
   const s = read();
   const id = s.sessionUserId;
   return s.supportMessages.filter((m) => m.userId === id).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+// ---------- Task 50: founding members ----------
+
+/** Founding member info for an account (null = not checked yet). */
+export function getFounding(userId?: string): { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server" } | null {
+  const s = read();
+  const id = userId ?? s.sessionUserId;
+  return id ? (s.founding?.[id] ?? null) : null;
+}
+
+/** How many founding places this device has handed out (local mode count). */
+export function localFoundingCount(): number {
+  return Object.values(read().founding ?? {}).filter((f) => f.source === "device" && f.n != null).length;
+}
+
+/**
+ * Record the founding result for the signed-in account (once) and give the welcome credits
+ * when it got a place. `n` = member number, or null when the limit was already reached.
+ */
+export function recordFounding(n: number | null, city: string, source: "device" | "server"):
+  { granted: boolean; n: number | null } {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return { granted: false, n: null };
+  if (!s.founding) s.founding = {};
+  const prev = s.founding[id];
+  if (prev) return { granted: false, n: prev.n };
+  s.founding[id] = { n, city, welcomeSeen: n == null, source };
+  let granted = false;
+  if (n != null) {
+    const w = ensureWallet(s, id);
+    if (!w.foundingBonusGranted) {
+      w.credits += ECONOMY.foundingMemberCredits;
+      w.foundingBonusGranted = true;
+      s.wallets[id] = w;
+      granted = true;
+    }
+  }
+  write(s);
+  return { granted, n };
+}
+
+/** The one-time "You're one of the first members" message was shown. */
+export function markFoundingWelcomeSeen() {
+  const s = read();
+  const id = s.sessionUserId;
+  const f = id ? s.founding?.[id] : null;
+  if (!f) return;
+  f.welcomeSeen = true;
+  write(s);
 }

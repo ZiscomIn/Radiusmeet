@@ -219,6 +219,15 @@ function Me() {
                   {badgeChip(p.badge, p.star)}
                 </span>
               ) : null}
+              {p.founding_member != null ? (
+                <span
+                  data-testid="founding-badge"
+                  title={`Founding member #${p.founding_member}`}
+                  className="ml-2 rounded-full border border-gold/60 px-2 py-0.5 text-xs text-gold"
+                >
+                  🌱 Founding member
+                </span>
+              ) : null}
             </p>
             <p className="text-muted">
               {p.gender} · looking for {p.seeking}

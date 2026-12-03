@@ -319,6 +319,45 @@ describe("batch 3: selfies (task 29)", () => {
   });
 });
 
+describe("task 50: founding members counter", () => {
+  const claim = (fdb, uid, n, count = n) => {
+    const b = writeBatch(fdb);
+    b.set(doc(fdb, "meta", "founding"), { count });
+    b.set(doc(fdb, "foundingMembers", uid), { n, createdAt: 1 });
+    return b.commit();
+  };
+  test("first and next members take one place each, with matching numbers", async () => {
+    await assertSucceeds(claim(db(A), A, 1));
+    await assertSucceeds(claim(db(B), B, 2));
+    await assertSucceeds(getDoc(doc(db(C), "meta", "founding")));
+    await assertSucceeds(getDoc(doc(db(C), "foundingMembers", A)));
+    await assertFails(getDoc(doc(db(null), "meta", "founding")));
+  });
+  test("no skipping, no second place, no editing, no place for someone else", async () => {
+    await assertFails(claim(db(A), A, 5)); // must start at 1
+    await assertSucceeds(claim(db(A), A, 1));
+    await assertFails(claim(db(A), A, 2)); // already has a place
+    await assertFails(claim(db(B), B, 3)); // skips a number
+    await assertFails(claim(db(B), B, 2, 3)); // counter and number differ
+    await assertFails(claim(db(B), C, 2)); // for another user
+    await assertFails(setDoc(doc(db(B), "meta", "founding"), { count: 2 })); // counter alone
+    await assertFails(setDoc(doc(db(B), "foundingMembers", B), { n: 2, createdAt: 1 })); // row alone
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { n: 7 }));
+    await assertFails(deleteDoc(doc(db(A), "foundingMembers", A)));
+    await assertFails(deleteDoc(doc(db(A), "meta", "founding")));
+  });
+  test("needs a profile and stops at 500", async () => {
+    await assertFails(claim(db("noProfile"), "noProfile", 1));
+    await seed(async (f) => setDoc(doc(f, "meta", "founding"), { count: 500 }));
+    await assertFails(claim(db(A), A, 501));
+  });
+  test("Founding member profile flag only with a place", async () => {
+    await assertFails(updateDoc(doc(db(C), "profiles", C), { foundingMember: true }));
+    await assertSucceeds(claim(db(C), C, 1));
+    await assertSucceeds(updateDoc(doc(db(C), "profiles", C), { foundingMember: true }));
+  });
+});
+
 describe("everything else is closed", () => {
   test("unknown collections", async () => {
     await assertFails(setDoc(doc(db(A), "anything", "x"), { a: 1 }));

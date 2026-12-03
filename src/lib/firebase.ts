@@ -35,6 +35,7 @@ import {
   getDocs,
   limit,
   orderBy,
+  runTransaction,
   type Firestore,
 } from "firebase/firestore";
 
@@ -110,6 +111,8 @@ export type FirebaseProfile = {
   lastActiveAt?: number;
   /** available | looking | busy | away (task 13) */
   status?: string;
+  /** Task 50: one of the first members (rules: only with a foundingMembers/{uid} row). */
+  foundingMember?: boolean;
   updatedAt: number;
 };
 
@@ -227,6 +230,34 @@ export async function updateMyFirebaseProfile(fields: {
     // not-found: profile not created yet (setup unfinished). Anything else: try again next heartbeat.
     if ((e as { code?: string })?.code !== "not-found") throw e;
   }
+}
+
+/**
+ * Task 50: take a founding member place (server-side count, free Spark plan: a Firestore counter
+ * the rules only let grow by one, together with my own foundingMembers/{uid} row).
+ * Returns my member number, null when all places are taken, or throws (try again later).
+ */
+export async function claimFirebaseFoundingPlace(maxPlaces: number): Promise<number | null> {
+  const firestore = getFirebaseDb();
+  const uid = getFirebaseCurrentUser()?.uid;
+  if (!firestore || !uid) throw new Error("not signed in");
+  const counterRef = doc(firestore, "meta", "founding");
+  const mineRef = doc(firestore, "foundingMembers", uid);
+  const n = await runTransaction(firestore, async (tx) => {
+    const mine = await tx.get(mineRef);
+    if (mine.exists()) return Number(mine.get("n"));
+    const counter = await tx.get(counterRef);
+    const count = counter.exists() ? Number(counter.get("count") ?? 0) : 0;
+    if (count >= maxPlaces) return null;
+    tx.set(counterRef, { count: count + 1 });
+    tx.set(mineRef, { n: count + 1, createdAt: Date.now() });
+    return count + 1;
+  });
+  if (n != null) {
+    // Shown to others as a badge; the rules allow it only with a foundingMembers row.
+    await updateDoc(doc(firestore, PROFILES, uid), { foundingMember: true }).catch(() => undefined);
+  }
+  return n;
 }
 
 export async function getFirebaseProfile(userId: string): Promise<FirebaseProfile | null> {

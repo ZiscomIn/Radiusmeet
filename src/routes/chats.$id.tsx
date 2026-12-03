@@ -62,6 +62,7 @@ function Thread() {
       void qc.invalidateQueries({ queryKey: ["safety", id] });
       return;
     }
+    if (res.reason === "demo") return; // task 50: never send anyone to the wallet over a demo profile
     void navigate({ to: "/wallet" });
   };
 
@@ -177,12 +178,18 @@ function Thread() {
         <div className="min-w-0 flex-1">
           <p className="font-medium">
             {data.peer.name}, {data.peer.age}
+            {data.peer.sample ? (
+              <span
+                data-testid="chat-demo-label"
+                className="ml-2 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg uppercase"
+              >
+                Demo profile
+              </span>
+            ) : null}
           </p>
           <p className="text-xs text-muted" data-testid="peer-presence">
             {data.peer.sample
-              ? data.peer.online
-                ? "Online · nearby"
-                : "Offline · may reply in a few minutes"
+              ? "Not a real person · scripted replies · free chat"
               : data.peer.online
                 ? "Online"
                 : "Offline"}
@@ -193,6 +200,8 @@ function Thread() {
           </p>
         </div>
         <SafetyMenu conversationId={id} peerName={data.peer.name} context="chat" />
+        {data.wallet.demo ? null : (
+        <>
         <button
           className="rounded-full border border-border px-3 py-1.5 text-xs"
           disabled={voice.isPending || isBlocked}
@@ -208,6 +217,8 @@ function Thread() {
         >
           Video
         </button>
+        </>
+        )}
       </div>
 
       {isBlocked || blockedNote ? (
@@ -333,14 +344,16 @@ function Thread() {
           send.mutate();
         }}
       >
-        <button
-          type="button"
-          className="rounded-full border border-border px-3 text-sm"
-          disabled={isBlocked}
-          onClick={() => setShowGifts(true)}
-        >
-          🎁
-        </button>
+        {data.wallet.demo ? null : (
+          <button
+            type="button"
+            className="rounded-full border border-border px-3 text-sm"
+            disabled={isBlocked}
+            onClick={() => setShowGifts(true)}
+          >
+            🎁
+          </button>
+        )}
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -361,10 +374,16 @@ function Thread() {
           Send
         </button>
       </form>
+      {data.wallet.demo ? (
+        <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
+          Demo profile: chatting is free. Calls and gifts are only for real members.
+        </p>
+      ) : (
       <p className="pb-2 text-[10px] text-muted">
         Voice: {ECONOMY.audioCallStartCredits} credits to call, {ECONOMY.audioCreditsPerMinute}/min · Video: {ECONOMY.videoCallStartCredits} credits to place a call · per-minute rates when both sides are live.
         See Wallet for terms.
       </p>
+      )}
     </div>
   );
 }

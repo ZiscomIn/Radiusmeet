@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
-import { badgeChip, listDiscover, openChat, refreshMyArea, setDiscoverRadius } from "@/lib/local-api";
+import { badgeChip, dismissFoundingWelcome, getMe, listDiscover, openChat, refreshMyArea, setDiscoverRadius } from "@/lib/local-api";
 import { getLocationConsent, RADIUS_CHOICES, setLocationConsent, WIDEN_TO_KM, type RadiusChoice } from "@/lib/geo";
 import { statusLabel } from "@/lib/presence";
 
@@ -19,6 +19,8 @@ function Discover() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["discover"], queryFn: () => listDiscover() });
+  const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
+  const welcome = meQ.data?.founding_welcome ?? null;
   const [i, setI] = useState(0);
   const [consent, setConsent] = useState(() => getLocationConsent());
   const [locMsg, setLocMsg] = useState<string | null>(null);
@@ -115,6 +117,26 @@ function Discover() {
           {radiusMsg}
         </p>
       ) : null}
+      {welcome ? (
+        <div data-testid="founding-welcome" className="mt-2 rounded-2xl border border-gold/50 bg-gold/10 px-3 py-2 text-xs">
+          <p className="font-semibold text-fg">
+            You're one of the first members{welcome.city ? ` in ${welcome.city}` : ""} 🎉
+          </p>
+          <p className="mt-1 text-muted">
+            Thanks for joining early. You get the Founding member badge and {welcome.credits} free credits.
+          </p>
+          <button
+            type="button"
+            className="mt-2 rounded-full bg-primary px-3 py-1 text-primary-fg"
+            onClick={() => {
+              dismissFoundingWelcome();
+              void qc.invalidateQueries({ queryKey: ["me"] });
+            }}
+          >
+            Thanks!
+          </button>
+        </div>
+      ) : null}
       {consent === null && !q.isPending && !q.data?.hasLocation ? (
         <div data-testid="location-ask" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs">
           <p className="text-fg">
@@ -159,6 +181,11 @@ function Discover() {
         </p>
       ) : null}
 
+      {!q.isPending && onlineCount === 0 && offlineCount === 0 && (q.data?.demoCount ?? 0) > 0 ? (
+        <p data-testid="demo-only" className="mt-1 text-xs text-muted">
+          No members here yet · showing demo profiles until real people join
+        </p>
+      ) : null}
       {q.isPending ? <p className="mt-10 text-muted">Looking around…</p> : null}
       {!q.isPending && !person ? (
         <p className="mt-10 text-muted">
@@ -172,13 +199,20 @@ function Discover() {
             <Portrait name={person.name} photo={person.photo} hue={person.hue} />
             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg to-transparent p-5">
               <div className="mb-1 flex items-center gap-2">
-                {person.online ? (
+                {person.demo ? (
+                  <span
+                    data-testid="demo-label"
+                    className="rounded-full border border-border bg-bg/80 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg uppercase"
+                  >
+                    Demo profile
+                  </span>
+                ) : person.online ? (
                   <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-emerald-400 uppercase">
                     Online
                   </span>
                 ) : (
                   <span className="rounded-full bg-muted/30 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-muted uppercase">
-                    {person.kind === "user" ? "Offline" : "Nearby"}
+                    Offline
                   </span>
                 )}
                 {statusLabel(person.status) ? (
@@ -201,6 +235,11 @@ function Discover() {
                     {badgeChip(person.badge, person.star)}
                   </span>
                 ) : null}
+                {person.founding ? (
+                  <span data-testid="discover-founding" className="rounded-full bg-gold/20 px-2 py-0.5 text-[10px] font-semibold text-gold">
+                    🌱 Founding member
+                  </span>
+                ) : null}
               </div>
               <p className="font-display text-3xl">
                 {person.name}, {person.age}
@@ -217,8 +256,8 @@ function Discover() {
                 </p>
               ) : null}
               {person.kind === "sample" ? (
-                <p className="mt-1 text-xs tracking-wide text-muted uppercase">
-                  Offline profile · say hi anytime
+                <p data-testid="demo-note" className="mt-1 text-xs text-muted">
+                  Demo profile: not a real person. Shown while few people are nearby; chat is free, no calls or gifts.
                 </p>
               ) : (
                 <p className="mt-1 text-xs tracking-wide text-muted uppercase">Signed-in member</p>

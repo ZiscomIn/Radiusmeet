@@ -5,18 +5,17 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-03 (run 17, Task 48: R8 minify + mapping, foreground purchase reconcile, vc13)
-Browser + APK/AAB inspection only; nothing installed on the phone. A real Play purchase on the minified build can't be proven here.
+## Last run: 2026-12-04 (run 18, Task 50: demo profile labels/free-only + Founding member)
+Browser + emulator only; nothing installed on the phone. Real Firestore counter under concurrency on production not proven.
 | Area | Result | Notes |
 |---|---|---|
-| proguard-rules.pro vs classes | PASS | covers Capacitor core/plugins (annotations), app.radiusmeet.android.**, @JavascriptInterface, billingclient. No npm Capacitor plugins (capacitor.plugins.json is []) |
-| minified APK (dexdump) | PASS | BillingBridge, JsBridge, MainActivity, com.getcapacitor Plugin/Bridge/BridgeActivity/PluginCall/MessageHandler, BillingClient all present; JsBridge.purchase/consume/listUnconsumed keep their names and the @JavascriptInterface annotation |
-| vc13 .aab mapping | PASS | BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map (8.5 MB) |
-| foreground reconcile (onAppForegroundWith) | PASS | 30 s throttle covered in e2e; only runs when the native bridge is present |
-| full e2e (23 suites) | PASS | 23/23 |
-| e2e:backend | PASS | 23/23 |
-| test:rules | PASS | 34 pass, 0 fail |
-| typecheck (tsc --noEmit) | PASS | |
+| demo suite | PASS | labels, never online, gifts/calls/gift tokens refused "demo", no spend/earnings rows, /call/<demo> blocked, auto-hide |
+| founding suite | PASS | 20 credits once, welcome card once, chip, admins/banned skipped |
+| break-it (code review) | PASS | recordFounding returns early on 2nd call + wallet.foundingBonusGranted; rules: counter +1 only with own new row, <=500, foundingMember true needs foundingMembers/{uid} |
+| full e2e (25 suites) | PASS | 25/25 |
+| e2e:backend | PASS | 25/25 |
+| test:rules | PASS | all pass |
+| typecheck | PASS | tsc clean |
 
 ## Previous run: 2026-12-03 (run 15, task 47 Forgot password)
 Browser only, Firebase reset endpoint mocked (no real emails sent).

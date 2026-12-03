@@ -45,6 +45,11 @@ import {
   setSpendListener,
   setWalletFromServer,
   setLocalAdminFlag,
+  isDemoConversation,
+  getFounding,
+  localFoundingCount,
+  recordFounding,
+  markFoundingWelcomeSeen,
   type Gender,
   type Seeking,
   addLocalCallRating,
@@ -159,6 +164,7 @@ import {
   listFirebaseProfilesByScope,
   saveFirebaseProfile,
   needsEmailVerification,
+  claimFirebaseFoundingPlace,
 } from "@/lib/firebase";
 export { recheckEmailVerified, resendVerificationEmail } from "@/lib/firebase";
 import {
@@ -553,6 +559,7 @@ export async function getMe() {
     enforceSelfieDeadlines();
     profile = getProfile();
   }
+  if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
   const daily = profile && !profile.banned && !isBackendConfigured() ? claimDailyReward() : null;
   if (daily?.granted) lastDailyReward = daily;
   const wallet = getWallet();
@@ -597,7 +604,9 @@ export async function getMe() {
       has_selfie: Boolean(profile.selfie),
       selfie_review: profile.selfieReview ?? null,
       selfie_warn_at: profile.selfieWarnAt ?? null,
+      founding_member: getFounding(profile.userId)?.n ?? null,
     },
+    founding_welcome: foundingWelcome(),
     daily_reward: { ...getDailyRewardState(), justGranted: lastDailyReward },
     needs_email_verification: await needsEmailVerification().catch(() => false),
     wallet: {
@@ -611,6 +620,48 @@ export async function getMe() {
       eligible_usd: tokensToUsd(getEligibleEarnings(profile.userId)),
     },
   };
+}
+
+// ---------- Task 50: founding members ----------
+
+let foundingInFlight: Promise<void> | null = null;
+/**
+ * Once per account: the first ECONOMY.foundingMemberLimit real members get a member number, the
+ * "Founding member" badge and ECONOMY.foundingMemberCredits free credits. Backend on and signed in
+ * to Firebase: counted on the server (Firestore counter). Otherwise: counted on this device.
+ */
+async function checkFounding(profile: { userId: string; area?: string; geohash?: string | null }) {
+  if (getFounding(profile.userId)) return;
+  if (foundingInFlight) return foundingInFlight;
+  foundingInFlight = (async () => {
+    const city = profile.area?.trim() || (profile.geohash ? nearestCity(profile.geohash)?.name : "") || "";
+    const limit = ECONOMY.foundingMemberLimit;
+    if (await isBackendActive()) {
+      try {
+        recordFounding(await claimFirebaseFoundingPlace(limit), city, "server");
+      } catch (e) {
+        console.warn("Founding member check failed (will retry):", e);
+      }
+      return;
+    }
+    const used = localFoundingCount();
+    recordFounding(used < limit ? used + 1 : null, city, "device");
+  })().finally(() => {
+    foundingInFlight = null;
+  });
+  return foundingInFlight;
+}
+
+/** The one-time welcome for a new founding member (null once seen). */
+function foundingWelcome(): { city: string; n: number; credits: number } | null {
+  const f = getFounding();
+  if (!f || f.n == null || f.welcomeSeen) return null;
+  return { city: f.city, n: f.n, credits: ECONOMY.foundingMemberCredits };
+}
+
+export function dismissFoundingWelcome() {
+  markFoundingWelcomeSeen();
+  return { ok: true as const };
 }
 
 let lastDailyReward: { tokens: number; streak: number; bonus: boolean } | null = null;
@@ -767,13 +818,6 @@ export async function setMyStatus(args: { data: { status: UserStatus } }) {
   return { ok: true as const, status: args.data.status };
 }
 
-/** Sample profiles: stable status for the ones that appear online. */
-function sampleStatus(peerId: string): UserStatus | null {
-  if (!isSampleOnline(peerId)) return null;
-  const seed = peerId.split("").reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7);
-  return (["available", "looking", "looking", "busy"] as const)[Math.abs(seed) % 4]!;
-}
-
 /** Online + status of a real member: same-device profile, else their Firestore profile. */
 async function memberPresence(peerId: string): Promise<{ online: boolean; status: UserStatus | null }> {
   let last = getProfile(peerId)?.lastActiveAt;
@@ -907,6 +951,7 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     radius: 50 as RadiusChoice,
     onlineCount: 0,
     offlineCount: 0,
+    demoCount: 0,
     hasLocation: false,
     canWorldwide: false,
     suggestWiden: false,
@@ -979,6 +1024,10 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     distanceKm: number | null;
     badge: SpenderBadge | null;
     star: boolean;
+    /** Task 50: a sample profile, labelled "Demo profile" (free only, never earns). */
+    demo: boolean;
+    /** Task 50: one of the first members. */
+    founding: boolean;
   };
 
   // --- Live Firebase users (real people) ---
@@ -1026,6 +1075,8 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
           distanceKm: place.km,
           badge: (["bronze", "silver", "gold", "diamond"] as const).find((b) => b === (p as { badge?: string }).badge) ?? null,
           star: Boolean((p as { star?: boolean }).star),
+          demo: false,
+          founding: Boolean((p as { foundingMember?: boolean }).foundingMember),
         });
       }
     } catch (err) {
@@ -1058,10 +1109,15 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
       distanceKm: place.km,
       badge: p.isAdmin ? null : getBadge(p.userId).badge,
       star: Boolean(p.star),
+      demo: false,
+      founding: getFounding(p.userId)?.n != null,
     });
   }
 
-  // --- Offline sample profiles, each at a stable fake distance ---
+  // --- Demo (sample) profiles, each at a stable fake distance (task 50) ---
+  // Clearly labelled "Demo profile", never shown as online, and left out as soon as any real
+  // person is in this search.
+  const members = [...live, ...localOthers];
   const seed = normalizeArea(myArea)
     .split("")
     .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
@@ -1071,16 +1127,16 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     const hb = (b.id.charCodeAt(2) * 17 + seed) % 997;
     return ha - hb;
   });
-  const samples: Person[] = shuffled
+  const samples: Person[] = (members.length > 0 ? [] : shuffled)
     .slice(0, 20)
     .map((s) => ({ s, km: sampleDistanceKm(s.id) }))
     .filter(({ km }) => typeof radius !== "number" || km <= radius)
     .map(({ s, km }) => ({
       id: s.id,
       kind: "sample" as const,
-      online: isSampleOnline(s.id),
+      online: false,
       lastActiveAt: 0,
-      status: sampleStatus(s.id),
+      status: null,
       name: s.display_name,
       age: s.age,
       gender: s.gender,
@@ -1093,25 +1149,26 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
       distanceKm: km,
       badge: null,
       star: false,
+      demo: true,
+      founding: false,
     }));
 
   // Order: online first, then recently active. Star / Diamond first inside each (task 27).
   const rank = (p: Person) => (p.star ? 2 : p.badge === "diamond" ? 1 : 0);
   const byActivity = (a: Person, b: Person) => rank(b) - rank(a) || b.lastActiveAt - a.lastActiveAt;
-  const members = [...live, ...localOthers];
   const onlineMembers = members.filter((p) => p.online).sort(byActivity);
   const offlineMembers = members.filter((p) => !p.online).sort(byActivity);
-  const onlineSamples = samples.filter((p) => p.online);
-  const offlineSamples = samples.filter((p) => !p.online);
-  const people = [...onlineMembers, ...onlineSamples, ...offlineMembers, ...offlineSamples];
+  const people = [...onlineMembers, ...offlineMembers, ...samples];
 
   return {
     people,
     area: myArea,
     radiusKm,
     radius,
-    onlineCount: onlineMembers.length + onlineSamples.length,
-    offlineCount: offlineMembers.length + offlineSamples.length,
+    // Demo profiles are never counted as people (no fake counts).
+    onlineCount: onlineMembers.length,
+    offlineCount: offlineMembers.length,
+    demoCount: samples.length,
     hasLocation: Boolean(centre.geohash),
     canWorldwide,
     // Few people nearby: offer "Widen to 25 km?".
@@ -1175,7 +1232,7 @@ export async function listInbox() {
         if (s) {
           peerName = s.display_name;
           peerAge = s.age;
-          peerOnline = isSampleOnline(c.peerId);
+          peerOnline = false;
         } else {
           peerName = "Nearby";
         }
@@ -1192,6 +1249,7 @@ export async function listInbox() {
         peer_name: peerName,
         peer_age: peerAge,
         peer_online: peerOnline,
+        peer_demo: c.peerKind === "sample",
         // Paywall on: teaser only if user has no plan — classic coin-app pattern
         last_body: paywallTeaser && c.lastBody ? "New message — unlock to read" : c.lastBody,
         last_at: c.lastAt,
@@ -1228,6 +1286,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
     photo: string | null;
     sample: boolean;
     online?: boolean;
+    replySoon?: boolean;
     status?: UserStatus | null;
     badge?: SpenderBadge | null;
     star?: boolean;
@@ -1257,8 +1316,10 @@ export async function getChat(args: { data: { conversationId: string } }) {
         hue: s.hue,
         photo: null,
         sample: true,
-        online: timing.online,
-        status: sampleStatus(conv.peerId),
+        // Task 50: demo profiles are never shown as online. Their scripted replies still use the timing.
+        online: false,
+        replySoon: timing.online,
+        status: null,
       };
     }
   } else {
@@ -1318,6 +1379,8 @@ export async function getChat(args: { data: { conversationId: string } }) {
       free_chats_max: ECONOMY.freeChatsOnSignup,
       chat_paywall: isChatPaywallEnabled(),
       woman_reply_free: isWomanReplyFree(conv.id),
+      // Task 50: demo profile chats are free; gifts and calls are off.
+      demo: conv.peerKind === "sample",
       // Task 23: men can send some of their tokens to the woman they chat with (real members only).
       // BUG-018: hidden until the server (task 30) can credit a receiver on another phone.
       can_gift_tokens:
@@ -1613,11 +1676,17 @@ export function getSampleReplyTiming(peerId: string): {
   };
 }
 
+/** Task 50: shown when someone tries a paid feature with a demo profile. */
+export const DEMO_NO_PAID = "This is a demo profile: chat is free, but calls and gifts are only for real members.";
+
 export async function sendGift(args: { data: { conversationId: string; giftId: string } }) {
   const gift = GIFT_PRESETS.find((g) => g.id === args.data.giftId);
   if (!gift) return { ok: false as const, reason: "error" as const, message: "Unknown gift" };
   if (await isConversationBlocked(args.data.conversationId)) {
     return { ok: false as const, reason: "blocked" as const };
+  }
+  if (isDemoConversation(args.data.conversationId)) {
+    return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
   }
   // Task 16: men always pay for (special) gifts; women get a few free ones each day.
   const freeGift = freeGiftsLeftToday() > 0;
@@ -1767,6 +1836,9 @@ async function startCall(kind: CallKind, conversationId: string) {
   if (await isConversationBlocked(conversationId)) {
     return { ok: false as const, reason: "blocked" as const, message: "You can't call this person." };
   }
+  if (isDemoConversation(conversationId)) {
+    return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
+  }
   const callRef = `${conversationId}:${Date.now()}`;
   if (me?.isAdmin) {
     setPendingFee(conversationId, { fee: 0, ref: callRef });
@@ -1822,6 +1894,9 @@ export async function startAudio(args: { data: { conversationId: string } }) {
 }
 
 function tickCallMinute(kind: CallKind, conversationId?: string) {
+  if (conversationId && isDemoConversation(conversationId)) {
+    return { ok: false as const, reason: "demo" as const, credits: getWallet().credits };
+  }
   const me = getProfile();
   if (me?.isAdmin) {
     return { ok: true as const, creatorShareCredits: 0, creditsCharged: 0 };

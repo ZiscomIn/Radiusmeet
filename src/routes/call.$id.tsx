@@ -6,6 +6,7 @@ import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
 import {
   endVideoCall,
+  DEMO_NO_PAID,
   getChat,
   getMe,
   rateCall,
@@ -32,10 +33,37 @@ export const Route = createFileRoute("/call/$id")({
   },
   component: () => (
     <AppGate>
-      <Call />
+      <CallGate />
     </AppGate>
   ),
 });
+
+/** Task 50: no calls with demo profiles. Checked before the camera / ringing ever start. */
+function CallGate() {
+  const { id } = Route.useParams();
+  const navigate = useNavigate();
+  const q = useQuery({
+    queryKey: ["chat", id],
+    queryFn: () => getChat({ data: { conversationId: id } }),
+  });
+  if (q.isPending) return <p className="px-5 text-muted">Connecting…</p>;
+  if (q.data?.peer.sample) {
+    return (
+      <div className="px-5" data-testid="call-demo-blocked">
+        <p className="text-fg">Calls aren't available with demo profiles.</p>
+        <p className="mt-1 text-sm text-muted">{DEMO_NO_PAID}</p>
+        <button
+          type="button"
+          className="mt-4 rounded-full border border-border px-4 py-2"
+          onClick={() => void navigate({ to: "/chats/$id", params: { id } })}
+        >
+          Back to chat
+        </button>
+      </div>
+    );
+  }
+  return <Call />;
+}
 
 /** Continuous phone-like ringtone until stopped. */
 function useRingtone(enabled: boolean) {

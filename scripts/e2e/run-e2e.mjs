@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, dailyfree, chatsync, auth, profile, discover, radius, chat, paywall, gifts, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
+ * Suites: presence, dailyfree, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -133,13 +133,25 @@ async function freshUser(page, { email, gender = "man", seeking = "everyone", ad
   );
 }
 
+// Demo (sample) profiles disappear from Discover once real people are around (task 50), so take
+// one straight from the list, of the opposite gender.
 async function openSampleChat(page) {
-  return inApp(page, async ({ api }) => {
-    const d = await api.listDiscover();
-    const peer = d.people.find((p) => p.kind === "sample");
+  return inApp(page, async ({ api, store }) => {
+    const want = store.getProfile()?.gender === "woman" ? "man" : "woman";
+    const peer = api.DUMMY_PROFILES.find((p) => p.gender === want);
     const r = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
     return { conversationId: r.conversationId, peer };
   });
+}
+
+// A chat with a real member (unknown to this device, so it stays local without Firebase).
+// Paid features (paid texts, unlocks, gifts, calls) are tested here: demo profiles are free only.
+async function openMemberChat(page, tag = "m") {
+  return inApp(page, async ({ api, arg }) => {
+    const peerId = `${arg}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const r = await api.openChat({ data: { peerId, peerKind: "user" } });
+    return { conversationId: r.conversationId, peerId };
+  }, tag);
 }
 
 // ---------- suites ----------
@@ -219,11 +231,11 @@ const suites = {
       return inApp(page, async ({ api, store, economy }) => {
         const E = economy.ECONOMY;
         const limit = economy.freeMessagesPerDayFor(store.getProfile().gender);
-        const d = await api.listDiscover();
-        const used = new Set(store.listConversations().map((x) => x.peerId));
-        const peers = d.people.filter((p) => p.kind === "sample" && !used.has(p.id)).slice(0, 3);
         const convs = [];
-        for (const p of peers) convs.push((await api.openChat({ data: { peerId: p.id, peerKind: "sample" } })).conversationId);
+        for (let i = 0; i < 3; i++) {
+          const peerId = `df-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+          convs.push((await api.openChat({ data: { peerId, peerKind: "user" } })).conversationId);
+        }
         const out = { limit, paywall: economy.isChatPaywallEnabled() };
         let ok = 0;
         for (let i = 0; i < limit; i++) {
@@ -348,8 +360,7 @@ const suites = {
           out.aMsgs = store.getMessages(open.conversationId);
           out.remoteSends = fsm.sends;
           // Sample peers never touch Firestore.
-          const d = await api.listDiscover();
-          const sp = d.people.find((p) => p.kind === "sample");
+          const sp = api.DUMMY_PROFILES.find((p) => p.gender === "woman");
           const so = await api.openChat({ data: { peerId: sp.id, peerKind: "sample" } });
           await api.sendMessage({ data: { conversationId: so.conversationId, body: "sample hi" } });
           out.sendsAfterSample = fsm.sends;
@@ -610,8 +621,7 @@ const suites = {
     // Default mode: switch is OFF, text chat is free and unlimited.
     await freshUser(page, { email: "pwoff@t.io" });
     const off = await inApp(page, async ({ api, store, economy }) => {
-      const d = await api.listDiscover();
-      const peer = d.people.find((p) => p.kind === "sample");
+      const peer = api.DUMMY_PROFILES.find((p) => p.gender === "woman");
       const { conversationId: c } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
       const before = store.getWallet().credits;
       let allOk = true;
@@ -640,13 +650,13 @@ const suites = {
     const on = await inApp(page, async ({ api, store, economy }) => {
       const E = economy.ECONOMY;
       const out = { E, enabled: economy.isChatPaywallEnabled() };
-      const d = await api.listDiscover();
-      // Local conversations are shared by all accounts on the device, so use a peer nobody chatted with.
-      const usedPeers = new Set(store.listConversations().map((x) => x.peerId));
-      const samples = d.people.filter((p) => p.kind === "sample" && !usedPeers.has(p.id));
-      const { conversationId: c } = await api.openChat({ data: { peerId: samples[0].id, peerKind: "sample" } });
+      // Real members (paid features never apply to demo profiles, task 50).
+      const tag = `pw-${Date.now()}`;
+      const { conversationId: c } = await api.openChat({ data: { peerId: tag + "-a", peerKind: "user" } });
       // free sends: daily, counted across ALL chats (task 16) -> split them over two chats
-      const { conversationId: c2 } = await api.openChat({ data: { peerId: samples[1].id, peerKind: "sample" } });
+      const { conversationId: c2 } = await api.openChat({ data: { peerId: tag + "-b", peerKind: "user" } });
+      // The member's replies arrive like Firestore messages: locked once the free reads are used.
+      const peerSays = (conv, body) => store.appendMessage(conv, { sender: "peer", body, kind: "text", locked: !store.nextPeerReplyShouldBeFree(conv) });
       out.freeResults = [];
       for (let i = 0; i < E.freeMessagesPerDayMen; i++) {
         const r = await api.sendMessage({ data: { conversationId: i % 2 ? c2 : c, body: "f" + i } });
@@ -656,7 +666,7 @@ const suites = {
       // over quota with 0 credits -> paywall
       out.broke = await api.sendMessage({ data: { conversationId: c, body: "nope" } });
       // peer replies: first freeReadsPerChat free, then locked
-      for (let i = 0; i < E.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: c } });
+      for (let i = 0; i < E.freeReadsPerChat + 2; i++) peerSays(c, "reply " + i);
       const chat = await api.getChat({ data: { conversationId: c } });
       const peerTexts = chat.messages.filter((m) => m.sender === "peer" && m.kind === "text");
       out.freePeer = peerTexts.filter((m) => !m.locked).length;
@@ -671,11 +681,20 @@ const suites = {
       // max free chats without a plan
       out.convCountBefore = store.listConversations().length;
       for (let i = 0; i < E.freeChatsOnSignup + 5 && store.canOpenNewChat().ok; i++) {
-        await api.openChat({ data: { peerId: "d-limit-" + i, peerKind: "sample" } });
+        await api.openChat({ data: { peerId: "d-limit-" + i, peerKind: "user" } });
       }
       out.convCount = store.listConversations().length;
       out.canOpen = store.canOpenNewChat();
-      out.overLimit = await api.openChat({ data: { peerId: "d-limit-test", peerKind: "sample" } });
+      out.overLimit = await api.openChat({ data: { peerId: "d-limit-test", peerKind: "user" } });
+      // Demo profiles are always free: no chat limit, free texts, nothing locked (task 50).
+      const demo = api.DUMMY_PROFILES.find((p) => p.gender === "woman" && !store.listConversations().some((x) => x.peerId === p.id));
+      out.demoOpen = await api.openChat({ data: { peerId: demo.id, peerKind: "sample" } });
+      if (out.demoOpen.ok) {
+        const dc = out.demoOpen.conversationId;
+        out.demoSend = await api.sendMessage({ data: { conversationId: dc, body: "demo hi" } });
+        for (let i = 0; i < E.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: dc } });
+        out.demoLocked = (await api.getChat({ data: { conversationId: dc } })).messages.filter((m) => m.locked).length;
+      }
       // with credits -> charged per message (any purchase also gives a plan, so do this last)
       store.addCredits(10);
       const b = store.getWallet().credits;
@@ -699,12 +718,15 @@ const suites = {
     assert(!on.canOpen.ok && on.canOpen.reason === "chat_limit", "canOpenNewChat should block past free chat limit");
     assert(!on.overLimit.ok && on.overLimit.reason === "chat_limit", "openChat should hit chat_limit");
     assert(on.canOpenWithPlan, "a plan should lift the chat limit");
+    assert(on.demoOpen.ok, "demo profiles must not count toward / be blocked by the chat limit");
+    assert(on.demoSend.ok, "texting a demo profile must be free even after the daily free messages");
+    assert(on.demoLocked === 0, "demo profile replies must never be locked");
     if (!off.flag) assert(!on.offAgain, "removing override should turn paywall off again");
   },
 
   async gifts(page) {
     await freshUser(page, { email: "gift@t.io" });
-    const { conversationId } = await openSampleChat(page);
+    const { conversationId } = await openMemberChat(page, "gift");
     const r = await inApp(
       page,
       async ({ api, store, economy, arg }) => {
@@ -726,7 +748,7 @@ const suites = {
 
   async video(page) {
     await freshUser(page, { email: "video@t.io" });
-    const { conversationId } = await openSampleChat(page);
+    const { conversationId } = await openMemberChat(page, "video");
     const r = await inApp(
       page,
       async ({ api, store, economy, arg }) => {
@@ -795,7 +817,7 @@ const suites = {
 
   async audio(page) {
     await freshUser(page, { email: "audio@t.io" });
-    const { conversationId } = await openSampleChat(page);
+    const { conversationId } = await openMemberChat(page, "audio");
     const r = await inApp(
       page,
       async ({ api, store, economy, arg }) => {
@@ -1196,8 +1218,7 @@ const suites = {
     await freshUser(page, { email: "isoA@t.io" });
     const a = await inApp(page, async ({ api, store }) => {
       const legacy = store.listConversations().map((c) => c.id);
-      const d = await api.listDiscover();
-      const peer = d.people.find((p) => p.kind === "sample");
+      const peer = api.DUMMY_PROFILES.find((p) => p.gender === "woman");
       const { conversationId } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
       return { legacy, conversationId, peerId: peer.id };
     });
@@ -1217,10 +1238,10 @@ const suites = {
     const c = await inApp(page, async ({ api, store, economy }) => {
       const E = economy.ECONOMY;
       const out = {};
-      const d = await api.listDiscover();
-      const peer = d.people.find((p) => p.kind === "sample");
-      const { conversationId: conv } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
-      for (let i = 0; i < E.freeReadsPerChat + 1; i++) await api.deliverSampleReply({ data: { conversationId: conv } });
+      const { conversationId: conv } = await api.openChat({ data: { peerId: "iso-member-" + Date.now(), peerKind: "user" } });
+      for (let i = 0; i < E.freeReadsPerChat + 1; i++) {
+        store.appendMessage(conv, { sender: "peer", body: "r" + i, kind: "text", locked: !store.nextPeerReplyShouldBeFree(conv) });
+      }
       const locked = (await api.getChat({ data: { conversationId: conv } })).messages.find((m) => m.locked);
       store.addCredits(100);
       const before = store.getWallet().creditsSpent;
@@ -1234,7 +1255,7 @@ const suites = {
     await freshUser(page, { email: "isoD@t.io" });
     const dd = await inApp(page, async ({ api, store, economy }) => {
       for (let i = 0; i < economy.ECONOMY.freeChatsOnSignup + 2 && store.canOpenNewChat().ok; i++) {
-        await api.openChat({ data: { peerId: "iso-limit-" + i, peerKind: "sample" } });
+        await api.openChat({ data: { peerId: "iso-limit-" + i, peerKind: "user" } });
       }
       const blocked = await api.openChat({ data: { peerId: "caller-uid", peerKind: "user" } });
       const accepted = await api.openChat({ data: { peerId: "caller-uid", peerKind: "user", incomingCall: true } });
@@ -1343,6 +1364,161 @@ const suites = {
     assert(d.ratingSummary.count >= 2, "rating summary count wrong");
     await page.goto(`${BASE}/admin`);
     await page.getByTestId("admin-low-ratings").getByText("rude e2e").waitFor({ timeout: 15000 });
+  },
+
+  // Task 50: demo profiles are labelled, free only (no paid chat, unlocks, calls or gifts, no
+  // earnings), never shown as online, and hidden once a real person is in the search.
+  async demo(page) {
+    await freshUser(page, { email: "demoM@t.io", seeking: "women" });
+    const r = await inApp(page, async ({ api, store, economy }) => {
+      const out = {};
+      const d = await api.listDiscover();
+      out.allDemo = d.people.length > 0 && d.people.every((p) => p.kind === "sample" && p.demo === true && p.online === false && p.status == null);
+      out.counts = [d.onlineCount, d.offlineCount, d.demoCount];
+      const peer = d.people[0];
+      const { conversationId: c } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+      out.c = c;
+      store.addCredits(100);
+      const before = store.getWallet();
+      out.gift = await api.sendGift({ data: { conversationId: c, giftId: economy.GIFT_PRESETS[0].id } });
+      out.video = await api.startVideo({ data: { conversationId: c } });
+      out.voice = await api.startAudio({ data: { conversationId: c } });
+      out.tick = await api.tickVideoMinute(c);
+      out.tokens = await api.sendGiftTokens({ data: { conversationId: c, tokens: 10 } });
+      out.direct = store.spendCredits(5, { reason: "gift", conversationId: c, kind: "gift" });
+      // Paywall ON: texting a demo profile still costs nothing, replies are never locked.
+      localStorage.setItem("radiusmeet.chatPaywall", "1");
+      out.sends = [];
+      for (let i = 0; i < economy.ECONOMY.freeMessagesPerDayMen + 3; i++) out.sends.push((await api.sendMessage({ data: { conversationId: c, body: "x" + i } })).ok);
+      for (let i = 0; i < economy.ECONOMY.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: c } });
+      const chat = await api.getChat({ data: { conversationId: c } });
+      out.locked = chat.messages.filter((m) => m.locked).length;
+      out.usedToday = store.countMySendsToday("text");
+      localStorage.removeItem("radiusmeet.chatPaywall");
+      out.chatPeer = chat.peer;
+      out.chatDemo = chat.wallet.demo;
+      const after = store.getWallet();
+      out.spent = before.credits - after.credits;
+      out.spentTotal = (after.creditsSpent ?? 0) - (before.creditsSpent ?? 0);
+      out.ledger = store.listSpendLedger().filter((e) => e.conversationId === c).length;
+      out.inbox = (await api.listInbox()).conversations.find((x) => x.id === c);
+      return out;
+    });
+    assert(r.allDemo, "Discover with nobody around should show only demo profiles, never online");
+    assert(r.counts[0] === 0 && r.counts[1] === 0 && r.counts[2] > 0, `demo profiles must not be counted as people: ${r.counts}`);
+    for (const k of ["gift", "video", "voice", "tick"]) assert(!r[k].ok && r[k].reason === "demo", `${k} with a demo profile must be refused (got ${JSON.stringify(r[k])})`);
+    assert(!r.tokens.ok && !r.direct.ok, "gift tokens / direct spend on a demo profile must be refused");
+    assert(r.sends.every(Boolean), "texting a demo profile should always be free");
+    assert(r.usedToday === 0, "demo chats must not use up the daily free messages");
+    assert(r.locked === 0, "demo replies must never be locked");
+    assert(r.spent === 0 && r.spentTotal === 0 && r.ledger === 0, `no credits may be spent / earned on a demo profile (spent ${r.spent}, ledger ${r.ledger})`);
+    assert(r.chatPeer.sample && r.chatPeer.online === false && r.chatDemo === true, "chat should mark the demo profile and not show it online");
+    assert(r.inbox && r.inbox.peer_demo === true && r.inbox.peer_online === false, "inbox should label the demo profile");
+
+    // UI: labels on the Discover card, chat header and inbox; no call / gift buttons; call screen refuses.
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("demo-label").first().waitFor({ timeout: 15000 });
+    assert(/Demo profile/i.test(await page.getByTestId("demo-label").first().innerText()), "Discover card label wrong");
+    await page.getByTestId("demo-note").waitFor({ timeout: 5000 });
+    await page.getByTestId("demo-only").waitFor({ timeout: 5000 });
+    await page.goto(`${BASE}/chats/${r.c}`);
+    await page.getByTestId("chat-demo-label").waitFor({ timeout: 15000 });
+    assert(await page.getByRole("button", { name: "Voice call" }).count() === 0, "Voice call button shown for a demo profile");
+    assert(await page.getByRole("button", { name: "Video" }).count() === 0, "Video button shown for a demo profile");
+    assert(await page.getByRole("button", { name: "🎁" }).count() === 0, "gift button shown for a demo profile");
+    await page.getByTestId("demo-chat-note").waitFor({ timeout: 5000 });
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("inbox-demo-label").first().waitFor({ timeout: 15000 });
+    await page.goto(`${BASE}/call/${r.c}`);
+    await page.getByTestId("call-demo-blocked").waitFor({ timeout: 15000 });
+    assert(await page.locator("video").count() === 0, "call screen started the camera for a demo profile");
+
+    // A real person in the search: demo profiles are hidden.
+    const w = await freshUser(page, { email: "demoW@t.io", gender: "woman", seeking: "men" });
+    await freshUser(page, { email: "demoM@t.io", seeking: "women" });
+    const h = await inApp(page, async ({ api }) => {
+      const d = await api.listDiscover();
+      return { ids: d.people.map((p) => p.id), samples: d.people.filter((p) => p.kind === "sample").length, demoCount: d.demoCount };
+    });
+    assert(h.ids.includes(w), "the real member should be in Discover");
+    assert(h.samples === 0 && h.demoCount === 0, "demo profiles must be hidden when a real person is in the search");
+  },
+
+  // Task 50: one-time welcome, Founding member badge and free credits for the first members
+  // (per device in local mode; the Firestore counter is covered by the rules tests).
+  async founding(page) {
+    const E = await inApp(page, async ({ economy }) => economy.ECONOMY);
+    assert(E.foundingMemberLimit === 500 && E.foundingMemberCredits > 0, "founding settings missing in economy.ts");
+    await freshUser(page, { email: "fA@t.io", gender: "woman", seeking: "men" });
+    const a = await inApp(page, async ({ api, store }) => {
+      const m1 = await api.getMe();
+      const m2 = await api.getMe();
+      const out = { n: m1.profile.founding_member, welcome: m1.founding_welcome, credits: m2.wallet.credits, again: m2.founding_welcome };
+      api.dismissFoundingWelcome();
+      out.afterDismiss = (await api.getMe()).founding_welcome;
+      store.saveLocalProfile({ ...store.getProfile(), bio: "edited" });
+      out.afterEdit = (await api.getMe()).profile.founding_member;
+      out.badge = (await api.getMe()).profile.badge;
+      return out;
+    });
+    assert(a.n === 1, `first member should be #1, got ${a.n}`);
+    assert(a.welcome && a.welcome.city === "Testville" && a.welcome.credits === E.foundingMemberCredits, `welcome wrong: ${JSON.stringify(a.welcome)}`);
+    assert(a.credits === E.womanWelcomeCredits + E.foundingMemberCredits, `founding credits wrong / given twice: ${a.credits}`);
+    assert(a.again, "welcome should stay until it's dismissed");
+    assert(a.afterDismiss === null, "welcome should show only once");
+    assert(a.afterEdit === 1, "profile edit lost the founding place");
+    assert(a.badge, "spender badge should still be there next to Founding member");
+
+    await freshUser(page, { email: "fB@t.io", gender: "man", seeking: "women" });
+    const b = await inApp(page, async ({ api }) => (await api.getMe()).profile.founding_member);
+    assert(b === 2, `second member should be #2, got ${b}`);
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const adm = await inApp(page, async ({ api }) => (await api.getMe()).profile.founding_member);
+    assert(adm == null, "the admin must not take a founding place");
+
+    // All places taken on this device: no badge, no credits, no welcome.
+    await page.evaluate((limit) => {
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      for (let i = 0; i < limit; i++) raw.founding["filler-" + i] = { n: i + 3, city: "", welcomeSeen: true, source: "device" };
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+    }, E.foundingMemberLimit);
+    await freshUser(page, { email: "fLate@t.io", gender: "woman", seeking: "men" });
+    const late = await inApp(page, async ({ api }) => {
+      const m = await api.getMe();
+      return { n: m.profile.founding_member, welcome: m.founding_welcome, credits: m.wallet.credits };
+    });
+    assert(late.n == null && late.welcome == null && late.credits === E.womanWelcomeCredits, `member past the limit got founding perks: ${JSON.stringify(late)}`);
+
+    // UI: welcome on Discover (once), badge on the profile next to the spender badge.
+    await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      for (const k of Object.keys(raw.founding)) if (k.startsWith("filler-")) delete raw.founding[k];
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+    });
+    await freshUser(page, { email: "fUi@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("founding-welcome").waitFor({ timeout: 15000 });
+    const txt = await page.getByTestId("founding-welcome").innerText();
+    assert(/You're one of the first members in Testville 🎉/.test(txt), `welcome text wrong: ${txt}`);
+    // The first click can land before hydration: retry until the card goes.
+    for (let k = 0; k < 10; k++) {
+      await page.getByRole("button", { name: "Thanks!" }).click().catch(() => {});
+      if (await page.getByTestId("founding-welcome").waitFor({ state: "detached", timeout: 1500 }).then(() => true, () => false)) break;
+    }
+    await page.getByTestId("founding-welcome").waitFor({ state: "detached", timeout: 5000 });
+    await page.reload();
+    await page.getByTestId("radius-picker").waitFor({ timeout: 15000 });
+    await page.waitForTimeout(1500);
+    assert(await page.getByTestId("founding-welcome").count() === 0, "welcome came back after it was dismissed");
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("founding-badge").waitFor({ timeout: 15000 });
+    await page.getByTestId("my-badge").waitFor({ timeout: 5000 });
+    // Another member sees the badge on the Discover card.
+    await freshUser(page, { email: "fA@t.io", gender: "woman", seeking: "men" });
+    const seen = await inApp(page, async ({ api }) => (await api.listDiscover()).people.filter((p) => p.founding).length);
+    assert(seen >= 1, "founding members should carry the badge in Discover");
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /foundingMembers/{uid}") && rules.includes("match /meta/founding"), "rules: founding counter missing");
   },
 
   async ui(page, ctx) {

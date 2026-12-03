@@ -52,6 +52,9 @@ service cloud.firestore {
         && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt is int)
         && (!('status' in request.resource.data)
             || request.resource.data.status in ['available', 'looking', 'busy', 'away'])
+        // Task 50: the Founding member badge only with a founding place.
+        && (!('foundingMember' in request.resource.data) || request.resource.data.foundingMember == false
+            || existsAfter(/databases/$(database)/documents/foundingMembers/$(userId)))
         && locationOk();
       allow delete: if isMe(userId) || isAdmin();
     }
@@ -228,6 +231,38 @@ service cloud.firestore {
         // Messages are never edited or deleted from the app.
         allow update, delete: if false;
       }
+    }
+
+    // Task 50: the first 500 members (server-side count on the free plan). meta/founding.count only
+    // grows by one, in the same write as the new member's own foundingMembers/{uid} row, whose
+    // number must be the new count. Nobody can take two places, edit or delete one.
+    function foundingPath(uid) { return /databases/$(database)/documents/foundingMembers/$(uid); }
+    function counterPath() { return /databases/$(database)/documents/meta/founding; }
+    match /meta/founding {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['count']) && request.resource.data.count == 1
+        && !exists(foundingPath(request.auth.uid))
+        && getAfter(foundingPath(request.auth.uid)).data.n == 1;
+      allow update: if signedIn()
+        && request.resource.data.keys().hasOnly(['count'])
+        && request.resource.data.count == resource.data.count + 1
+        && request.resource.data.count <= 500
+        && !exists(foundingPath(request.auth.uid))
+        && getAfter(foundingPath(request.auth.uid)).data.n == request.resource.data.count;
+      allow delete: if false;
+    }
+    match /foundingMembers/{uid} {
+      allow read: if signedIn();
+      allow create: if isMe(uid)
+        && exists(/databases/$(database)/documents/profiles/$(uid))
+        && request.resource.data.keys().hasOnly(['n', 'createdAt'])
+        && request.resource.data.n is int && request.resource.data.n >= 1 && request.resource.data.n <= 500
+        && request.resource.data.createdAt is int
+        && getAfter(counterPath()).data.count == request.resource.data.n
+        && ((!exists(counterPath()) && request.resource.data.n == 1)
+            || (exists(counterPath()) && get(counterPath()).data.count + 1 == request.resource.data.n));
+      allow update, delete: if false;
     }
 
     match /{document=**} {

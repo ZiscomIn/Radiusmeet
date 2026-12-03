@@ -61,6 +61,12 @@ export const ECONOMY = {
   withdrawCreditReward: 100,
   /** Earnings older than this do not count toward withdraw */
   withdrawWindowMs: 1000 * 60 * 60 * 24 * 183, // ~6 months
+  /**
+   * Task 50: the first `foundingMemberLimit` real members get the "Founding member" badge and
+   * these one-time free welcome credits (counted on the server in backend mode, per device locally).
+   */
+  foundingMemberCredits: 20,
+  foundingMemberLimit: 500,
 
 } as const;
 
