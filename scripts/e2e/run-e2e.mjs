@@ -1071,10 +1071,18 @@ const suites = {
       await api.retryPendingPurchasesWith(send, t0 + 60_000); // same day: no retry
       await api.retryPendingPurchasesWith(send, t0 + 25 * 3600_000); // next day: retried once
       const after3 = backend.readPendingPurchases();
+      // Task 48: foreground reconcile is throttled (30 s)
+      let fg = 0;
+      const f1 = api.onAppForegroundWith(() => { fg++; }, t0 + 1e9);
+      const f2 = api.onAppForegroundWith(() => { fg++; }, t0 + 1e9 + 5_000);
+      const f3 = api.onAppForegroundWith(() => { fg++; }, t0 + 1e9 + 31_000);
+      await new Promise((res) => setTimeout(res, 20));
+      window.__fg = { f1, f2, f3, fg };
       const dash = await api.getAdminDashboard();
       delete window.RadiusMeetBilling;
-      return { sent, consumed, after1, after3, review: dash.ok ? dash.paymentsNeedingReview : null };
+      return { sent, consumed, after1, after3, fg: window.__fg, review: dash.ok ? dash.paymentsNeedingReview : null };
     });
+    assert(r.fg.f1 && !r.fg.f2 && r.fg.f3 && r.fg.fg === 2, "foreground purchase reconcile not throttled correctly: " + JSON.stringify(r.fg));
     assert(r.consumed.length === 1 && r.consumed[0] === "tok-ok", "only granted purchases may be consumed: " + r.consumed);
     const toks = r.after1.map((p) => p.purchaseToken).sort().join(",");
     assert(toks === "tok-denied,tok-native-bad", "refused purchases must stay queued: " + toks);

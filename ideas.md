@@ -4,4 +4,5 @@ Only ideas still waiting on your decision are here. Approved ones move to `work_
 Format: idea, my suggestion, my recommendation, then your decision.
 To approve, write **approved** (or your changes) after **Decision:**.
 
+
 _No ideas waiting right now._

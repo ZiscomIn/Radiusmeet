@@ -59,3 +59,5 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [ ] "Demo profile" labels + Founding member badge and welcome for the first 500 users
 - [ ] Labelled "RadiusMeet Buddy 🤖" AI companion (later)
 - [ ] ⭐ Star VIP at $499/month; the owner's profile is Star
+- [ ] Monthly subscriptions: Gold Monthly, Diamond Monthly, Star VIP
+- [x] Smaller app (R8) + purchases re-checked when the app reopens

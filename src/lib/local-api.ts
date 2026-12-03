@@ -242,6 +242,26 @@ async function syncFromBackend(force = false) {
 }
 
 /**
+ * Task 48: when the app returns to the foreground, reconcile unconsumed Play purchases again
+ * (a "pending" payment may have completed while the app was in the background). Throttled.
+ */
+const FOREGROUND_RETRY_MS = 30_000;
+let lastForegroundRetry = 0;
+export function onAppForegroundWith(run: () => unknown, now = Date.now()) {
+  if (now - lastForegroundRetry < FOREGROUND_RETRY_MS) return false;
+  lastForegroundRetry = now;
+  void Promise.resolve().then(run).catch(() => {});
+  return true;
+}
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && getNativeBilling()) {
+      onAppForegroundWith(() => retryPendingPurchases());
+    }
+  });
+}
+
+/**
  * Re-send purchases that were paid but not confirmed (app closed, network error...).
  * Sources: the device queue + unconsumed purchases reported by Google Play on the device.
  * The server is idempotent, so a token is never credited twice.
