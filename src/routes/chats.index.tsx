@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { AppGate } from "@/components/app-gate";
 import { listInbox } from "@/lib/local-api";
+import { maskName, maskText } from "@/lib/word-filter";
 import { isChatPaywallEnabled } from "@/lib/economy";
 
 export const Route = createFileRoute("/chats/")({
@@ -39,7 +40,7 @@ function Inbox() {
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="font-medium text-fg">
-                  {c.peer_name}
+                  {maskName(c.peer_name)}
                   {c.peer_age != null ? `, ${c.peer_age}` : ""}
                 </p>
                 {c.unread > 0 ? (
@@ -64,7 +65,7 @@ function Inbox() {
                 )}
               </div>
               <p className="mt-0.5 truncate text-sm text-muted">
-                {c.last_body || "Say hello"}
+                {c.last_body ? maskText(c.last_body).text : "Say hello"}
                 {c.locked_preview ? " · locked" : ""}
               </p>
             </Link>

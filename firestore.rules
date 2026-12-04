@@ -369,6 +369,17 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
+    // Task 44: admin-editable bad-word list (display-only filter). Signed-in users read; admin writes.
+    match /config/badWords {
+      allow read: if signedIn();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['add', 'allow', 'updatedAt'])
+        && request.resource.data.add is list && request.resource.data.add.size() <= 1000
+        && request.resource.data.allow is list && request.resource.data.allow.size() <= 1000
+        && request.resource.data.updatedAt is int;
+      allow delete: if isAdmin();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

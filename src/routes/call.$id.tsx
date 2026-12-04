@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
+import { maskName } from "@/lib/word-filter";
 import { SafetyMenu } from "@/components/safety-menu";
 import {
   endVideoCall,
@@ -544,7 +545,7 @@ function Call() {
             onBlocked={() => void finishRef.current(phaseRef.current === "connected" || isCallee ? "ended" : "cancelled", false, true)}
           />
         ) : null}
-        <p className="font-display text-3xl">{peer?.name ?? "Call"}</p>
+        <p className="font-display text-3xl">{peer?.name ? maskName(peer.name) : "Call"}</p>
         <p className="mt-2 text-lg text-gold">
           {phase === "ringing"
             ? isCallee

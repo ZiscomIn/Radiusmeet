@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, ui
+ * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, wordfilter, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -1986,6 +1986,89 @@ const suites = {
     assert(rules.includes("match /agreements/{userId}/events/{eventId}"), "rules: agreements missing");
   },
 
+
+  // Task 44: bad-word filter. Display-only ####, stored text unchanged, reveal, pre-send warning,
+  // repeat-abuse warning (no ban), names/bios, admin word list, rules.
+  async wordfilter(page) {
+    await freshUser(page, { email: "wf@t.io" });
+    const unit = await inApp(page, async () => {
+      const wf = await import("/src/lib/word-filter/index.ts");
+      const m = (t) => wf.maskText(t).text;
+      return {
+        en: m("you are a fucking idiot"), leet: m("sh1t man, B1TCH!"), repeat: m("fuuuuck"),
+        hi: m("chutiya hai tu"), hi2: m("bhenchod kya kar raha"), deva: m("तू चूतिया है"),
+        clean: m("Hello, I like cocktails and the class at 5 and ganda khana, chhuti kab hai?"),
+        num: m("call me at 5pm, 1 2 3"),
+      };
+    });
+    assert(unit.en === "you are a #### idiot", `english: ${unit.en}`);
+    assert(unit.leet === "#### man, ####!", `leetspeak: ${unit.leet}`);
+    assert(unit.repeat === "####", `repeated letters: ${unit.repeat}`);
+    assert(unit.hi === "#### hai tu" && unit.hi2 === "#### kya kar raha", `hinglish: ${unit.hi} / ${unit.hi2}`);
+    assert(unit.deva === "तू #### है", `devanagari: ${unit.deva}`);
+    assert(!unit.clean.includes("#"), `false positive: ${unit.clean}`);
+    assert(!unit.num.includes("#"), `numbers masked: ${unit.num}`);
+
+    // Receiver: incoming message hidden, original stored, reveal per message.
+    const { conversationId } = await openMemberChat(page, "wf");
+    const stored = await inApp(page, async ({ store, arg }) => {
+      store.appendMessage(arg, { sender: "them", body: "you bitch, hello" });
+      return store.getMessages(arg).at(-1).body;
+    }, conversationId);
+    assert(stored === "you bitch, hello", "stored text changed");
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    await page.getByTestId("masked-message").waitFor({ timeout: 15000 });
+    assert((await page.getByTestId("masked-message").innerText()).includes("you ####, hello"), "incoming word not hidden");
+    await page.getByRole("button", { name: "Show hidden words" }).click();
+    await page.getByText("you bitch, hello").waitFor();
+
+    // Sender: warning before sending, then repeat-abuse warning after 3 (no ban: can still send).
+    const input = page.getByPlaceholder(/^Message/);
+    for (let i = 1; i <= 3; i++) {
+      await input.fill(`shit ${i}`);
+      await page.getByRole("button", { name: "Send" }).click();
+      await page.getByTestId("bad-word-warning").waitFor();
+      if (i === 1) {
+        await page.getByRole("button", { name: "Edit message" }).click();
+        assert((await page.getByTestId("bad-word-warning").count()) === 0, "warning not closed");
+        await page.getByRole("button", { name: "Send" }).click();
+        await page.getByTestId("bad-word-warning").waitFor();
+      }
+      await page.getByRole("button", { name: "Send anyway" }).click();
+      await page.getByText(`shit ${i}`).waitFor();
+    }
+    await page.getByTestId("abuse-warning").waitFor();
+    await input.fill("hello clean");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("hello clean").waitFor();
+    const sent = await inApp(page, async ({ store, arg }) => store.getMessages(arg).filter((x) => x.sender === "me").map((x) => x.body), conversationId);
+    assert(sent.includes("shit 3") && sent.includes("hello clean"), `sent text changed or blocked: ${sent}`);
+
+    // Names and bios on a shared profile / discover go through the same mask.
+    const nb = await inApp(page, async () => {
+      const wf = await import("/src/lib/word-filter/index.ts");
+      return [wf.maskName("Gandu Raj"), wf.maskText("I am no randi, just fun").text];
+    });
+    assert(nb[0] === "#### Raj" && nb[1] === "I am no ####, just fun", `names/bios: ${nb}`);
+    const files = ["src/routes/discover.tsx", "src/routes/p.$code.tsx", "src/routes/chats.index.tsx", "src/routes/chats.$id.tsx"];
+    for (const f of files) assert(fs.readFileSync(path.resolve(f), "utf8").includes("maskName("), `${f} does not mask names`);
+
+    // Admin word list: add a word and allow a built-in one (saved on this device without a backend).
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    await page.goto(`${BASE}/admin`);
+    await page.getByTestId("admin-word-list").waitFor({ timeout: 15000 });
+    await page.getByTestId("word-add").fill("zorbleflux");
+    await page.getByTestId("word-allow").fill("harami");
+    await page.getByRole("button", { name: "Save word list" }).click();
+    await page.getByTestId("word-list-note").waitFor();
+    const after = await inApp(page, async () => {
+      const wf = await import("/src/lib/word-filter/index.ts");
+      return [wf.maskText("zorbleflux!").text, wf.maskText("harami").text, wf.maskText("fuck").text];
+    });
+    assert(after[0] === "####!" && after[1] === "harami" && after[2] === "####", `admin list: ${after}`);
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /config/badWords"), "rules: config/badWords missing");
+  },
 
   async ui(page, ctx) {
     await freshUser(page, { email: "ui@t.io" });

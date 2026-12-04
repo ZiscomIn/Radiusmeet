@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
+import { maskName, maskText } from "@/lib/word-filter";
 import { openChat } from "@/lib/local-api";
 import { clearPendingShare, rememberPendingShare, resolveShareCode } from "@/lib/share-link";
 
@@ -64,9 +65,9 @@ function SharedProfile({ code }: { code: string }) {
         </div>
         <div className="p-5">
           <p className="font-display text-3xl" data-testid="shared-name">
-            {p.name}
+            {maskName(p.name)}
           </p>
-          {p.bio ? <p className="mt-2 text-muted">{p.bio}</p> : null}
+          {p.bio ? <p className="mt-2 text-muted">{maskText(p.bio).text}</p> : null}
           {p.hobbies.length ? <p className="mt-2 text-xs text-muted">Hobbies: {p.hobbies.join(", ")}</p> : null}
           {p.isMe ? (
             <p className="mt-4 text-sm text-gold" data-testid="shared-is-me">
