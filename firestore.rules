@@ -37,6 +37,14 @@ service cloud.firestore {
           && (!('hideDistance' in d) || d.hideDistance == false || (d.hideDistance == true && d.gender == 'woman'))
           && (!('hideNearby' in d) || d.hideNearby == false || (d.hideNearby == true && d.gender == 'woman'));
       }
+      // Task 46: shareCode is null, unchanged, or a code whose shareLinks doc (written in the same
+      // batch) points at this profile.
+      function shareCodeOk() {
+        let d = request.resource.data;
+        return unchangedOrNull('shareCode')
+          || (d.shareCode is string && d.shareCode.matches('^[A-Za-z0-9]{10}$')
+              && getAfter(/databases/$(database)/documents/shareLinks/$(d.shareCode)).data.uid == userId);
+      }
       allow read: if signedIn();
       // Admin may change only the admin fields on anyone's profile.
       allow update: if isAdmin() && resource != null
@@ -55,7 +63,8 @@ service cloud.firestore {
         // Task 50: the Founding member badge only with a founding place.
         && (!('foundingMember' in request.resource.data) || request.resource.data.foundingMember == false
             || existsAfter(/databases/$(database)/documents/foundingMembers/$(userId)))
-        && locationOk();
+        && locationOk()
+        && shareCodeOk();
       allow delete: if isMe(userId) || isAdmin();
     }
 
@@ -324,6 +333,17 @@ service cloud.firestore {
         && resource.data.get('creditsGranted', false) != true
         && request.resource.data.creditsGranted == true;
       allow delete: if false;
+    }
+
+    // Task 46: shared profile links. Random 10-char code -> { uid, createdAt }. Signed-in users may
+    // open one code (get) but never list them; only the owner creates or deletes theirs.
+    match /shareLinks/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn() && code.matches('^[A-Za-z0-9]{10}$')
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.createdAt is int;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
     }
 
     match /{document=**} {

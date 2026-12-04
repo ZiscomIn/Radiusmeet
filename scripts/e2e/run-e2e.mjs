@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
+ * Suites: presence, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -1771,6 +1771,120 @@ const suites = {
     assert(seen >= 1, "founding members should carry the badge in Discover");
     const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
     assert(rules.includes("match /foundingMembers/{uid}") && rules.includes("match /meta/founding"), "rules: founding counter missing");
+  },
+
+  // Task 46: share profile link + QR (women off by default, reset, scan, open after sign-in / install).
+  async share(page) {
+    page.on("dialog", (d) => d.accept());
+    const parsed = await page.evaluate(async () => {
+      const s = await import("/src/lib/share-link.ts");
+      return [
+        s.parseShareCode("https://radiusmeet.web.app/p/AbCdEf2345"),
+        s.parseShareCode("radiusmeet://p/AbCdEf2345"),
+        s.parseShareCode("utm_source=x&share%3DAbCdEf2345"),
+        s.parseShareCode("https://example.com/p/short"),
+        s.playStoreUrlFor("AbCdEf2345"),
+      ];
+    });
+    assert(parsed[0] === "AbCdEf2345" && parsed[1] === "AbCdEf2345" && parsed[2] === "AbCdEf2345" && parsed[3] === null, `parseShareCode: ${parsed}`);
+    assert(parsed[4].includes("id=app.radiusmeet.android") && parsed[4].includes("referrer=share%3DAbCdEf2345"), `Play URL: ${parsed[4]}`);
+
+    // A woman: sharing is off until she turns it on.
+    await freshUser(page, { email: "shareW@t.io", gender: "woman", seeking: "men" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-profile").waitFor({ timeout: 15000 });
+    assert(!(await page.getByTestId("share-toggle").isChecked()), "women's sharing should be off by default");
+    assert(await page.getByTestId("share-url").count() === 0, "no link while sharing is off");
+
+    // A man: on by default, random 10-char code (not his user id).
+    const manId = await freshUser(page, { email: "shareM@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-url").waitFor({ timeout: 15000 });
+    const url1 = (await page.getByTestId("share-url").innerText()).trim();
+    const code1 = url1.match(/\/p\/([A-Za-z0-9]{10})$/)?.[1];
+    assert(code1 && !url1.includes(manId), `bad share link: ${url1}`);
+
+    // QR: shown, and scanning the saved image opens the profile (own link here).
+    await page.getByRole("button", { name: "QR code", exact: true }).click();
+    await page.getByTestId("share-qr").waitFor({ timeout: 10000 });
+    const qrSrc = await page.getByTestId("share-qr").getAttribute("src");
+    const qrFile = path.join(OUT, "share-qr.png");
+    fs.writeFileSync(qrFile, Buffer.from(qrSrc.split(",")[1], "base64"));
+    await page.getByTestId("scan-file").setInputFiles(qrFile);
+    await page.waitForURL(new RegExp(`/p/${code1}$`), { timeout: 15000 });
+    await page.getByTestId("shared-is-me").waitFor({ timeout: 15000 });
+
+    // The woman opens his link: name/bio only, no age, area, distance or contacts; Say hi opens a chat.
+    await freshUser(page, { email: "shareW@t.io", gender: "woman", seeking: "men" });
+    await page.goto(`${BASE}/p/${code1}`);
+    await page.getByTestId("shared-profile").waitFor({ timeout: 15000 });
+    assert((await page.getByTestId("shared-name").innerText()).trim() === "shareM", "shared profile name");
+    const card = await page.getByTestId("shared-profile").innerText();
+    for (const bad of ["27", "Testville", "+10000000000", "shareM@t.io", "km"]) {
+      assert(!card.includes(bad), `shared profile reveals "${bad}"`);
+    }
+    await page.getByRole("button", { name: "Say hi", exact: true }).click();
+    await page.waitForURL(/\/chats\/[^/]+$/, { timeout: 15000 });
+
+    // Another man can't chat (men <-> women only).
+    await freshUser(page, { email: "shareM2@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/p/${code1}`);
+    await page.getByRole("button", { name: "Say hi", exact: true }).click();
+    await page.getByTestId("shared-error").waitFor({ timeout: 10000 });
+
+    // He resets the link: the old one stops working, the new one works.
+    await freshUser(page, { email: "shareM@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-url").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Reset link" }).click();
+    await page.waitForFunction((old) => {
+      const t = document.querySelector('[data-testid="share-url"]')?.textContent ?? "";
+      return t && !t.includes(old);
+    }, code1, { timeout: 10000 });
+    const code2 = (await page.getByTestId("share-url").innerText()).trim().match(/\/p\/([A-Za-z0-9]{10})$/)?.[1];
+    assert(code2 && code2 !== code1, "reset should make a new code");
+    await page.goto(`${BASE}/p/${code1}`);
+    await page.getByTestId("shared-missing").waitFor({ timeout: 15000 });
+
+    // Opened while signed out: kept through sign-in, then the profile opens.
+    await inApp(page, async ({ store }) => store.localSignOut());
+    await page.goto(`${BASE}/p/${code2}`);
+    await page.waitForURL(/\/login/, { timeout: 15000 });
+    await freshUser(page, { email: "shareW@t.io", gender: "woman", seeking: "men" });
+    await page.goto(`${BASE}/discover`);
+    await page.waitForURL(new RegExp(`/p/${code2}$`), { timeout: 15000 }).catch(() => {
+      throw new Error("pending link did not open after sign-in");
+    });
+    await page.getByTestId("shared-profile").waitFor({ timeout: 15000 });
+    // Shown once: Discover stays on Discover afterwards.
+    await page.goto(`${BASE}/discover`);
+    await page.waitForTimeout(1500);
+    assert(page.url().endsWith("/discover"), "pending link opened twice");
+
+    // After a Play install: the Android bridge hands over the install-referrer code once.
+    await page.addInitScript((c) => {
+      if (sessionStorage.getItem("e2eReferrerUsed")) return;
+      window.RadiusMeetShareNative = {
+        takeLaunchCode: () => "",
+        takeReferrerCode: () => { sessionStorage.setItem("e2eReferrerUsed", "1"); return c; },
+      };
+    }, code2);
+    await page.goto(`${BASE}/me`);
+    await page.waitForURL(new RegExp(`/p/${code2}$`), { timeout: 15000 });
+
+    // Sharing off: the link stops working.
+    await freshUser(page, { email: "shareM@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-toggle").waitFor({ timeout: 15000 });
+    await page.getByTestId("share-toggle").uncheck();
+    await page.getByTestId("share-url").waitFor({ state: "detached", timeout: 10000 });
+    await page.goto(`${BASE}/p/${code2}`);
+    await page.getByTestId("shared-missing").waitFor({ timeout: 15000 });
+
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /shareLinks/{code}") && rules.includes("shareCodeOk()"), "rules: shareLinks missing");
+    const manifest = fs.readFileSync(path.resolve("android/app/src/main/AndroidManifest.xml"), "utf8");
+    assert(manifest.includes('android:scheme="radiusmeet"') && manifest.includes('android:pathPrefix="/p/"'), "manifest: share link intent filters missing");
   },
 
   async ui(page, ctx) {

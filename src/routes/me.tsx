@@ -21,6 +21,7 @@ import {
 } from "@/lib/local-api";
 import type { PayoutMethod } from "@/lib/local-store";
 import { SelfieCapture } from "@/components/selfie-capture";
+import { ShareProfileBox } from "@/components/share-profile";
 import { USER_STATUSES, type UserStatus } from "@/lib/presence";
 
 /** Available / Looking to chat / Busy / Away (task 13). Shown to others in Discover and chat. */
@@ -327,6 +328,7 @@ function Me() {
 
             <StatusPicker current={(p.status as UserStatus | null) ?? null} />
             <LocationBox />
+            <ShareProfileBox />
 
             {p.gender === "woman" && !p.is_admin ? (
               <EarningsBox usd={w?.eligible_usd ?? 0} tokens={w?.eligible_earnings ?? 0} lifetime={w?.earnings ?? 0} onMsg={setMsg} />

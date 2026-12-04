@@ -454,6 +454,44 @@ describe("task 50: founding members counter", () => {
   });
 });
 
+describe("task 46: shared profile links", () => {
+  const CODE = "AbCdEf2345";
+  const CODE2 = "ZyXwVu6789";
+  const publish = (fdb, uid, code, owner = uid) => {
+    const b = writeBatch(fdb);
+    b.set(doc(fdb, "shareLinks", code), { uid: owner, createdAt: Date.now() });
+    b.set(doc(fdb, "profiles", uid), { shareCode: code }, { merge: true });
+    return b.commit();
+  };
+  test("owner publishes a code with their profile; others can open it but not list", async () => {
+    await assertSucceeds(publish(db(A), A, CODE));
+    await assertSucceeds(getDoc(doc(db(B), "shareLinks", CODE)));
+    await assertFails(getDoc(doc(db(null), "shareLinks", CODE)));
+    const { getDocs } = await import("firebase/firestore");
+    await assertFails(getDocs(collection(db(B), "shareLinks")));
+    // Later profile saves keep the code without touching shareLinks.
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { bio: "new", shareCode: CODE }));
+  });
+  test("can't claim a link for someone else, a bad code, extra fields, or a code without its link", async () => {
+    await assertFails(publish(db(A), A, CODE, B));
+    await assertFails(setDoc(doc(db(A), "shareLinks", CODE), { uid: B, createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "shareLinks", "short"), { uid: A, createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "shareLinks", CODE), { uid: A, createdAt: 1, age: 25 }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { shareCode: CODE }));
+    // B's link can't be pointed at by A's profile.
+    await assertSucceeds(publish(db(B), B, CODE2));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { shareCode: CODE2 }));
+  });
+  test("reset: owner deletes the old link, nobody else can; links can't be edited", async () => {
+    await assertSucceeds(publish(db(A), A, CODE));
+    await assertFails(deleteDoc(doc(db(B), "shareLinks", CODE)));
+    await assertFails(updateDoc(doc(db(A), "shareLinks", CODE), { createdAt: 2 }));
+    await assertSucceeds(publish(db(A), A, CODE2));
+    await assertSucceeds(deleteDoc(doc(db(A), "shareLinks", CODE)));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { shareCode: null }));
+  });
+});
+
 describe("everything else is closed", () => {
   test("unknown collections", async () => {
     await assertFails(setDoc(doc(db(A), "anything", "x"), { a: 1 }));

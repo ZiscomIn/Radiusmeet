@@ -20,6 +20,7 @@ import { Route as WalletRouteImport } from './routes/wallet'
 import { Route as CallIdRouteImport } from './routes/call.$id'
 import { Route as ChatsIndexRouteImport } from './routes/chats.index'
 import { Route as ChatsIdRouteImport } from './routes/chats.$id'
+import { Route as PCodeRouteImport } from './routes/p.$code'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
 const IndexRoute = IndexRouteImport.update({
@@ -77,6 +78,11 @@ const ChatsIdRoute = ChatsIdRouteImport.update({
   path: '/$id',
   getParentRoute: () => ChatsRoute,
 } as any)
+const PCodeRoute = PCodeRouteImport.update({
+  id: '/p/$code',
+  path: '/p/$code',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   id: '/api/auth/$',
   path: '/api/auth/$',
@@ -94,6 +100,7 @@ export interface FileRoutesByFullPath {
   '/wallet': typeof WalletRoute
   '/call/$id': typeof CallIdRoute
   '/chats/$id': typeof ChatsIdRoute
+  '/p/$code': typeof PCodeRoute
   '/chats/': typeof ChatsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -107,6 +114,7 @@ export interface FileRoutesByTo {
   '/wallet': typeof WalletRoute
   '/call/$id': typeof CallIdRoute
   '/chats/$id': typeof ChatsIdRoute
+  '/p/$code': typeof PCodeRoute
   '/chats': typeof ChatsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -122,6 +130,7 @@ export interface FileRoutesById {
   '/wallet': typeof WalletRoute
   '/call/$id': typeof CallIdRoute
   '/chats/$id': typeof ChatsIdRoute
+  '/p/$code': typeof PCodeRoute
   '/chats/': typeof ChatsIndexRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -138,6 +147,7 @@ export interface FileRouteTypes {
     | '/wallet'
     | '/call/$id'
     | '/chats/$id'
+    | '/p/$code'
     | '/chats/'
     | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
@@ -151,6 +161,7 @@ export interface FileRouteTypes {
     | '/wallet'
     | '/call/$id'
     | '/chats/$id'
+    | '/p/$code'
     | '/chats'
     | '/api/auth/$'
   id:
@@ -165,6 +176,7 @@ export interface FileRouteTypes {
     | '/wallet'
     | '/call/$id'
     | '/chats/$id'
+    | '/p/$code'
     | '/chats/'
     | '/api/auth/$'
   fileRoutesById: FileRoutesById
@@ -179,6 +191,7 @@ export interface RootRouteChildren {
   SetupRoute: typeof SetupRoute
   WalletRoute: typeof WalletRoute
   CallIdRoute: typeof CallIdRoute
+  PCodeRoute: typeof PCodeRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
@@ -261,6 +274,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatsIdRouteImport
       parentRoute: typeof ChatsRoute
     }
+    '/p/$code': {
+      id: '/p/$code'
+      path: '/p/$code'
+      fullPath: '/p/$code'
+      preLoaderRoute: typeof PCodeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/auth/$': {
       id: '/api/auth/$'
       path: '/api/auth/$'
@@ -293,6 +313,7 @@ const rootRouteChildren: RootRouteChildren = {
   SetupRoute: SetupRoute,
   WalletRoute: WalletRoute,
   CallIdRoute: CallIdRoute,
+  PCodeRoute: PCodeRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport

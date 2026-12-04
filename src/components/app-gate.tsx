@@ -17,6 +17,7 @@ import { BrandScreen } from "./brand-screen";
 import { Shell } from "./shell";
 import { IncomingCallBanner } from "./incoming-call";
 import { ChatSync } from "./chat-sync";
+import { collectNativeShareCodes, parseShareCode, peekPendingShare, rememberPendingShare } from "@/lib/share-link";
 
 export function AppGate({ children }: { children: React.ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -58,6 +59,29 @@ export function AppGate({ children }: { children: React.ReactNode }) {
       void navigate({ to: "/setup" });
     }
   }, [userId, me.data, me.isPending, me.isError, pathname, navigate]);
+
+  // Task 46: a shared profile link (app link, radiusmeet:// or Play Install Referrer) opens once
+  // the user is signed in with a finished profile.
+  const ready = Boolean(me.data?.profile) && !me.data?.profile?.banned && !me.data?.needs_email_verification;
+  useEffect(() => {
+    collectNativeShareCodes();
+    const onLink = (e: Event) => {
+      const code = parseShareCode(String((e as CustomEvent).detail ?? ""));
+      if (code) {
+        rememberPendingShare(code);
+        setUserId(getSessionUserId());
+        if (getSessionUserId()) void navigate({ to: "/p/$code", params: { code } });
+      }
+    };
+    window.addEventListener("radiusmeet-share", onLink);
+    return () => window.removeEventListener("radiusmeet-share", onLink);
+  }, [navigate]);
+  useEffect(() => {
+    if (!ready || pathname === "/setup" || pathname.startsWith("/p/")) return;
+    collectNativeShareCodes();
+    const code = peekPendingShare();
+    if (code) void navigate({ to: "/p/$code", params: { code } });
+  }, [ready, pathname, navigate]);
 
   if (userId === undefined) {
     return <BrandScreen message="Lighting the room…" />;

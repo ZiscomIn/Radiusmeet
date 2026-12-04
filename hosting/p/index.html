@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>RadiusMeet</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#141012;color:#f4ece6;font-family:system-ui,sans-serif;text-align:center}
+  main{padding:24px;max-width:360px}
+  a{display:block;margin-top:14px;padding:14px;border-radius:999px;text-decoration:none;font-weight:600}
+  .p{background:#e8a87c;color:#141012}.s{border:1px solid #5a4a44;color:#f4ece6}
+  small{color:#a8968c}
+</style>
+</head>
+<body>
+<main>
+  <h1>Someone shared their RadiusMeet profile</h1>
+  <p><small>Open it in the app. Profiles are only shown inside RadiusMeet, after sign-in.</small></p>
+  <a class="p" id="open" href="#">Open in RadiusMeet</a>
+  <a class="s" id="play" href="#">Get RadiusMeet on Google Play</a>
+</main>
+<script>
+  // Task 46. This page shows no profile data. Android: the verified app link normally opens the app
+  // before this page loads; otherwise the intent URL opens the app, or Play (with the code in the
+  // install referrer, so the app opens the profile after install + sign-up).
+  var m = location.pathname.match(/\/p\/([A-Za-z0-9]{10})\/?$/);
+  var code = m ? m[1] : "";
+  var pkg = "app.radiusmeet.android";
+  var play = "https://play.google.com/store/apps/details?id=" + pkg + (code ? "&referrer=" + encodeURIComponent("share=" + code) : "");
+  var intent = "intent://p/" + code + "#Intent;scheme=radiusmeet;package=" + pkg + ";S.browser_fallback_url=" + encodeURIComponent(play) + ";end";
+  document.getElementById("play").href = play;
+  var isAndroid = /Android/i.test(navigator.userAgent);
+  document.getElementById("open").href = isAndroid && code ? intent : play;
+  if (isAndroid && code) location.replace(intent);
+</script>
+</body>
+</html>
