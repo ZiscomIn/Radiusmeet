@@ -242,7 +242,10 @@ async function syncOnce(pull: boolean): Promise<boolean> {
         ...purchases.map((p) => ({ id: p.id, data: { type: "purchase", productId: p.productId, credits: p.credits, version, at: p.at } })),
       ];
       // BUG-039: first create for an account that bought credits before the mirror existed.
-      const legacy = prev ? 0 : vals.creditsPurchased - purchases.reduce((a, p) => a + p.credits, 0);
+      // BUG-040: rules tie the legacy row to creditsPurchased minus the lastPurchase row only, so
+      // earlier pending purchases in the same create are counted in the legacy amount too.
+      let legacy = prev ? 0 : vals.creditsPurchased - purchases.reduce((a, p) => a + p.credits, 0);
+      if (legacy > 0) legacy = vals.creditsPurchased - (purchases.length ? purchases[purchases.length - 1]!.credits : 0);
       if (legacy > 0) {
         rows.push({ id: `p_legacy_${uid}`, data: { type: "purchase", productId: "legacy", credits: Math.round(legacy), version, at } });
       }

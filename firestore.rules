@@ -89,8 +89,14 @@ service cloud.firestore {
           && row.data.credits == d.credits - oldCredits
           && !(!isCreate && d.lastPurchase != oldLastPurchase && d.lastPurchase.matches('^p_legacy_.*'))
           && (d.creditsPurchased == oldPurchased
-              || (isCreate && existsAfter(ledgerPath(legacyId())))
+              // BUG-040: the legacy row covers exactly creditsPurchased minus the purchase in lastPurchase.
+              || (isCreate && existsAfter(ledgerPath(legacyId()))
+                  && getAfter(ledgerPath(legacyId())).data.credits == d.creditsPurchased
+                     - ((d.lastPurchase.matches('^p_.+') && !d.lastPurchase.matches('^p_legacy_.*')
+                         && existsAfter(ledgerPath(d.lastPurchase)))
+                        ? getAfter(ledgerPath(d.lastPurchase)).data.credits : 0))
               || (d.lastPurchase != oldLastPurchase && d.lastPurchase.matches('^p_.+')
+                  && !(isCreate && existsAfter(ledgerPath(legacyId())))
                   && existsAfter(ledgerPath(d.lastPurchase))
                   && !exists(ledgerPath(d.lastPurchase))));
       }

@@ -5,7 +5,20 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-04 (run 21, BUG-038 re-check + admin withdraw ledger check + Redmi smoke)
+## Last run: 2026-12-04 (run 22, BUG-039 re-check: p_legacy_ row on wallet create)
+
+| Area | Result | Notes |
+|---|---|---|
+| BUG-039 rules review | WARN | legacy row refused on update, for other uid, when wallet exists, version!=1, and as lastPurchase on update (all tested, pass); loophole BUG-040: creditsPurchased on create not tied to legacy row credits (low, stats only) |
+| BUG-039 walletsync / rules test | PASS | walletsync both runs; rules test "BUG-039 ... never on update" passes |
+| linked: payment, paymentReview, earnings, admin, founding, dailyfree, gifts, walletsync | PASS | both runs |
+| phone (Redmi) | SKIP | rules not deployed to live project; phone still denied until user deploys firestore.rules |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 43/43 (first attempt hit port 8085 busy right after e2e:backend; retry clean) |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 21, BUG-038 re-check + admin withdraw ledger check + Redmi smoke)
 Browser + emulator + mock Firestore, plus debug APK from v2 (5300d52) on Redmi Note 8 Pro cipzvgfa49g6wgoj. No real purchases.
 | Area | Result | Notes |
 |---|---|---|
@@ -99,7 +112,9 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 
+
 ## Fixed
+- [x] **BUG-040** (LOW, fixed 2026-12-04) `firestore.rules` walletOk: a wallet create with `p_legacy_<uid>` needs legacy row credits == creditsPurchased minus the lastPurchase p_ row credits (the plain new-purchase branch no longer applies to such creates); `wallet-sync.ts` legacy amount now covers earlier pending purchases in the same create; mirrored in the e2e mock; rules tests for mismatched (refused) and matching (accepted) creates. Rules not deployed.
 - [x] **BUG-039** (HIGH, fixed 2026-12-04, needs phone check) `src/lib/wallet-sync.ts` first create with no server copy writes a one-off `p_legacy_<uid>` purchase row for creditsPurchased not covered by pending p_ rows; `firestore.rules` accepts creditsPurchased on wallet create only with that row, the row only as version 1 before the wallet exists and only for the own uid, and an update may never point lastPurchase at a p_legacy_ id. Rules not deployed to the live project.
 - [x] **BUG-038** (HIGH, fixed 2026-12-04) `src/lib/wallet-sync.ts` syncOnce: with no base but pending purchases, the purchases are added on top of the server copy (credits/creditsPurchased += credits, hasPlan) in the same transaction with their p_ rows; sync reports success only when every pending purchase has its p_ row. Play purchases tracked by wallet sync are consumed by a committed-listener only after their p_ row lands (`local-api.ts` purchaseCredits; untracked ones still consume after grant). New e2e case in `walletsync` (fresh device, remote offline, buy, back online).
 - [x] **BUG-037** (HIGH, fixed 2026-12-04, client-trusted interim until task 30) Wallet mirrored to Firestore when signed in to Firebase (Functions backend off): new `src/lib/wallet-sync.ts` writes `wallets/{uid}` (credits, freeTexts, earningsBase, spent, purchased, hasPlan, woman/founding flags, daily day+streak, earnings claims, earnings/withdrawable info, version) + append-only `wallets/{uid}/ledger` (`v{n}` delta row per change, `p_<purchaseToken>` per purchase) on every store write (debounced), as a delta on top of the server copy in a transaction (two phones don't fork, credits clamp at 0); fresh device / cleared data adopts the server copy (getMe pulls it before founding/daily); offline changes are pushed on retry/online. Earnings from other phones stay in the Firestore spendLedger (not double counted). `local-store.ts`: write listener, `getWalletSyncSnapshot`/`applyWalletSync`; `purchaseCredits` records the token before granting and syncs before consume. Rules: owner only, version+1 with matching ledger delta, creditsPurchased up only with a new purchase row (token once), ledger create-only, admin reads; 3 rules tests. New e2e `walletsync`. Purchases consumed before this fix can't be restored automatically.

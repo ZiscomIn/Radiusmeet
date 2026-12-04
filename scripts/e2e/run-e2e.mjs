@@ -318,6 +318,11 @@ const suites = {
         if (d.creditsPurchased > (cur?.creditsPurchased ?? 0)) {
           const legacy = rows.some((x) => x.id.startsWith("p_legacy_"));
           if (legacy && cur) return "legacy-on-update";
+          if (legacy) {
+            const lp = !d.lastPurchase?.startsWith("p_legacy_") && rows.find((x) => x.id === d.lastPurchase);
+            const lr = rows.find((x) => x.id.startsWith("p_legacy_"));
+            if (lr.data.credits !== d.creditsPurchased - (lp ? lp.data.credits : 0)) return "legacy-mismatch";
+          }
           if (!legacy && !(d.lastPurchase?.startsWith("p_") && rows.some((x) => x.id === d.lastPurchase))) return "no-purchase-row";
         }
         for (const x of rows) r[x.id] = x.data;

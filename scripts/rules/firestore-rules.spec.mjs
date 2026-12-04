@@ -179,6 +179,12 @@ describe("wallet mirror (BUG-037)", () => {
     // Without the legacy row the create is refused (the bug); someone else's legacy id is refused.
     await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)]]));
     await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)], leg(B, 40, 1)]));
+    // BUG-040: creditsPurchased must match the legacy row (+ the lastPurchase row).
+    await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 1000000, hasPlan: true }), [["v1", delta(1, 40)], leg(A, 1, 1)]));
+    await assertFails(commit(db(A), A, W({ credits: 60, creditsPurchased: 99, hasPlan: true, lastPurchase: "p_t0" }),
+      [["v1", delta(1, 60)], leg(A, 40, 1), ["p_t0", { type: "purchase", productId: "starter", credits: 20, version: 1, at: 1 }]]));
+    await assertSucceeds(commit(db(B), B, W({ credits: 60, creditsPurchased: 60, hasPlan: true, lastPurchase: "p_t0" }),
+      [["v1", delta(1, 60)], leg(B, 40, 1), ["p_t0", { type: "purchase", productId: "starter", credits: 20, version: 1, at: 1 }]]));
     await assertSucceeds(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)], leg(A, 40, 1)]));
     // Later increases can't use a legacy row again (exists, version != 1, or lastPurchase p_legacy_).
     await assertFails(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2 }), [["v2", delta(2, 100)], leg(A, 100, 2)]));
