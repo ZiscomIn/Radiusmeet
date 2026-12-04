@@ -21,7 +21,7 @@ const FAQ: Array<{ topic: Topic; words: RegExp; answer: string }> = [
     topic: "payments",
     words: /\b(pay\w*|purchas\w*|buy\w*|bought|token\w*|credit\w*|charged|refund\w*|google play|money)\b/i,
     answer:
-      "Payments: tokens are bought through Google Play in the Android app. If you paid but the tokens did not arrive, keep the app open on Wi-Fi: the purchase is re-checked automatically and the tokens are added. Refunds for Play purchases go through Google Play.",
+      "Payments: tokens are bought through Google Play in the Android app. If you paid but the tokens did not arrive, keep the app open on Wi-Fi: the purchase is re-checked automatically and the tokens are added. Refunds for Play purchases go through Google Play. The refund rules (fees deducted) are on the Fair use & rules page, linked on the You page.",
   },
   {
     topic: "verification",

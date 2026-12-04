@@ -22,6 +22,8 @@ import {
 import type { PayoutMethod } from "@/lib/local-store";
 import { SelfieCapture } from "@/components/selfie-capture";
 import { ShareProfileBox } from "@/components/share-profile";
+import { LegalLinks } from "@/components/legal-page";
+import { ownerDetailsMissing } from "@/lib/legal-content";
 import { USER_STATUSES, type UserStatus } from "@/lib/presence";
 
 /** Available / Looking to chat / Busy / Away (task 13). Shown to others in Discover and chat. */
@@ -354,6 +356,14 @@ function Me() {
             <Link to="/setup" className="mt-4 inline-block text-sm text-gold">
               Edit profile & area
             </Link>
+
+            <LegalLinks className="mt-4" />
+            {p.is_admin && ownerDetailsMissing() ? (
+              <p className="mt-2 text-xs text-primary" data-testid="legal-owner-missing">
+                Admin: the grievance officer name/email/address and your city are still placeholders in
+                src/lib/legal-content.ts. Fill them in before publishing.
+              </p>
+            ) : null}
           </div>
         </div>
       ) : null}

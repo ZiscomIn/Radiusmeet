@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
+ * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -1238,6 +1238,7 @@ const suites = {
     await page.goto(`${BASE}/wallet`);
     const before = await inApp(page, async ({ store }) => store.getWallet().credits);
     await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    if (await page.getByTestId("purchase-agree-box").count()) await page.getByTestId("purchase-agree-box").check(); // task 38
     await page.getByRole("button", { name: /Add credits \(sandbox\)/ }).click();
     await page.waitForTimeout(1000);
     const after = await inApp(page, async ({ store }) => store.getWallet().credits);
@@ -1913,6 +1914,78 @@ const suites = {
     const manifest = fs.readFileSync(path.resolve("android/app/src/main/AndroidManifest.xml"), "utf8");
     assert(manifest.includes('android:scheme="radiusmeet"') && manifest.includes('android:pathPrefix="/p/"'), "manifest: share link intent filters missing");
   },
+
+  async legal(page) {
+    // Task 38: Terms / Privacy / Fair use pages, "I agree" at sign-up and before the first purchase.
+    const CLAUSE = "If you don't agree, don't buy or use the app.";
+    const SUB = "The current month is already paid and is not refunded";
+    await page.goto(`${BASE}/login`);
+    await page.getByTestId("signup-agree").waitFor();
+    const submit = page.getByRole("button", { name: /^Create on this phone$/ });
+    assert(await submit.isDisabled(), "sign-up button enabled without the I agree tick");
+    await page.getByTestId("legal-links").getByRole("link", { name: "Terms of Service" }).click();
+    await page.getByTestId("legal-terms").waitFor({ timeout: 15000 });
+    const terms = await page.getByTestId("legal-terms").innerText();
+    for (const t of [CLAUSE, SUB, "Grievance officer", "within 15 days", "laws of India", "last 3 months", "Arbitration", "forfeited", "OWNER TO FILL"])
+      assert(terms.includes(t), `terms page missing: ${t}`);
+    assert(!/don't take part in legal complaints/i.test(terms), "terms must not claim no legal complaints");
+    await page.goto(`${BASE}/privacy`);
+    const priv = await page.getByTestId("legal-privacy").innerText();
+    for (const t of ["Firestore", "about 1 km", "OpenStreetMap", "Google Play Billing", "mirrored to Firestore", "Chats and calls", "Grievance officer"])
+      assert(priv.includes(t), `privacy page missing: ${t}`);
+    await page.goto(`${BASE}/fair-use`);
+    const fair = await page.getByTestId("legal-fair-use").innerText();
+    for (const t of [SUB, "submission fee", "no refund is paid", "15%", "10% of the platform's share", "forfeited"])
+      assert(fair.includes(t), `fair use page missing: ${t}`);
+
+    // Sign-up through the UI (local mode only: never create a real Firebase account).
+    const firebase = await inApp(page, async ({ api }) => api.isFirebaseConfigured());
+    if (!firebase) {
+      await page.goto(`${BASE}/login`);
+      await page.getByLabel("Email").fill("legal-signup@t.io");
+      await page.getByLabel("Password").fill("test1234");
+      await page.getByTestId("signup-agree-box").check();
+      await submit.click();
+      await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 15000 });
+      const rec = await inApp(page, async ({ store }) => {
+        const all = JSON.parse(localStorage.getItem("radiusmeet.agreements.v1") || "{}");
+        return all[store.getSessionUserId()]?.signup ?? null;
+      });
+      const { TERMS_VERSION } = await page.evaluate(() => import("/src/lib/legal-content.ts"));
+      assert(rec && rec.version === TERMS_VERSION && rec.at > 0, "sign-up agreement not stored with date + version");
+      await inApp(page, async ({ store }) => store.localSignOut());
+    }
+
+    // First purchase: clause + tick required; later purchases show one line.
+    await freshUser(page, { email: "legal-buy@t.io" });
+    await page.goto(`${BASE}/wallet`);
+    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByTestId("purchase-agree").waitFor();
+    assert((await page.getByTestId("purchase-agree").innerText()).includes(CLAUSE), "purchase notice missing the clause");
+    const buyBtn = page.getByRole("button", { name: /Add credits \(sandbox\)|Buy with Play|Purchases unavailable/ });
+    assert(await buyBtn.isDisabled(), "buy enabled before I agree");
+    await page.getByTestId("purchase-agree-box").check();
+    assert(!(await buyBtn.isDisabled()), "buy still disabled after I agree");
+    await buyBtn.click();
+    await page.waitForTimeout(800);
+    const rec2 = await inApp(page, async ({ store }) => JSON.parse(localStorage.getItem("radiusmeet.agreements.v1") || "{}")[store.getSessionUserId()]?.purchase ?? null);
+    assert(rec2 && rec2.at > 0, "purchase agreement not stored");
+    await page.goto(`${BASE}/wallet`);
+    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByTestId("purchase-terms-line").waitFor();
+    assert((await page.getByTestId("purchase-agree").count()) === 0, "agreement asked again on the second purchase");
+
+    // Reachable from the You page; hosting copies in sync; rules have the audit log.
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("legal-links").getByRole("link", { name: "Fair use & rules" }).click();
+    await page.getByTestId("legal-fair-use").waitFor({ timeout: 15000 });
+    const chk = spawnSync(process.execPath, ["--experimental-strip-types", path.resolve("scripts/legal-pages.mjs"), "--check"], { encoding: "utf8" });
+    assert(chk.status === 0, `hosting legal pages out of date: ${chk.stderr}`);
+    for (const f of ["terms", "privacy", "fair-use"]) assert(fs.readFileSync(path.resolve(`hosting/${f}/index.html`), "utf8").includes("Grievance officer"), `hosting/${f} missing grievance`);
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /agreements/{userId}/events/{eventId}"), "rules: agreements missing");
+  },
+
 
   async ui(page, ctx) {
     await freshUser(page, { email: "ui@t.io" });
