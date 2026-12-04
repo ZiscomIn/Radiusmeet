@@ -78,12 +78,15 @@ function assert(cond, msg) {
 
 // ---------- helpers that run inside the page (Vite serves /src modules) ----------
 async function inApp(page, fn, arg) {
-  try {
-    return await inAppOnce(page, fn, arg);
-  } catch (e) {
-    if (!/Execution context was destroyed/.test(String(e?.message))) throw e;
-    await page.waitForLoadState("networkidle").catch(() => {});
-    return inAppOnce(page, fn, arg);
+  // BUG-046: a Vite reload can destroy the context; wait for the reload and retry (3 tries).
+  for (let i = 0; ; i++) {
+    try {
+      return await inAppOnce(page, fn, arg);
+    } catch (e) {
+      if (i >= 2 || !/Execution context was destroyed|Failed to fetch dynamically imported module/.test(String(e?.message))) throw e;
+      await page.waitForLoadState("load").catch(() => {});
+      await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
+    }
   }
 }
 

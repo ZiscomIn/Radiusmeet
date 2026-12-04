@@ -12,7 +12,7 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel, deleteField } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel, deleteField, serverTimestamp } from "firebase/firestore";
 
 // Denied writes are expected in these tests; keep the output readable.
 setLogLevel("silent");
@@ -534,7 +534,7 @@ describe("task 46: shared profile links", () => {
 });
 
 describe("task 38: agreements audit log", () => {
-  const row = { kind: "signup", version: "2026-12-04", at: Date.now() };
+  const row = { kind: "signup", version: "2026-12-04", at: serverTimestamp(), clientAt: Date.now() };
   test("owner appends; others can't; nobody edits or deletes", async () => {
     const ref = doc(db(A), "agreements", A, "events", "e1");
     await assertSucceeds(setDoc(ref, row));
@@ -548,10 +548,12 @@ describe("task 38: agreements audit log", () => {
     await assertFails(getDoc(doc(db(B), "agreements", A, "events", "e1")));
     await assertSucceeds(getDoc(doc(db(C, { admin: true }), "agreements", A, "events", "e1")));
   });
-  test("at must be within 5 minutes of server time", async () => {
+  test("at must be the server time; clientAt (any device clock) is unchecked", async () => {
     await assertFails(setDoc(doc(db(A), "agreements", A, "events", "t1"), { ...row, at: 1 }));
-    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "t2"), { ...row, at: Date.now() + 3600000 }));
-    await assertSucceeds(setDoc(doc(db(A), "agreements", A, "events", "t3"), { ...row, at: Date.now() }));
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "t2"), { ...row, at: Date.now() }));
+    await assertSucceeds(setDoc(doc(db(A), "agreements", A, "events", "t3"), { ...row, clientAt: 1 }));
+    await assertSucceeds(setDoc(doc(db(A), "agreements", A, "events", "t4"), { kind: "signup", version: "v", at: serverTimestamp() }));
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "t5"), { ...row, clientAt: "x" }));
   });
 });
 

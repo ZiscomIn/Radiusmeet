@@ -2,7 +2,7 @@
  * Task 38: "I agree" records. Stored on this phone (per account) and, when Firebase is on,
  * as an append-only row in agreements/{uid}/events (date + terms version), for the audit log.
  */
-import { addDoc, collection } from "firebase/firestore";
+import { addDoc, collection, serverTimestamp } from "firebase/firestore";
 import { getFirebaseCurrentUser, getFirebaseDb, isFirebaseConfigured } from "@/lib/firebase";
 import { TERMS_VERSION } from "@/lib/legal-content";
 
@@ -44,5 +44,7 @@ export function recordAgreement(userId: string | null, kind: AgreementKind): voi
   const db = getFirebaseDb();
   const uid = getFirebaseCurrentUser()?.uid;
   if (!db || !uid) return;
-  void addDoc(collection(db, "agreements", uid, "events"), { kind, version: TERMS_VERSION, at }).catch(() => {});
+  void addDoc(collection(db, "agreements", uid, "events"), { kind, version: TERMS_VERSION, at: serverTimestamp(), clientAt: at }).catch(
+    (e) => console.warn("agreement audit row not saved", e),
+  );
 }
