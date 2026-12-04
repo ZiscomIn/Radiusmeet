@@ -1,4 +1,6 @@
-import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate, useNavigate } from "@tanstack/react-router";
+import { LegalLinks } from "@/components/legal-page";
+import { recordAgreement } from "@/lib/legal";
 import { BrandScreen } from "@/components/brand-screen";
 import {
   getSessionUserId,
@@ -20,12 +22,17 @@ function Login() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [forgot, setForgot] = useState(false);
+  const [agreed, setAgreed] = useState(false);
 
   // Session is local (this phone only)
   if (getSessionUserId()) return <Navigate to="/discover" />;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (mode === "up" && !agreed) {
+      setError('Please tick "I agree" to create an account.');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -35,6 +42,7 @@ function Login() {
         setError(res.error);
         return;
       }
+      if (mode === "up") recordAgreement(getSessionUserId(), "signup");
       void navigate({ to: "/discover" });
     } finally {
       setBusy(false);
@@ -91,6 +99,25 @@ function Login() {
             className="w-full rounded-2xl border border-border bg-surface px-4 py-3"
           />
         </label>
+        {mode === "up" ? (
+          <label className="flex items-start gap-2 text-xs text-muted" data-testid="signup-agree">
+            <input
+              type="checkbox"
+              data-testid="signup-agree-box"
+              checked={agreed}
+              onChange={(e) => setAgreed(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              I'm 18+ and I agree to the{" "}
+              <Link to="/terms" className="underline">Terms of Service</Link>,{" "}
+              <Link to="/privacy" className="underline">Privacy policy</Link> and{" "}
+              <Link to="/fair-use" className="underline">Fair use & rules</Link>. All decisions by RadiusMeet
+              (bans, refunds, moderation, disputes between users) are final, and you meet and talk to people
+              at your own risk. If you don't agree, don't use the app.
+            </span>
+          </label>
+        ) : null}
         {error ? <p className="text-sm text-primary">{error}</p> : null}
         {mode === "in" ? (
           <button
@@ -104,8 +131,8 @@ function Login() {
         ) : null}
         <button
           type="submit"
-          disabled={busy}
-          className="w-full rounded-full bg-primary py-3 font-semibold text-primary-fg"
+          disabled={busy || (mode === "up" && !agreed)}
+          className="w-full rounded-full bg-primary py-3 font-semibold text-primary-fg disabled:opacity-50"
         >
           {busy ? "Please wait…" : mode === "up" ? "Create on this phone" : "Sign in on this phone"}
         </button>
@@ -115,6 +142,7 @@ function Login() {
             : "Firebase not configured yet — account stays on this phone. After download, paste Firebase keys in src/lib/firebase.ts to enable live users."}
         </p>
       </form>
+      <LegalLinks className="relative mt-6" />
       {forgot ? <ForgotPassword initialEmail={email} onClose={() => setForgot(false)} /> : null}
     </main>
   );

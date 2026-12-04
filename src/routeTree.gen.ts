@@ -13,9 +13,12 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ChatsRouteImport } from './routes/chats'
 import { Route as DiscoverRouteImport } from './routes/discover'
+import { Route as FairUseRouteImport } from './routes/fair-use'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MeRouteImport } from './routes/me'
+import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as SetupRouteImport } from './routes/setup'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as WalletRouteImport } from './routes/wallet'
 import { Route as CallIdRouteImport } from './routes/call.$id'
 import { Route as ChatsIndexRouteImport } from './routes/chats.index'
@@ -43,6 +46,11 @@ const DiscoverRoute = DiscoverRouteImport.update({
   path: '/discover',
   getParentRoute: () => rootRouteImport,
 } as any)
+const FairUseRoute = FairUseRouteImport.update({
+  id: '/fair-use',
+  path: '/fair-use',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -53,9 +61,19 @@ const MeRoute = MeRouteImport.update({
   path: '/me',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SetupRoute = SetupRouteImport.update({
   id: '/setup',
   path: '/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const WalletRoute = WalletRouteImport.update({
@@ -94,9 +112,12 @@ export interface FileRoutesByFullPath {
   '/admin': typeof AdminRoute
   '/chats': typeof ChatsRouteWithChildren
   '/discover': typeof DiscoverRoute
+  '/fair-use': typeof FairUseRoute
   '/login': typeof LoginRoute
   '/me': typeof MeRoute
+  '/privacy': typeof PrivacyRoute
   '/setup': typeof SetupRoute
+  '/terms': typeof TermsRoute
   '/wallet': typeof WalletRoute
   '/call/$id': typeof CallIdRoute
   '/chats/$id': typeof ChatsIdRoute
@@ -108,9 +129,12 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admin': typeof AdminRoute
   '/discover': typeof DiscoverRoute
+  '/fair-use': typeof FairUseRoute
   '/login': typeof LoginRoute
   '/me': typeof MeRoute
+  '/privacy': typeof PrivacyRoute
   '/setup': typeof SetupRoute
+  '/terms': typeof TermsRoute
   '/wallet': typeof WalletRoute
   '/call/$id': typeof CallIdRoute
   '/chats/$id': typeof ChatsIdRoute
@@ -124,9 +148,12 @@ export interface FileRoutesById {
   '/admin': typeof AdminRoute
   '/chats': typeof ChatsRouteWithChildren
   '/discover': typeof DiscoverRoute
+  '/fair-use': typeof FairUseRoute
   '/login': typeof LoginRoute
   '/me': typeof MeRoute
+  '/privacy': typeof PrivacyRoute
   '/setup': typeof SetupRoute
+  '/terms': typeof TermsRoute
   '/wallet': typeof WalletRoute
   '/call/$id': typeof CallIdRoute
   '/chats/$id': typeof ChatsIdRoute
@@ -141,9 +168,12 @@ export interface FileRouteTypes {
     | '/admin'
     | '/chats'
     | '/discover'
+    | '/fair-use'
     | '/login'
     | '/me'
+    | '/privacy'
     | '/setup'
+    | '/terms'
     | '/wallet'
     | '/call/$id'
     | '/chats/$id'
@@ -155,9 +185,12 @@ export interface FileRouteTypes {
     | '/'
     | '/admin'
     | '/discover'
+    | '/fair-use'
     | '/login'
     | '/me'
+    | '/privacy'
     | '/setup'
+    | '/terms'
     | '/wallet'
     | '/call/$id'
     | '/chats/$id'
@@ -170,9 +203,12 @@ export interface FileRouteTypes {
     | '/admin'
     | '/chats'
     | '/discover'
+    | '/fair-use'
     | '/login'
     | '/me'
+    | '/privacy'
     | '/setup'
+    | '/terms'
     | '/wallet'
     | '/call/$id'
     | '/chats/$id'
@@ -186,9 +222,12 @@ export interface RootRouteChildren {
   AdminRoute: typeof AdminRoute
   ChatsRoute: typeof ChatsRouteWithChildren
   DiscoverRoute: typeof DiscoverRoute
+  FairUseRoute: typeof FairUseRoute
   LoginRoute: typeof LoginRoute
   MeRoute: typeof MeRoute
+  PrivacyRoute: typeof PrivacyRoute
   SetupRoute: typeof SetupRoute
+  TermsRoute: typeof TermsRoute
   WalletRoute: typeof WalletRoute
   CallIdRoute: typeof CallIdRoute
   PCodeRoute: typeof PCodeRoute
@@ -225,6 +264,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof DiscoverRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/fair-use': {
+      id: '/fair-use'
+      path: '/fair-use'
+      fullPath: '/fair-use'
+      preLoaderRoute: typeof FairUseRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -239,11 +285,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/setup': {
       id: '/setup'
       path: '/setup'
       fullPath: '/setup'
       preLoaderRoute: typeof SetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/wallet': {
@@ -308,9 +368,12 @@ const rootRouteChildren: RootRouteChildren = {
   AdminRoute: AdminRoute,
   ChatsRoute: ChatsRouteWithChildren,
   DiscoverRoute: DiscoverRoute,
+  FairUseRoute: FairUseRoute,
   LoginRoute: LoginRoute,
   MeRoute: MeRoute,
+  PrivacyRoute: PrivacyRoute,
   SetupRoute: SetupRoute,
+  TermsRoute: TermsRoute,
   WalletRoute: WalletRoute,
   CallIdRoute: CallIdRoute,
   PCodeRoute: PCodeRoute,

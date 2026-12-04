@@ -3,9 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { isNativeApp, isNativePlayBillingAvailable, PURCHASES_UNAVAILABLE } from "@/lib/billing";
-import { PACKS, getMe, purchaseCredits } from "@/lib/local-api";
+import { PACKS, getMe, getSessionUserId, purchaseCredits } from "@/lib/local-api";
 import { BATCH3, ECONOMY } from "@/lib/economy";
 import { isBackendConfigured } from "@/lib/backend";
+import { hasAgreed, recordAgreement } from "@/lib/legal";
+import { AGREEMENT_CLAUSE } from "@/lib/legal-content";
+import { LegalLinks } from "@/components/legal-page";
 
 export const Route = createFileRoute("/wallet")({
   component: () => (
@@ -32,6 +35,11 @@ function Wallet() {
   const native = isNativePlayBillingAvailable();
   // Native app without the Play bridge: no sandbox, purchases are off (BUG-026)
   const unavailable = !native && isNativeApp();
+  // Task 38: before the first purchase (per terms version) the user must tick "I agree".
+  const uid = getSessionUserId();
+  const [agreedBefore, setAgreedBefore] = useState(() => hasAgreed(uid, "purchase"));
+  const [agreeTick, setAgreeTick] = useState(false);
+  const needsAgree = !agreedBefore && !agreeTick;
 
   const buy = useMutation({
     mutationFn: (packId: "starter" | "plus" | "night") => purchaseCredits({ data: { packId } }),
@@ -147,6 +155,25 @@ function Wallet() {
                 ? "You will complete payment in the Google Play purchase sheet."
                 : "Sandbox only — no card is charged here. Wire window.RadiusMeetBilling in your Android shell for real Play purchases."}
             </p>
+            {agreedBefore ? (
+              <p className="mt-3 text-[11px] text-muted" data-testid="purchase-terms-line">
+                Buying means you accept the Terms of Service and Fair use & rules.
+              </p>
+            ) : (
+              <div className="mt-3 rounded-2xl border border-border bg-bg p-3" data-testid="purchase-agree">
+                <p className="text-xs text-fg">{AGREEMENT_CLAUSE}</p>
+                <LegalLinks className="mt-2" />
+                <label className="mt-2 flex items-center gap-2 text-xs text-fg">
+                  <input
+                    type="checkbox"
+                    data-testid="purchase-agree-box"
+                    checked={agreeTick}
+                    onChange={(e) => setAgreeTick(e.target.checked)}
+                  />
+                  I agree
+                </label>
+              </div>
+            )}
             {status ? (
               <p className="mt-3 text-sm text-gold" data-testid="wallet-sheet-status">{status}</p>
             ) : null}
@@ -162,8 +189,14 @@ function Wallet() {
               </button>
               <button
                 className="flex-1 rounded-full bg-primary py-3 text-primary-fg"
-                onClick={() => buy.mutate(open.id)}
-                disabled={buy.isPending || unavailable}
+                onClick={() => {
+                  if (!agreedBefore) {
+                    recordAgreement(uid, "purchase");
+                    setAgreedBefore(true);
+                  }
+                  buy.mutate(open.id);
+                }}
+                disabled={buy.isPending || unavailable || needsAgree}
               >
                 {unavailable ? PURCHASES_UNAVAILABLE : buy.isPending ? "Processing…" : native ? "Buy with Play" : "Add credits (sandbox)"}
               </button>

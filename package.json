@@ -21,7 +21,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "test:rules": "node scripts/test-rules.mjs",
-    "e2e:backend": "node scripts/e2e/backend-on.mjs"
+    "e2e:backend": "node scripts/e2e/backend-on.mjs",
+    "legal:pages": "node --experimental-strip-types scripts/legal-pages.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",

@@ -492,6 +492,23 @@ describe("task 46: shared profile links", () => {
   });
 });
 
+describe("task 38: agreements audit log", () => {
+  const row = { kind: "signup", version: "2026-12-04", at: 1 };
+  test("owner appends; others can't; nobody edits or deletes", async () => {
+    const ref = doc(db(A), "agreements", A, "events", "e1");
+    await assertSucceeds(setDoc(ref, row));
+    await assertSucceeds(addDoc(collection(db(A), "agreements", A, "events"), { ...row, kind: "purchase" }));
+    await assertFails(setDoc(doc(db(B), "agreements", A, "events", "e2"), row));
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "e3"), { ...row, kind: "other" }));
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "e4"), { ...row, extra: 1 }));
+    await assertFails(updateDoc(ref, { version: "x" }));
+    await assertFails(deleteDoc(ref));
+    await assertSucceeds(getDoc(ref));
+    await assertFails(getDoc(doc(db(B), "agreements", A, "events", "e1")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "agreements", A, "events", "e1")));
+  });
+});
+
 describe("everything else is closed", () => {
   test("unknown collections", async () => {
     await assertFails(setDoc(doc(db(A), "anything", "x"), { a: 1 }));
