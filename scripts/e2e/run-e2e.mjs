@@ -365,6 +365,35 @@ const suites = {
       assert((await W(page)) === 100, `balance after clear + sign in: ${await W(page)}`);
       assert(Object.keys(server.rows.uidW).length === rowsAfterBuy, "fresh device must not re-record the purchase");
 
+      // BUG-038: fresh device (cleared data), remote offline so the pull fails, buy, back online:
+      // the purchase is added on top of the server copy, one p_ row, consumed only after commit.
+      await inApp(page, async () => { localStorage.clear(); });
+      await install(page);
+      await inApp(page, async () => { window.__wsOffline = true; });
+      await freshUser(page, { email: "ws@t.io" });
+      const fb = await inApp(page, async ({ api, store }) => {
+        window.__consumed = [];
+        window.RadiusMeetBilling = { ...(window.RadiusMeetBilling ?? {}), consume: async (t) => { window.__consumed.push(t); } };
+        const pulled = await api.syncWalletNow({ pull: true });
+        await api.noteWalletPurchase({ token: "tok/ws2", productId: "starter", credits: 50 });
+        store.addCredits(50);
+        const offlineOk = await api.syncWalletNow();
+        const consumedOffline = window.__consumed.length;
+        window.__wsOffline = false;
+        const onlineOk = await api.syncWalletNow();
+        await new Promise((r) => setTimeout(r, 50));
+        return { pulled, offlineOk, consumedOffline, onlineOk, consumed: window.__consumed, credits: store.getWallet().credits, row: api.purchaseRowId("tok/ws2") };
+      });
+      assert(!fb.pulled && !fb.offlineOk, `offline sync must not report success ${JSON.stringify(fb)}`);
+      assert(fb.consumedOffline === 0, "must not consume before the p_ row is committed");
+      assert(fb.onlineOk && fb.credits === 150, `fresh-device purchase kept: ${JSON.stringify(fb)}`);
+      assert(server.docs.uidW.credits === 150 && server.docs.uidW.creditsPurchased === 150, `server ${JSON.stringify(server.docs.uidW)}`);
+      assert(Object.keys(server.rows.uidW).filter((k) => k === fb.row).length === 1 && server.rows.uidW[fb.row].credits === 50, "one p_ row");
+      assert(fb.consumed.length === 1 && fb.consumed[0] === "tok/ws2", `consumed once after commit: ${fb.consumed}`);
+      await inApp(page, async ({ store }) => store.spendCredits(50));
+      assert(await sync(page), "sync back to 100");
+      assert(server.docs.uidW.credits === 100, `server back to 100: ${server.docs.uidW.credits}`);
+
       // Phone 2 signs in to the same account.
       await install(page2);
       await freshUser(page2, { email: "ws@t.io" });

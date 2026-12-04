@@ -93,7 +93,7 @@ export function __setWalletRemoteImpl(next: WalletRemoteImpl | null) {
 
 // ---------- per-device sync state (base = last synced server copy) ----------
 
-type PendingPurchase = { id: string; productId: string; credits: number; at: number };
+type PendingPurchase = { id: string; productId: string; credits: number; at: number; token?: string };
 type SyncState = {
   localUserId?: string;
   base?: WalletSyncVals;
@@ -125,13 +125,20 @@ export function purchaseRowId(token: string) {
 }
 
 /** Record a purchase before its credits are added, so the next sync writes its ledger row. */
-export async function noteWalletPurchase(p: { token?: string; productId: string; credits: number }) {
+export async function noteWalletPurchase(p: { token?: string; productId: string; credits: number }): Promise<boolean> {
   const uid = await impl.myUid().catch(() => null);
-  if (!uid) return;
+  if (!uid) return false;
   const st = readState()[uid] ?? {};
   const id = purchaseRowId(p.token || `sandbox-${rid()}`);
-  st.purchases = [...(st.purchases ?? []).filter((x) => x.id !== id), { id, productId: p.productId, credits: p.credits, at: Date.now() }];
+  st.purchases = [...(st.purchases ?? []).filter((x) => x.id !== id), { id, productId: p.productId, credits: p.credits, at: Date.now(), token: p.token }];
   saveState(uid, st);
+  return true;
+}
+
+/** BUG-038: called with the Play token once a purchase's p_ row is committed (then consume it). */
+let committedListener: ((token: string) => void) | null = null;
+export function setPurchaseCommittedListener(fn: ((token: string) => void) | null) {
+  committedListener = fn;
 }
 
 function merge(server: WalletSyncVals, local: WalletSyncVals, base: WalletSyncVals): WalletSyncVals {
@@ -207,9 +214,15 @@ async function syncOnce(pull: boolean): Promise<boolean> {
   try {
     result = await impl.commit(uid, (server) => {
       if (server && server.lastCommit === commitId) return { write: null, rows: [] }; // landed before
-      if (!base && server) return { write: null, rows: [] }; // fresh device: the server copy wins
+      // Fresh device: the server copy wins, plus purchases made here before the first sync (BUG-038).
+      if (!base && server && purchases.length === 0) return { write: null, rows: [] };
       const prev = server ?? null;
-      const vals = prev && base ? merge(valsOf(prev), snap.vals, base) : { ...snap.vals };
+      let vals: WalletSyncVals;
+      if (prev && base) vals = merge(valsOf(prev), snap.vals, base);
+      else if (prev) {
+        const add = purchases.reduce((a, p) => a + p.credits, 0);
+        vals = { ...valsOf(prev), credits: prev.credits + add, creditsPurchased: prev.creditsPurchased + add, hasPlan: true };
+      } else vals = { ...snap.vals };
       const claims = { ...(prev?.claims ?? {}), ...snap.claims };
       const claimsNew = Object.keys(claims).length !== Object.keys(prev?.claims ?? {}).length;
       if (prev && same(vals, valsOf(prev)) && !claimsNew && purchases.length === 0) return { write: null, rows: [] };
@@ -258,8 +271,10 @@ async function syncOnce(pull: boolean): Promise<boolean> {
     inflight: undefined,
     purchases: (latest.purchases ?? []).filter((p) => !done.has(p.id)),
   });
+  for (const p of purchases) if (done.has(p.id) && p.token) committedListener?.(p.token);
   if (!same(local, valsOf(result)) || (latest.purchases ?? []).some((p) => !done.has(p.id))) again = true;
-  return true;
+  // In sync only when every purchase seen here has its p_ row on the server.
+  return purchases.every((p) => done.has(p.id));
 }
 
 function scheduleRetry() {

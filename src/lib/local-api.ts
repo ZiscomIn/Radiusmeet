@@ -3,7 +3,10 @@
  * - Always keeps a local copy on the phone (works offline / before Firebase is hooked up).
  * - When Firebase config is filled in, also syncs profiles and loads live users.
  */
-import { installWalletSync, noteWalletPurchase, syncWalletNow } from "@/lib/wallet-sync";
+import { installWalletSync, noteWalletPurchase, setPurchaseCommittedListener, syncWalletNow } from "@/lib/wallet-sync";
+setPurchaseCommittedListener((token) => {
+  if (!token.startsWith("sandbox-")) void consumeNativePurchase(token).catch(() => {});
+});
 import {
   addCredits,
   adminGrantCreditsToEmail,
@@ -94,7 +97,9 @@ import {
   adminReviewSelfie,
   findUserIdByEmail,
 } from "@/lib/local-store";
-import { batch3Remote } from "@/lib/batch3-remote";
+import { batch3Remote, type RemoteEarning } from "@/lib/batch3-remote";
+import { realCallUid } from "@/lib/webrtc";
+import type { WithdrawLine } from "@/lib/local-store";
 import { faqAutoReply } from "@/lib/support-faq";
 import { isOnlineAt, isUserStatus, type UserStatus } from "@/lib/presence";
 import {
@@ -2099,13 +2104,17 @@ export async function purchaseCredits(args: { data: { packId: PackId } }) {
   }
 
   // BUG-037: ledger row for this purchase (id from the token) goes with the next wallet sync.
-  await noteWalletPurchase({ token: result.purchaseToken, productId: result.productId ?? pack?.playProductId ?? args.data.packId, credits: result.creditsGranted });
+  const tracked = await noteWalletPurchase({ token: result.purchaseToken, productId: result.productId ?? pack?.playProductId ?? args.data.packId, credits: result.creditsGranted });
   addCredits(result.creditsGranted);
   if (result.source === "play" && result.purchaseToken) {
-    // Best effort: get it onto the server before consuming (stays on the phone + retried if not).
-    await Promise.race([syncWalletNow(), new Promise((res) => setTimeout(res, 8_000))]);
-    // BUG-007: consume only after the credits are in the wallet.
-    await consumeNativePurchase(result.purchaseToken);
+    if (tracked) {
+      // BUG-038: consumed by the wallet-sync listener only once its p_ row is committed
+      // (now or on a later retry, also after an app restart).
+      await Promise.race([syncWalletNow(), new Promise((res) => setTimeout(res, 8_000))]);
+    } else {
+      // BUG-007: not synced to Firestore: consume once the credits are in the wallet.
+      await consumeNativePurchase(result.purchaseToken);
+    }
   }
   return {
     ok: true as const,
@@ -2147,7 +2156,7 @@ export async function requestWithdraw(payout?: PayoutMethod) {
       return { ok: false as const, message: e instanceof Error ? e.message : "Could not send request" };
     }
   }
-  const res = createWithdrawRequest(payout);
+  const res = createWithdrawRequest(payout, (await realCallUid().catch(() => null)) ?? undefined);
   if (!res.ok) return { ok: false as const, message: res.message };
   return {
     ok: true as const,
@@ -2175,6 +2184,41 @@ export async function syncRemoteEarnings() {
 /** email -> userId for support threads (backend mode; close/reopen are keyed by email in the UI). */
 const supportUserByEmail = new Map<string, string>();
 
+export type LedgerCheck = { lines: WithdrawLine[]; share: number; claimed: number; mismatch: boolean };
+
+/** Admin: breakdown of each withdraw request from the Firestore spendLedger, flagged when it doesn't match the claim. */
+async function withLedgerCheck<R extends { id: string; userId: string; status: string; createdAt: number; amountCredits: number; earnedTokens?: number; requesterUid?: string }>(
+  reqs: R[],
+  backend: boolean,
+): Promise<Array<R & { ledgerCheck?: LedgerCheck }>> {
+  const cache = new Map<string, Promise<RemoteEarning[]>>();
+  return Promise.all(
+    reqs.map(async (r) => {
+      const uid = r.requesterUid ?? (backend ? r.userId : undefined);
+      if (!uid || r.status === "rejected") return r;
+      if (!cache.has(uid)) cache.set(uid, batch3Remote().adminReceivedBy(uid).catch(() => []));
+      const rows = await cache.get(uid)!;
+      // Rows after this user's previous (not rejected) request, up to this one, inside the withdraw window.
+      const prev = reqs
+        .filter((x) => x !== r && x.status !== "rejected" && (x.requesterUid ?? (backend ? x.userId : undefined)) === uid && x.createdAt < r.createdAt)
+        .reduce((a, x) => Math.max(a, x.createdAt), r.createdAt - ECONOMY.withdrawWindowMs);
+      const by = new Map<string, WithdrawLine>();
+      let share = 0;
+      for (const e of rows) {
+        if (e.createdAt <= prev || e.createdAt > r.createdAt) continue;
+        let l = by.get(e.spenderUid);
+        if (!l) by.set(e.spenderUid, (l = { spenderId: e.spenderUid, spenderName: e.spenderUid.slice(0, 8), kinds: {}, tokens: 0, share: 0 }));
+        l.kinds[e.kind] = (l.kinds[e.kind] ?? 0) + 1;
+        l.tokens += e.tokens;
+        l.share += e.share;
+        share += e.share;
+      }
+      const claimed = r.earnedTokens ?? r.amountCredits;
+      return { ...r, ledgerCheck: { lines: [...by.values()], share, claimed, mismatch: Math.abs(share - claimed) > 0.5 } };
+    }),
+  );
+}
+
 export async function getAdminDashboard() {
   const me = getProfile();
   if (!me?.isAdmin) return { ok: false as const, message: "Admin only" };
@@ -2188,7 +2232,7 @@ export async function getAdminDashboard() {
       users: bySpend,
       topSpenders: bySpend.slice(0, 10),
       topEarners: byEarn.slice(0, 10),
-      withdrawRequests: shared.withdrawRequests,
+      withdrawRequests: await withLedgerCheck(shared.withdrawRequests, true),
       supportMessages: shared.supportThreads.flatMap((t) => t.messages).sort((a, b) => b.createdAt - a.createdAt),
       supportThreads: shared.supportThreads,
       payoutPaypal: getPayoutPaypal(),
@@ -2210,7 +2254,7 @@ export async function getAdminDashboard() {
     users: bySpend,
     topSpenders: bySpend.slice(0, 10),
     topEarners: byEarn.slice(0, 10),
-    withdrawRequests: listWithdrawRequests(),
+    withdrawRequests: await withLedgerCheck(listWithdrawRequests(), false),
     supportMessages: listSupportMessages(),
     supportThreads: listSupportThreads(),
     payoutPaypal: getPayoutPaypal(),

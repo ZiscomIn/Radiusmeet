@@ -48,6 +48,16 @@ export function batch3Remote() {
         };
       });
     },
+    /** Admin: spends recorded on Firestore for one receiver (withdraw check). */
+    async adminReceivedBy(uid: string): Promise<RemoteEarning[]> {
+      const db = getFirebaseDb();
+      if (!db || !uid) return [];
+      const snap = await getDocs(query(collection(db, "spendLedger"), where("receiverUid", "==", uid), limit(1000)));
+      return snap.docs.map((d) => {
+        const x = d.data();
+        return { id: d.id, spenderUid: String(x.spenderUid), kind: String(x.kind), tokens: Number(x.tokens) || 0, share: Number(x.share) || 0, createdAt: Number(x.createdAt) || 0 };
+      });
+    },
     async saveSelfie(data: string, pose: string) {
       const db = getFirebaseDb();
       const me = await realCallUid();

@@ -124,6 +124,8 @@ export type WithdrawRequest = {
   checkedAt?: number;
   /** How admin fulfilled: cash outside app, or in-app credits */
   fulfillNote?: string;
+  /** Firebase uid of the requester (admin checks the Firestore spendLedger). */
+  requesterUid?: string;
 };
 
 export type SupportMessage = {
@@ -979,7 +981,7 @@ function breakdownOf(s: Store, entries: EarningsEntry[]): WithdrawLine[] {
 }
 
 /** Task 25: a woman asks for her earnings (min $20). Her unclaimed earnings are reserved for it. */
-export function createWithdrawRequest(payout?: PayoutMethod):
+export function createWithdrawRequest(payout?: PayoutMethod, requesterUid?: string):
   | { ok: true; request: WithdrawRequest }
   | { ok: false; message: string } {
   const s = read();
@@ -1013,6 +1015,7 @@ export function createWithdrawRequest(payout?: PayoutMethod):
     earnedTokens: eligible,
     payout,
     breakdown: breakdownOf(s, entries),
+    ...(requesterUid ? { requesterUid } : {}),
     status: "pending",
     createdAt: Date.now(),
   };

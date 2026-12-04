@@ -31,6 +31,7 @@ type Req = {
   breakdown?: WithdrawLine[];
   autoApproved?: boolean;
   fulfillNote?: string;
+  ledgerCheck?: { lines: WithdrawLine[]; share: number; claimed: number; mismatch: boolean };
 };
 
 function payoutText(p?: PayoutMethod) {
@@ -98,6 +99,24 @@ export function WithdrawAdmin({ requests, onNote }: { requests: Req[]; onNote: (
             ))}
           </tbody>
         </table>
+      ) : null}
+      {r.ledgerCheck ? (
+        <div className="mt-2 text-xs" data-testid="withdraw-ledger">
+          <p className={r.ledgerCheck.mismatch ? "font-semibold text-red-400" : "text-emerald-400"} data-testid={r.ledgerCheck.mismatch ? "withdraw-mismatch" : "withdraw-match"}>
+            {r.ledgerCheck.mismatch
+              ? `Mismatch: claims ${r.ledgerCheck.claimed}, server ledger shows ${r.ledgerCheck.share}. Check before paying.`
+              : `Server ledger matches (${r.ledgerCheck.share}).`}
+          </p>
+          {r.ledgerCheck.lines.length ? (
+            <ul className="text-muted">
+              {r.ledgerCheck.lines.map((l) => (
+                <li key={l.spenderId}>
+                  {l.spenderName}: {Object.entries(l.kinds).map(([k, n]) => `${KIND_LABEL[k] ?? k} ${n}`).join(", ")} · {l.tokens} tokens · {l.share}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       ) : null}
       <div className="mt-2 flex flex-wrap gap-2">
         {ready ? (
