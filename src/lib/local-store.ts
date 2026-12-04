@@ -54,6 +54,16 @@ export type LocalProfile = {
   hideNearby?: boolean;
   /** Task 37: travel mode city (Silver+), device only. */
   travelCity?: string | null;
+  /** Task 49: "Search around" my current location (default) or my home area. */
+  searchFrom?: "current" | "home";
+  /** Task 49: home area the user typed (city/area name) and its rounded ~1 km cell. */
+  homeArea?: string | null;
+  homeGeohash?: string | null;
+  homeCountry?: string | null;
+  /** Task 49: my last device area, kept while searching from home (restored when switching back). */
+  currentGeohash?: string | null;
+  currentCountry?: string | null;
+  currentArea?: string | null;
   /** Set for admin accounts */
   isAdmin?: boolean;
   /** Last time the app was open for this account, ms (task 7d). */
@@ -442,6 +452,13 @@ export function setLocalLocationPrefs(fields: {
   hideDistance?: boolean;
   hideNearby?: boolean;
   travelCity?: string | null;
+  searchFrom?: "current" | "home";
+  homeArea?: string | null;
+  homeGeohash?: string | null;
+  homeCountry?: string | null;
+  currentGeohash?: string | null;
+  currentCountry?: string | null;
+  currentArea?: string | null;
 }): LocalProfile | null {
   const s = read();
   const id = s.sessionUserId;
@@ -454,6 +471,15 @@ export function setLocalLocationPrefs(fields: {
   if (fields.hideDistance !== undefined) p.hideDistance = woman && fields.hideDistance;
   if (fields.hideNearby !== undefined) p.hideNearby = woman && fields.hideNearby;
   if (fields.travelCity !== undefined) p.travelCity = fields.travelCity;
+  if (fields.searchFrom !== undefined) p.searchFrom = fields.searchFrom === "home" ? "home" : "current";
+  if (fields.homeArea !== undefined) p.homeArea = fields.homeArea?.trim() || null;
+  if (fields.homeGeohash !== undefined)
+    p.homeGeohash = fields.homeGeohash && isValidGeohash(fields.homeGeohash) ? fields.homeGeohash : null;
+  if (fields.homeCountry !== undefined) p.homeCountry = fields.homeCountry;
+  if (fields.currentGeohash !== undefined)
+    p.currentGeohash = fields.currentGeohash && isValidGeohash(fields.currentGeohash) ? fields.currentGeohash : null;
+  if (fields.currentCountry !== undefined) p.currentCountry = fields.currentCountry;
+  if (fields.currentArea !== undefined) p.currentArea = fields.currentArea;
   p.lat = null;
   p.lng = null;
   write(s);

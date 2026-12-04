@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
 import { badgeChip, dismissFoundingWelcome, getMe, listDiscover, openChat, refreshMyArea, setDiscoverRadius } from "@/lib/local-api";
-import { getLocationConsent, RADIUS_CHOICES, setLocationConsent, WIDEN_TO_KM, type RadiusChoice } from "@/lib/geo";
+import { AREA_REFRESH_MS, getLocationConsent, RADIUS_CHOICES, setLocationConsent, WIDEN_TO_KM, type RadiusChoice } from "@/lib/geo";
 import { statusLabel } from "@/lib/presence";
 
 export const Route = createFileRoute("/discover")({
@@ -26,12 +26,26 @@ function Discover() {
   const [locMsg, setLocMsg] = useState<string | null>(null);
   const [radiusMsg, setRadiusMsg] = useState<string | null>(null);
 
-  // Task 37: the rounded area is refreshed only while the app is open (never in the background).
+  // Task 37/49: the rounded area is refreshed only while the app is open (on open, then every
+  // few minutes while the page is visible; never in the background).
   useEffect(() => {
-    if (getLocationConsent() !== "granted") return;
-    void refreshMyArea().then((r) => {
-      if (r.ok) void qc.invalidateQueries({ queryKey: ["discover"] });
-    });
+    const tick = () => {
+      if (getLocationConsent() !== "granted") return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      void refreshMyArea().then((r) => {
+        if (r.ok && r.message !== "home") void qc.invalidateQueries({ queryKey: ["discover"] });
+      });
+    };
+    tick();
+    const t = setInterval(tick, AREA_REFRESH_MS);
+    const onVis = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [qc]);
 
   async function allowLocation() {
@@ -79,7 +93,7 @@ function Discover() {
   const people = q.data?.people ?? [];
   const person = people[i];
   const area = q.data?.area ?? "";
-  const radius = q.data?.radius ?? 50;
+  const radius = q.data?.radius ?? 20;
   const radiusText =
     radius === "world" ? "worldwide" : radius === "country" ? "in my country" : `within ${radius} km`;
   const onlineCount = q.data?.onlineCount ?? 0;
@@ -89,7 +103,7 @@ function Discover() {
     <div className="px-5">
       <p className="text-sm text-muted">
         {area
-          ? `Around ${area} · ${radiusText}`
+          ? `Around ${area}${q.data?.searchFrom === "home" ? " (home area)" : ""} · ${radiusText}`
           : "Set your area in setup to find people nearby."}
       </p>
       <div data-testid="radius-picker" className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
@@ -137,7 +151,8 @@ function Discover() {
           </button>
         </div>
       ) : null}
-      {consent === null && !q.isPending && !q.data?.hasLocation ? (
+      {/* Task 49: shown once to everyone, even when a city is already known. */}
+      {consent === null && !q.isPending ? (
         <div data-testid="location-ask" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs">
           <p className="text-fg">
             Find people near you? We use your location only while the app is open and keep just a rounded
@@ -156,7 +171,7 @@ function Discover() {
       {locMsg ? <p className="mt-1 text-xs text-muted">{locMsg}</p> : null}
       {!q.isPending && q.data?.suggestWiden ? (
         <p data-testid="widen-offer" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs">
-          Only a few people this close.{" "}
+          Only a few people in this range.{" "}
           <button type="button" className="font-semibold text-gold underline" onClick={() => void pickRadius(WIDEN_TO_KM)}>
             Widen to {WIDEN_TO_KM} km?
           </button>

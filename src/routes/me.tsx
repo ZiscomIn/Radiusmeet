@@ -12,6 +12,7 @@ import {
   getMe,
   getLocationSettings,
   setLocationSettings,
+  setSearchAround,
   listMySupport,
   requestWithdraw,
   saveSelfie,
@@ -69,8 +70,18 @@ function LocationBox() {
       await qc.invalidateQueries({ queryKey: ["discover"] });
     },
   });
+  const [homeText, setHomeText] = useState<string | null>(null);
+  const around = useMutation({
+    mutationFn: (data: { from: "current" | "home"; homeArea?: string }) => setSearchAround({ data }),
+    onSuccess: async (r) => {
+      setMsg(r.ok ? (r.from === "home" ? `Searching around ${r.homeArea}.` : "Searching around your current location.") : r.message);
+      await qc.invalidateQueries({ queryKey: ["location-settings"] });
+      await qc.invalidateQueries({ queryKey: ["discover"] });
+    },
+  });
   const s = q.data;
   if (!s) return null;
+  const home = homeText ?? s.homeArea ?? "";
   return (
     <div className="mt-4" data-testid="location-box">
       <p className="text-sm font-medium">Location</p>
@@ -78,6 +89,55 @@ function LocationBox() {
         {s.hasArea ? "Only a rounded ~1 km area is stored." : "Using the city you typed."} Others see your city and a
         rounded distance, never your exact spot.
       </p>
+      <div className="mt-2 text-xs" data-testid="search-around">
+        <p className="text-muted">Search around</p>
+        <label className="mt-1 flex items-center gap-2">
+          <input
+            type="radio"
+            name="search-around"
+            data-testid="search-around-current"
+            checked={s.searchFrom === "current"}
+            disabled={around.isPending}
+            onChange={() => around.mutate({ from: "current" })}
+          />
+          My current location (rounded, updated while the app is open)
+        </label>
+        <label className="mt-1 flex items-center gap-2">
+          <input
+            type="radio"
+            name="search-around"
+            data-testid="search-around-home"
+            checked={s.searchFrom === "home"}
+            disabled={around.isPending || !home.trim()}
+            onChange={() => around.mutate({ from: "home", homeArea: home })}
+          />
+          My home area (for travellers and renters)
+        </label>
+        <div className="mt-1 flex gap-2">
+          <input
+            data-testid="home-area"
+            list="home-area-cities"
+            value={home}
+            placeholder="City or area, e.g. Pune or a small town"
+            onChange={(e) => setHomeText(e.target.value)}
+            className="min-w-0 flex-1 rounded-2xl border border-border bg-bg px-3 py-2"
+          />
+          <button
+            type="button"
+            data-testid="home-area-save"
+            disabled={around.isPending || !home.trim()}
+            onClick={() => around.mutate({ from: "home", homeArea: home })}
+            className="rounded-full bg-primary px-3 py-1 text-primary-fg disabled:opacity-50"
+          >
+            {around.isPending ? "Finding…" : "Use"}
+          </button>
+          <datalist id="home-area-cities">
+            {s.cities.map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
+        </div>
+      </div>
       {s.isWoman ? (
         <div className="mt-2 space-y-1 text-xs">
           <label className="flex items-center gap-2">

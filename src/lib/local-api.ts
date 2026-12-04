@@ -177,6 +177,9 @@ export { recheckEmailVerified, resendVerificationEmail } from "@/lib/firebase";
 import {
   CITIES,
   FEW_PEOPLE,
+  DEFAULT_RADIUS_KM,
+  firstSearchRadius,
+  lookupPlace,
   HIDE_NEARBY_KM,
   WIDEN_TO_KM,
   cityGeohash,
@@ -866,7 +869,9 @@ function readRadiusChoice(): RadiusChoice | null {
   const raw = localStorage.getItem(RADIUS_KEY);
   if (raw == null) return null;
   const v = /^\d+$/.test(raw) ? Number(raw) : raw;
-  return isRadiusChoice(v) ? v : null;
+  if (isRadiusChoice(v)) return v;
+  // Task 49: an old saved number (e.g. 25 km) snaps to the nearest choice.
+  return typeof v === "number" ? snapRadius(v) : null;
 }
 
 /** Can I use Worldwide + travel mode? (Silver badge or higher, Star, admin.) */
@@ -892,6 +897,10 @@ function mySearchCentre(me: NonNullable<ReturnType<typeof getProfile>>): { geoha
     const c = findCity(me.travelCity);
     if (c) return { geohash: cityGeohash(c), country: c.country, city: c.name };
   }
+  // Task 49: "Search around" my home area (a city/area I typed), for travellers/renters.
+  if (me.searchFrom === "home" && me.homeGeohash && isValidGeohash(me.homeGeohash)) {
+    return { geohash: me.homeGeohash, country: me.homeCountry ?? nearestCity(me.homeGeohash)?.country ?? null, city: me.homeArea || me.area || "" };
+  }
   if (me.geohash && isValidGeohash(me.geohash)) {
     return { geohash: me.geohash, country: me.country ?? nearestCity(me.geohash)?.country ?? null, city: me.area || "" };
   }
@@ -913,7 +922,49 @@ export function getLocationSettings() {
     canTravel: canUseWorldwide(),
     consent: getLocationConsent(),
     cities: CITIES.map((c) => c.name),
+    searchFrom: (me?.searchFrom === "home" ? "home" : "current") as "current" | "home",
+    homeArea: me?.homeArea ?? null,
   };
+}
+
+/**
+ * Task 49: "Search around" my current location (auto, rounded, refreshed while the app is
+ * open) OR my home area (a city/area I type: the 50-city list, else the free OpenStreetMap
+ * lookup). With the home area on, others also see me there and the device location is not used.
+ */
+export async function setSearchAround(args: { data: { from: "current" | "home"; homeArea?: string } }) {
+  const d = args.data;
+  if (d.from === "current") {
+    const before = getProfile();
+    const p = setLocalLocationPrefs({ searchFrom: "current" });
+    if (!p) return { ok: false as const, message: "Not signed in" };
+    // Put back my last device area (or none), then refresh it if location is allowed.
+    if (before?.searchFrom === "home") {
+      if (before.currentGeohash) {
+        await updateMyArea({ data: { geohash: before.currentGeohash, area: before.currentArea ?? undefined, country: before.currentCountry ?? null } });
+      } else {
+        setLocalLocationPrefs({ geohash: null, country: before.currentCountry ?? null, area: before.currentArea ?? undefined });
+        if (isFirebaseConfigured()) {
+          await updateMyFirebaseProfile({ geohash: null, country: before.currentCountry ?? null }).catch((e) => console.warn("area sync failed", e));
+        }
+      }
+    }
+    if (getLocationConsent() === "granted") await refreshMyArea();
+    return { ok: true as const, from: "current" as const };
+  }
+  const query = (d.homeArea ?? getProfile()?.homeArea ?? "").trim();
+  if (!query) return { ok: false as const, message: "Type your home city or area." };
+  const place = await lookupPlace(query);
+  if (!place) return { ok: false as const, message: "Could not find that place. Try a nearby city." };
+  const cur = getProfile();
+  const keep =
+    cur && cur.searchFrom !== "home"
+      ? { currentGeohash: cur.geohash ?? null, currentCountry: cur.country ?? null, currentArea: cur.area ?? null }
+      : {};
+  const p = setLocalLocationPrefs({ ...keep, searchFrom: "home", homeArea: place.name, homeGeohash: place.geohash, homeCountry: place.country });
+  if (!p) return { ok: false as const, message: "Not signed in" };
+  await updateMyArea({ data: { geohash: place.geohash, area: place.name, country: place.country } });
+  return { ok: true as const, from: "home" as const, homeArea: place.name };
 }
 
 /** Save privacy (women) / travel city (Silver+). Syncs the shared fields to Firestore. */
@@ -943,12 +994,12 @@ export async function setLocationSettings(args: {
  * Save my rounded area (already a 6-char geohash; exact coordinates never reach here).
  * Called once after the user allows location, then on each app open (only while it's open).
  */
-export async function updateMyArea(args: { data: { geohash: string; area?: string } }) {
+export async function updateMyArea(args: { data: { geohash: string; area?: string; country?: string | null } }) {
   if (!isValidGeohash(args.data.geohash)) return { ok: false as const, message: "Bad area" };
   const city = nearestCity(args.data.geohash);
   const p = setLocalLocationPrefs({
     geohash: args.data.geohash,
-    country: city?.country ?? getProfile()?.country ?? null,
+    country: args.data.country ?? city?.country ?? getProfile()?.country ?? null,
     area: args.data.area,
   });
   if (!p) return { ok: false as const, message: "Not signed in" };
@@ -962,6 +1013,8 @@ export async function updateMyArea(args: { data: { geohash: string; area?: strin
 
 /** Ask once (with a reason), then refresh the rounded area while the app is open. */
 export async function refreshMyArea(): Promise<{ ok: boolean; message?: string }> {
+  // Task 49: with "Search around: home area", the device location is not used.
+  if (getProfile()?.searchFrom === "home") return { ok: true, message: "home" };
   try {
     const pos = await getRoundedPosition();
     await updateMyArea({ data: { geohash: pos.geohash } });
@@ -975,8 +1028,8 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
   const empty = {
     people: [],
     area: "",
-    radiusKm: 50,
-    radius: 50 as RadiusChoice,
+    radiusKm: DEFAULT_RADIUS_KM as number,
+    radius: DEFAULT_RADIUS_KM as RadiusChoice,
     onlineCount: 0,
     offlineCount: 0,
     demoCount: 0,
@@ -984,14 +1037,16 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     canWorldwide: false,
     suggestWiden: false,
     country: null as string | null,
+    searchFrom: "current" as "current" | "home",
   };
   const meOrNull = getProfile();
   if (!meOrNull) return empty;
   const me = meOrNull;
 
   const canWorldwide = canUseWorldwide();
-  let radius: RadiusChoice = args?.data?.radius ?? readRadiusChoice() ?? snapRadius(me.searchRadiusKm);
-  if (!isRadiusChoice(radius)) radius = 50;
+  // Task 49: the first search starts wide ("My country") while few users exist; default 20 km.
+  let radius: RadiusChoice = args?.data?.radius ?? readRadiusChoice() ?? firstSearchRadius();
+  if (!isRadiusChoice(radius)) radius = DEFAULT_RADIUS_KM;
   if (radius === "world" && !canWorldwide) radius = "country";
   const radiusKm = typeof radius === "number" ? radius : radius === "country" ? 5000 : 40000;
   const centre = mySearchCentre(me);
@@ -1199,7 +1254,8 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     demoCount: samples.length,
     hasLocation: Boolean(centre.geohash),
     canWorldwide,
-    // Few people nearby: offer "Widen to 25 km?".
+    searchFrom: (me.searchFrom === "home" && me.homeGeohash ? "home" : "current") as "current" | "home",
+    // Few people nearby: offer "Widen to 50 km?".
     suggestWiden: typeof radius === "number" && radius < WIDEN_TO_KM && people.length < FEW_PEOPLE,
     country: myCountry,
   };

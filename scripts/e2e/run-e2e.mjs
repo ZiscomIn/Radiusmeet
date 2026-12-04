@@ -679,7 +679,9 @@ const suites = {
   },
 
   // Task 37: radius search. Rounded ~1 km areas only, rounded distances, women's privacy options,
-  // Worldwide + travel mode from Silver up, "Widen to 25 km?", men <-> women only.
+  // Worldwide + travel mode from Silver up, "Widen to 50 km?", men <-> women only.
+  // Task 49: 20 km choice, first search starts wide (My country), old 25 km snaps to 20,
+  // "Search around" home area (typed city) vs current location, location card for everyone.
   async radius(page) {
     const place = async (email, gender, lat, lng, prefs = {}) => {
       await freshUser(page, { email, gender, seeking: gender === "man" ? "women" : "men" });
@@ -704,7 +706,20 @@ const suites = {
         const d = await api.listDiscover({ data: { radius } });
         return { radius: d.radius, ids: d.people.map((p) => p.id), people: d.people, suggestWiden: d.suggestWiden, n: d.people.length };
       };
+      localStorage.removeItem("radiusmeet.discoverRadius.v1");
+      const first = await at(undefined);
+      localStorage.setItem("radiusmeet.discoverRadius.v1", "25");
+      const old25 = await at(undefined);
+      const r20 = await at(20);
       const r10 = await at(10), r2 = await at(2), country = await at("country");
+      // Search around: home area (typed city from the 50-city list), then back to current.
+      const homeEmpty = await api.setSearchAround({ data: { from: "home", homeArea: "  " } });
+      const home = await api.setSearchAround({ data: { from: "home", homeArea: "mumbai" } });
+      const home10 = await at(10);
+      const homeSettings = api.getLocationSettings();
+      const back = await api.setSearchAround({ data: { from: "current" } });
+      const back10 = await at(10);
+      const backHash = store.getProfile().geohash;
       const worldLocked = api.setDiscoverRadius({ data: { radius: "world" } });
       const worldAsFree = await at("world");
       const travelLocked = await api.setLocationSettings({ data: { travelCity: "London" } });
@@ -722,11 +737,20 @@ const suites = {
       const saved = store.getProfile();
       const raw = localStorage.getItem(Object.keys(localStorage).find((k) => localStorage.getItem(k)?.includes(saved.userId) && localStorage.getItem(k)?.includes("geohash")) ?? "") ?? "";
       return {
+        first, old25, r20, homeEmpty, home, home10, homeSettings, back, back10, backHash,
         r10, r2, country, worldLocked, worldAsFree, travelLocked, menHide, menStored: [meP.hideDistance, meP.hideNearby],
         world, travel, travel10, savedLat: saved.lat, savedHash: saved.geohash, rawHasExact: raw.includes("28.613912"), ids,
       };
     }, ids);
     const lbl = (res, id) => res.people.find((p) => p.id === id);
+    assert(r.first.radius === "country" && r.first.ids.includes(r.ids.w3), `first search should start wide (My country): ${r.first.radius}`);
+    assert(r.old25.radius === 20, `old saved 25 km should snap to 20: ${r.old25.radius}`);
+    assert(r.r20.radius === 20 && r.r20.ids.includes(r.ids.w5) && !r.r20.ids.includes(r.ids.w3), "20 km choice wrong");
+    assert(!r.homeEmpty.ok, "empty home area should be refused");
+    assert(r.home.ok && r.home.homeArea === "Mumbai", `home area lookup failed: ${JSON.stringify(r.home)}`);
+    assert(r.home10.ids.includes(r.ids.w3) && !r.home10.ids.includes(r.ids.w5), "home area search should be around Mumbai");
+    assert(r.homeSettings.searchFrom === "home" && r.homeSettings.homeArea === "Mumbai", "home area not saved");
+    assert(r.back.ok && r.back10.ids.includes(r.ids.w5) && !r.back10.ids.includes(r.ids.w3) && /^ttnf/.test(r.backHash || ""), `switching back to current location wrong: ${r.backHash}`);
     assert(!r.r10.ids.includes(r.ids.w1), "a woman hiding from people within 2 km was shown");
     assert(r.r10.ids.includes(r.ids.w2) && lbl(r.r10, r.ids.w2).distanceLabel == null, "hide distance: should show city only");
     assert(lbl(r.r10, r.ids.w2).area === "Delhi", "city should still be shown when distance is hidden");
@@ -736,7 +760,7 @@ const suites = {
     assert(r.r10.people.every((p) => p.distanceLabel == null || /^(Under 2 km away|About \d+ km away)$/.test(p.distanceLabel)), "distance label not rounded");
     assert(r.r10.people.every((p) => p.distanceKm == null || p.distanceKm <= 10), "someone beyond 10 km in a 10 km search");
     assert(!r.r2.ids.includes(r.ids.w5), "2 km search includes someone ~5 km away");
-    assert(r.r2.suggestWiden === r.r2.n < 5, "Widen to 25 km offer wrong");
+    assert(r.r2.suggestWiden === r.r2.n < 5, "Widen to 50 km offer wrong");
     assert(r.country.ids.includes(r.ids.w3) && !r.country.ids.includes(r.ids.w4), "My country scope wrong");
     assert(!r.worldLocked.ok && r.worldAsFree.radius === "country", "Worldwide should need Silver");
     assert(!r.travelLocked.ok, "travel mode should need Silver");
@@ -746,9 +770,19 @@ const suites = {
     assert(r.savedLat === null && /^[0-9b-hjkmnp-z]{6}$/.test(r.savedHash) && !r.rawHasExact, "exact coordinates were stored");
 
     // UI: radius picker + widen offer
+    await page.evaluate(() => localStorage.removeItem("radiusmeet.locationConsent.v1"));
     await page.goto(`${BASE}/discover`);
     await page.getByTestId("radius-picker").waitFor({ timeout: 15000 });
     await page.waitForLoadState("networkidle").catch(() => {});
+    // Task 49: the "Allow location" card is shown once to everyone, even with a known area.
+    await page.getByTestId("location-ask").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Not now" }).click();
+    await page.getByTestId("location-ask").waitFor({ state: "detached", timeout: 10000 });
+    await page.reload();
+    await page.getByTestId("radius-picker").waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    assert(!(await page.getByTestId("location-ask").isVisible().catch(() => false)), "location card shown twice");
+    assert((await page.locator('[data-radius="20"]').count()) === 1 && (await page.locator('[data-radius="25"]').count()) === 0, "radius choices should have 20 km, not 25");
     // The first click can land before hydration: retry until the choice is shown as picked.
     for (let k = 0; k < 10; k++) {
       await page.locator('[data-radius="2"]').click();
@@ -756,8 +790,8 @@ const suites = {
     }
     await page.locator('[data-radius="2"][aria-pressed="true"]').waitFor({ timeout: 10000 });
     if (await page.getByTestId("widen-offer").isVisible().catch(() => false)) {
-      await page.getByRole("button", { name: /Widen to 25 km/ }).click();
-      await page.locator('[data-radius="25"][aria-pressed="true"]').waitFor({ timeout: 10000 });
+      await page.getByRole("button", { name: /Widen to 50 km/ }).click();
+      await page.locator('[data-radius="50"][aria-pressed="true"]').waitFor({ timeout: 10000 });
     }
     const dist = await page.getByTestId("discover-distance").allInnerTexts();
     assert(dist.every((t) => !/\d\.\d/.test(t)), "UI shows an exact distance");
@@ -766,6 +800,7 @@ const suites = {
     await page.context().grantPermissions(["geolocation"]);
     await page.context().setGeolocation({ latitude: 12.9716, longitude: 77.5946 });
     await freshUser(page, { email: "rask@t.io", gender: "woman", seeking: "men" });
+    await page.evaluate(() => localStorage.removeItem("radiusmeet.locationConsent.v1"));
     await page.goto(`${BASE}/discover`);
     await page.getByTestId("location-ask").waitFor({ timeout: 15000 });
     await page.waitForLoadState("networkidle").catch(() => {});
@@ -783,6 +818,20 @@ const suites = {
     await page.waitForFunction(async () => {
       const s = await import("/src/lib/local-store.ts");
       return s.getProfile()?.hideDistance === true;
+    }, null, { timeout: 10000 });
+    // Task 49: "Search around" my home area from the profile page.
+    await page.getByTestId("home-area").fill("Pune");
+    await page.getByTestId("home-area-save").click();
+    await page.waitForFunction(async () => {
+      const s = await import("/src/lib/local-store.ts");
+      const p = s.getProfile();
+      return p?.searchFrom === "home" && p?.homeArea === "Pune";
+    }, null, { timeout: 10000 });
+    await page.locator('[data-testid="search-around-home"]:checked').waitFor({ timeout: 10000 });
+    await page.getByTestId("search-around-current").click();
+    await page.waitForFunction(async () => {
+      const s = await import("/src/lib/local-store.ts");
+      return s.getProfile()?.searchFrom === "current";
     }, null, { timeout: 10000 });
     const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
     assert(rules.includes("locationOk()"), "rules: profile location check missing");

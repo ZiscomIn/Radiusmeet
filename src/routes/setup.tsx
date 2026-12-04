@@ -34,7 +34,7 @@ function Setup() {
   const [smoke, setSmoke] = useState<SmokeDrink>("no");
   const [drink, setDrink] = useState<SmokeDrink>("no");
   const [area, setArea] = useState("");
-  const [radiusKm, setRadiusKm] = useState<number>(50);
+  const [radiusKm, setRadiusKm] = useState<number>(20);
   const [lat, setLat] = useState<number | null>(null);
   const [lng, setLng] = useState<number | null>(null);
   const [locStatus, setLocStatus] = useState<string | null>(null);

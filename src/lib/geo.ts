@@ -109,20 +109,30 @@ export function distanceLabel(km: number | null | undefined): string | null {
 }
 
 // ---------- radius choices ----------
-export type RadiusChoice = 2 | 5 | 10 | 25 | 50 | 100 | "country" | "world";
+export type RadiusChoice = 2 | 5 | 10 | 20 | 50 | 100 | "country" | "world";
 export const RADIUS_CHOICES: Array<{ id: RadiusChoice; label: string; silver?: boolean }> = [
   { id: 2, label: "2 km" },
   { id: 5, label: "5 km" },
   { id: 10, label: "10 km" },
-  { id: 25, label: "25 km" },
+  { id: 20, label: "20 km" },
   { id: 50, label: "50 km" },
   { id: 100, label: "100 km" },
   { id: "country", label: "My country" },
   { id: "world", label: "Worldwide", silver: true },
 ];
-/** Below this many people, offer "Widen to 25 km?". */
+/** Task 49: default radius once the app has enough members. */
+export const DEFAULT_RADIUS_KM = 20;
+/**
+ * Task 49: while few users exist, the first search starts wide ("My country") and the user
+ * narrows it. Turn off when there are enough members; then the first search is 20 km.
+ */
+export const START_WIDE_WHILE_FEW_USERS = true;
+export function firstSearchRadius(): RadiusChoice {
+  return START_WIDE_WHILE_FEW_USERS ? "country" : DEFAULT_RADIUS_KM;
+}
+/** Below this many people, offer "Widen to 50 km?". */
 export const FEW_PEOPLE = 5;
-export const WIDEN_TO_KM = 25;
+export const WIDEN_TO_KM = 50;
 /** Women can hide themselves from people closer than this. */
 export const HIDE_NEARBY_KM = 2;
 
@@ -130,11 +140,11 @@ export function isRadiusChoice(v: unknown): v is RadiusChoice {
   return RADIUS_CHOICES.some((r) => r.id === v);
 }
 
-/** Snap an old saved radius (setup had 20/50/100) to the nearest choice. */
+/** Snap an old saved radius (e.g. the old 25 km choice) to the nearest choice. Default 20 km. */
 export function snapRadius(km: number | null | undefined): RadiusChoice {
-  const kms = [2, 5, 10, 25, 50, 100] as const;
-  if (!km || !Number.isFinite(km)) return 50;
-  return kms.reduce((best, k) => (Math.abs(k - km) < Math.abs(best - km) ? k : best), 50 as (typeof kms)[number]);
+  const kms = [2, 5, 10, 20, 50, 100] as const;
+  if (!km || !Number.isFinite(km)) return DEFAULT_RADIUS_KM;
+  return kms.reduce((best, k) => (Math.abs(k - km) < Math.abs(best - km) ? k : best), DEFAULT_RADIUS_KM as (typeof kms)[number]);
 }
 
 /** Silver badge or higher (Star and admin too) unlocks Worldwide and travel mode. */
@@ -253,6 +263,39 @@ export function nearestCity(geohash: string): City | null {
 export function cityGeohash(c: City): string {
   return encodeGeohash(c.lat, c.lng);
 }
+
+/**
+ * Task 49: find a home area the user typed. The offline 50-city list first; if not there,
+ * the free OpenStreetMap lookup (Nominatim, no key), rounded at once to a ~1 km geohash.
+ */
+export async function lookupPlace(
+  query: string,
+): Promise<{ name: string; country: string | null; geohash: string } | null> {
+  const q = query.trim();
+  if (!q) return null;
+  const c = findCity(q);
+  if (c) return { name: c.name, country: c.country, geohash: cityGeohash(c) };
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=1&addressdetails=1`,
+      { headers: { Accept: "application/json" } },
+    );
+    if (!res.ok) return null;
+    const list = (await res.json()) as Array<{ lat: string; lon: string; name?: string; display_name?: string; address?: { country_code?: string } }>;
+    const hit = list[0];
+    if (!hit) return null;
+    const lat = Number(hit.lat);
+    const lng = Number(hit.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    const name = hit.name || (hit.display_name ?? q).split(",")[0]!.trim() || q;
+    return { name, country: hit.address?.country_code?.toUpperCase() ?? null, geohash: encodeGeohash(lat, lng) };
+  } catch {
+    return null;
+  }
+}
+
+/** How often the rounded area is refreshed while the app is open (never in the background). */
+export const AREA_REFRESH_MS = 10 * 60 * 1000;
 
 // ---------- "ask once" + device location ----------
 const CONSENT_KEY = "radiusmeet.locationConsent.v1";
