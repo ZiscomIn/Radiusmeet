@@ -1902,12 +1902,19 @@ const suites = {
     }, code2);
     await page.goto(`${BASE}/me`);
     await page.waitForURL(new RegExp(`/p/${code2}$`), { timeout: 15000 });
+    // BUG-049: /p clears the pending code only once the profile has loaded; wait for that,
+    // or the next sign-in's /me gets redirected to /p again (share-toggle never appears).
+    await page.waitForFunction(() => !localStorage.getItem("rm_pending_share_code"), null, { timeout: 15000 });
 
     // Sharing off: the link stops working.
     await freshUser(page, { email: "shareM@t.io", gender: "man", seeking: "women" });
     await page.goto(`${BASE}/me`);
-    await page.getByTestId("share-toggle").waitFor({ timeout: 15000 });
-    await page.getByTestId("share-toggle").uncheck();
+    await page.getByTestId("share-url").waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => {
+      const t = document.querySelector('[data-testid="share-toggle"]');
+      return t && !t.disabled && t.checked;
+    }, null, { timeout: 15000 });
+    await page.getByTestId("share-toggle").uncheck({ timeout: 15000 });
     await page.getByTestId("share-url").waitFor({ state: "detached", timeout: 10000 });
     await page.goto(`${BASE}/p/${code2}`);
     await page.getByTestId("shared-missing").waitFor({ timeout: 15000 });

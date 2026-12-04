@@ -23,6 +23,11 @@ export function ShareProfileBox() {
 
   const toggle = useMutation({
     mutationFn: (on: boolean) => setShareEnabled(on),
+    // BUG-049: stop an in-flight getMyShare from landing after us and flipping the box back.
+    onMutate: async () => {
+      await qc.cancelQueries({ queryKey: ["my-share"] });
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["my-share"] }),
     onSuccess: (r) => {
       qc.setQueryData(["my-share"], r);
       setMsg(r.enabled ? "Sharing is on." : "Sharing is off. Your old link no longer works.");
@@ -61,7 +66,7 @@ export function ShareProfileBox() {
           type="checkbox"
           data-testid="share-toggle"
           checked={s.enabled}
-          disabled={toggle.isPending}
+          disabled={toggle.isPending || q.isFetching}
           onChange={(e) => toggle.mutate(e.target.checked)}
         />
         Let people open my profile from a link

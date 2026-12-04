@@ -5,7 +5,23 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-04 (run 29, BUG-045 fix + rules/backend-on hardening 976bb3b)
+## Last run: 2026-12-04 (run 30, task 44 bad-word filter ba38ee2 + BUG-046/047/048 fixes 9404488)
+| Area | Result | Notes |
+|---|---|---|
+| wordfilter suite | PASS | 4/4 runs (2 full e2e, 2 backend-on) |
+| filter false positives (info, not a bug) | INFO | normal words hidden: bc (also "because"), mc, BC, kamina/kamine/harami (often playful), kutte (dogs) and "kute" (repeat-letter fold), names Dick/Randi, cock/tits/prick (rooster/bird/verb). For the next task |
+| config/badWords rules | PASS | read signed-in, write admin only, keys add/allow/updatedAt, lists <=1000; list items not type-checked (admin-only, low) |
+| agreements rules (BUG-047) | PASS | at == request.time, clientAt optional int, no update/delete; owner-only create |
+| linked: chat, inbox, discover, call, admin, legal, auth/setup, wallet/payment, profile | PASS | all 4 runs |
+| share | FAIL 2/4 | BUG-049 flake on share-toggle |
+| full e2e (30 suites) | WARN | run1 30/30, run2 29/30 (share) |
+| e2e:backend | WARN | run1 29/30 (share), run2 30/30; server started both times (BUG-048 ok) |
+| ui suite (BUG-046) | PASS | 4/4 |
+| test:rules | PASS | 54/54 |
+| typecheck | PASS | tsc clean |
+| phone | SKIP | not requested |
+
+## Previous run: 2026-12-04 (run 29, BUG-045 fix + rules/backend-on hardening 976bb3b)
 | Area | Result | Notes |
 |---|---|---|
 | legal-pages --check (BUG-045) | PASS | "legal pages up to date", exit 0; CRLF stripped before compare; `.gitattributes` hosting/** text eol=lf |
@@ -196,6 +212,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-049** (fixed 2026-12-04) `src/components/share-profile.tsx` toggle mutation cancels in-flight `my-share` fetches (onMutate) and refetches on settle, box disabled while the query is fetching, so a stale getMyShare can no longer flip it back to checked; `scripts/e2e/run-e2e.mjs` "Sharing off" waits for share-url and an enabled, checked toggle before uncheck, and the referrer step waits until /p has cleared `rm_pending_share_code` (root cause of the flake: the next sign-in's /me was redirected to /p, so share-toggle never appeared).
 - [x] **BUG-048** (fixed 2026-12-04) `scripts/e2e/backend-on.mjs` logs Vite exit code/signal, uses its own cache dir (VITE_CACHE_DIR=node_modules/.vite-e2e-backend, no race with the :8080 optimiser), needs 3 good /login checks in a row (BUG-033 style), pre-warms the app modules, retries the start once.
 - [x] **BUG-047** (fixed 2026-12-04) `src/lib/legal.ts` writes `at: serverTimestamp()` plus unchecked `clientAt` (device ms) and logs a console warning on failure; `firestore.rules` requires `at == request.time`, `clientAt` optional int; rules spec updated (54/54).
 - [x] **BUG-046** (fixed 2026-12-04) `scripts/e2e/run-e2e.mjs` inApp retries up to 3 times (also on "Failed to fetch dynamically imported module"), waiting for load/networkidle; `vite.config.ts` `optimizeDeps.entries: src/**/*.{ts,tsx}` so all deps are optimised at startup (no mid-run reload); `cacheDir` from VITE_CACHE_DIR.
