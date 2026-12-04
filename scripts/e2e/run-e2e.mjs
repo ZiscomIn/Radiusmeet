@@ -324,6 +324,9 @@ const suites = {
             if (lr.data.credits !== d.creditsPurchased - (lp ? lp.data.credits : 0)) return "legacy-mismatch";
           }
           if (!legacy && !(d.lastPurchase?.startsWith("p_") && rows.some((x) => x.id === d.lastPurchase))) return "no-purchase-row";
+          // BUG-041: the rise equals the lastPurchase row's credits.
+          const lpRow = !legacy && rows.find((x) => x.id === d.lastPurchase);
+          if (lpRow && lpRow.data.credits !== d.creditsPurchased - (cur?.creditsPurchased ?? 0)) return "purchase-mismatch";
         }
         for (const x of rows) r[x.id] = x.data;
         server.docs[uid] = d;
@@ -403,6 +406,30 @@ const suites = {
       assert(fb.consumed.length === 1 && fb.consumed[0] === "tok/ws2", `consumed once after commit: ${fb.consumed}`);
       await inApp(page, async ({ store }) => store.spendCredits(50));
       assert(await sync(page), "sync back to 100");
+      assert(server.docs.uidW.credits === 100, `server back to 100: ${server.docs.uidW.credits}`);
+
+      // BUG-041: two purchases pending at once land one per version, each rise == its row.
+      const two = await inApp(page, async ({ api, store }) => {
+        window.__wsOffline = true;
+        window.__consumed = [];
+        await api.noteWalletPurchase({ token: "tok/ws3", productId: "starter", credits: 30 });
+        store.addCredits(30);
+        await api.noteWalletPurchase({ token: "tok/ws4", productId: "starter", credits: 20 });
+        store.addCredits(20);
+        await api.syncWalletNow();
+        window.__wsOffline = false;
+        const ok = await api.syncWalletNow();
+        await new Promise((r) => setTimeout(r, 50));
+        const s = store.getWalletSyncSnapshot().vals;
+        return { ok, credits: s.credits, purchased: s.creditsPurchased, consumed: window.__consumed, r3: api.purchaseRowId("tok/ws3"), r4: api.purchaseRowId("tok/ws4") };
+      });
+      assert(two.ok && two.credits === 150 && two.purchased === 200, `two pending purchases ${JSON.stringify(two)}`);
+      assert(server.docs.uidW.credits === 150 && server.docs.uidW.creditsPurchased === 200, `server after two ${JSON.stringify(server.docs.uidW)}`);
+      const r3 = server.rows.uidW[two.r3], r4 = server.rows.uidW[two.r4];
+      assert(r3?.credits === 30 && r4?.credits === 20 && r3.version !== r4.version, `one purchase per version ${JSON.stringify({ r3, r4 })}`);
+      assert(two.consumed.length === 2, `both consumed after commit: ${two.consumed}`);
+      await inApp(page, async ({ store }) => store.spendCredits(50));
+      assert(await sync(page), "sync back to 100 after two");
       assert(server.docs.uidW.credits === 100, `server back to 100: ${server.docs.uidW.credits}`);
 
       // Phone 2 signs in to the same account.

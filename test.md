@@ -5,7 +5,19 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-04 (run 22, BUG-039 re-check: p_legacy_ row on wallet create)
+## Last run: 2026-12-04 (run 23, BUG-040 re-check: legacy row bound to creditsPurchased on create)
+
+| Area | Result | Notes |
+|---|---|---|
+| BUG-040 rules review | WARN | create with p_legacy_ now needs legacy credits == creditsPurchased - lastPurchase p_ row credits (rules tests mismatched refused / matching accepted, pass); fixer's gap confirmed as BUG-041 (low) |
+| linked: walletsync, payment, paymentReview, earnings, admin, founding, dailyfree, gifts | PASS | both runs |
+| phone (Redmi) | SKIP | not requested; rules not deployed |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 43/43 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 22, BUG-039 re-check: p_legacy_ row on wallet create)
 
 | Area | Result | Notes |
 |---|---|---|
@@ -113,7 +125,9 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 
+
 ## Fixed
+- [x] **BUG-041** (LOW, fixed 2026-12-04) `firestore.rules` walletOk new-purchase branch requires the lastPurchase row credits == creditsPurchased - oldPurchased; `wallet-sync.ts` commits one pending purchase per version (later ones held back from creditsPurchased locally and committed next round; legacy create covers only the first); mirrored in the e2e mock; rules test (inflated refused / exact accepted on create and update) and walletsync case with two pending purchases. Rules not deployed.
 - [x] **BUG-040** (LOW, fixed 2026-12-04) `firestore.rules` walletOk: a wallet create with `p_legacy_<uid>` needs legacy row credits == creditsPurchased minus the lastPurchase p_ row credits (the plain new-purchase branch no longer applies to such creates); `wallet-sync.ts` legacy amount now covers earlier pending purchases in the same create; mirrored in the e2e mock; rules tests for mismatched (refused) and matching (accepted) creates. Rules not deployed.
 - [x] **BUG-039** (HIGH, fixed 2026-12-04, needs phone check) `src/lib/wallet-sync.ts` first create with no server copy writes a one-off `p_legacy_<uid>` purchase row for creditsPurchased not covered by pending p_ rows; `firestore.rules` accepts creditsPurchased on wallet create only with that row, the row only as version 1 before the wallet exists and only for the own uid, and an update may never point lastPurchase at a p_legacy_ id. Rules not deployed to the live project.
 - [x] **BUG-038** (HIGH, fixed 2026-12-04) `src/lib/wallet-sync.ts` syncOnce: with no base but pending purchases, the purchases are added on top of the server copy (credits/creditsPurchased += credits, hasPlan) in the same transaction with their p_ rows; sync reports success only when every pending purchase has its p_ row. Play purchases tracked by wallet sync are consumed by a committed-listener only after their p_ row lands (`local-api.ts` purchaseCredits; untracked ones still consume after grant). New e2e case in `walletsync` (fresh device, remote offline, buy, back online).

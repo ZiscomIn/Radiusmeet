@@ -193,6 +193,15 @@ describe("wallet mirror (BUG-037)", () => {
     await assertSucceeds(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2, lastPurchase: "p_tokL" }),
       [["v2", delta(2, 100)], ["p_tokL", { type: "purchase", productId: "starter", credits: 100, version: 2, at: 1 }]]));
   });
+  test("BUG-041: creditsPurchased rise must equal the lastPurchase row credits", async () => {
+    const row = (credits, version) => ({ type: "purchase", productId: "starter", credits, version, at: 1 });
+    // Create without legacy row: inflated rise refused, exact accepted.
+    await assertFails(commit(db(A), A, W({ credits: 1, creditsPurchased: 500, hasPlan: true, lastPurchase: "p_c1" }), [["v1", delta(1, 1)], ["p_c1", row(1, 1)]]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 10, creditsPurchased: 10, hasPlan: true, lastPurchase: "p_c1" }), [["v1", delta(1, 10)], ["p_c1", row(10, 1)]]));
+    // Update: inflated rise refused, exact rise accepted.
+    await assertFails(commit(db(A), A, W({ credits: 11, creditsPurchased: 1000, hasPlan: true, version: 2, lastPurchase: "p_x" }), [["v2", delta(2, 1)], ["p_x", row(1, 2)]]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true, version: 2, lastPurchase: "p_x" }), [["v2", delta(2, 30)], ["p_x", row(30, 2)]]));
+  });
   test("ledger is append-only", async () => {
     await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
     await assertFails(updateDoc(doc(db(A), "wallets", A, "ledger", "v1"), { credits: 500 }));

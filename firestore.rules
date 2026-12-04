@@ -98,7 +98,9 @@ service cloud.firestore {
               || (d.lastPurchase != oldLastPurchase && d.lastPurchase.matches('^p_.+')
                   && !(isCreate && existsAfter(ledgerPath(legacyId())))
                   && existsAfter(ledgerPath(d.lastPurchase))
-                  && !exists(ledgerPath(d.lastPurchase))));
+                  && !exists(ledgerPath(d.lastPurchase))
+                  // BUG-041: the rise is exactly that purchase row's credits.
+                  && getAfter(ledgerPath(d.lastPurchase)).data.credits == d.creditsPurchased - oldPurchased));
       }
       allow read: if isMe(userId) || isAdmin();
       allow create: if isMe(userId) && walletOk(0, 0, 0, '', true);

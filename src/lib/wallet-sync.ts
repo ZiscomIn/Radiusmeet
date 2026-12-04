@@ -204,6 +204,12 @@ async function syncOnce(pull: boolean): Promise<boolean> {
   const st: SyncState = st0.localUserId && st0.localUserId !== snap.userId ? { purchases: st0.purchases } : st0;
   const base = st.base;
   const purchases = st.purchases ?? [];
+  // BUG-041: rules tie the creditsPurchased rise to the lastPurchase row, so one purchase per
+  // version; the rest stay pending (held back from creditsPurchased) for the next round.
+  const batch = purchases.slice(0, 1);
+  const rest = purchases.slice(1).reduce((a, p) => a + p.credits, 0);
+  let heldPurchased = 0;
+  let heldCredits = 0;
   // Nothing changed since the last sync: no network unless asked to pull (sign-in / app open).
   const claimsChanged = Object.keys(snap.claims).some((k) => st.claims?.[k] !== snap.claims[k]);
   if (!pull && base && !st.inflight && purchases.length === 0 && !claimsChanged && same(base, snap.vals)) return true;
@@ -213,21 +219,33 @@ async function syncOnce(pull: boolean): Promise<boolean> {
   let result: ServerWallet | null;
   try {
     result = await impl.commit(uid, (server) => {
-      if (server && server.lastCommit === commitId) return { write: null, rows: [] }; // landed before
+      if (server && server.lastCommit === commitId) {
+        // Landed before: the held amounts as that commit computed them.
+        heldPurchased = rest;
+        heldCredits = !base && server.version > 1 ? rest : 0;
+        return { write: null, rows: [] };
+      }
       // Fresh device: the server copy wins, plus purchases made here before the first sync (BUG-038).
       if (!base && server && purchases.length === 0) return { write: null, rows: [] };
       const prev = server ?? null;
       let vals: WalletSyncVals;
       if (prev && base) vals = merge(valsOf(prev), snap.vals, base);
       else if (prev) {
-        const add = purchases.reduce((a, p) => a + p.credits, 0);
+        const add = batch.reduce((a, p) => a + p.credits, 0);
+        heldCredits = rest;
         vals = { ...valsOf(prev), credits: prev.credits + add, creditsPurchased: prev.creditsPurchased + add, hasPlan: true };
       } else vals = { ...snap.vals };
+      if (prev && !base) heldPurchased = rest;
+      else {
+        heldCredits = 0;
+        heldPurchased = Math.min(rest, Math.max(0, vals.creditsPurchased - (prev?.creditsPurchased ?? 0)));
+        vals = { ...vals, creditsPurchased: vals.creditsPurchased - heldPurchased };
+      }
       const claims = { ...(prev?.claims ?? {}), ...snap.claims };
       const claimsNew = Object.keys(claims).length !== Object.keys(prev?.claims ?? {}).length;
-      if (prev && same(vals, valsOf(prev)) && !claimsNew && purchases.length === 0) return { write: null, rows: [] };
+      if (prev && same(vals, valsOf(prev)) && !claimsNew && batch.length === 0) return { write: null, rows: [] };
       const version = (prev?.version ?? 0) + 1;
-      const lastPurchase = purchases.length ? purchases[purchases.length - 1]!.id : prev?.lastPurchase ?? "";
+      const lastPurchase = batch.length ? batch[0]!.id : prev?.lastPurchase ?? "";
       const d = (k: (typeof NUMS)[number]) => Math.round((vals[k] - (prev ? prev[k] : 0)) * 100) / 100;
       const at = Date.now();
       const rows: LedgerRow[] = [
@@ -239,13 +257,13 @@ async function syncOnce(pull: boolean): Promise<boolean> {
             earningsBase: d("earningsBase"), freeTexts: d("freeTexts"),
           },
         },
-        ...purchases.map((p) => ({ id: p.id, data: { type: "purchase", productId: p.productId, credits: p.credits, version, at: p.at } })),
+        ...batch.map((p) => ({ id: p.id, data: { type: "purchase", productId: p.productId, credits: p.credits, version, at: p.at } })),
       ];
       // BUG-039: first create for an account that bought credits before the mirror existed.
       // BUG-040: rules tie the legacy row to creditsPurchased minus the lastPurchase row only, so
       // earlier pending purchases in the same create are counted in the legacy amount too.
-      let legacy = prev ? 0 : vals.creditsPurchased - purchases.reduce((a, p) => a + p.credits, 0);
-      if (legacy > 0) legacy = vals.creditsPurchased - (purchases.length ? purchases[purchases.length - 1]!.credits : 0);
+      // BUG-041: later pending purchases are held back above and committed one per version.
+      const legacy = prev ? 0 : vals.creditsPurchased - batch.reduce((a, p) => a + p.credits, 0);
       if (legacy > 0) {
         rows.push({ id: `p_legacy_${uid}`, data: { type: "purchase", productId: "legacy", credits: Math.round(legacy), version, at } });
       }
@@ -268,9 +286,14 @@ async function syncOnce(pull: boolean): Promise<boolean> {
   // Keep any local change made while the transaction ran.
   const cur = getWalletSyncSnapshot();
   const local = cur && cur.userId === snap.userId ? merge(valsOf(result), cur.vals, snap.vals) : valsOf(result);
+  if (heldPurchased || heldCredits) {
+    // BUG-041: purchases not in this commit stay counted on this phone until their own commit.
+    local.creditsPurchased += heldPurchased;
+    local.credits += heldCredits;
+  }
   const claims = { ...result.claims, ...(cur?.claims ?? {}) };
   applyWalletSync(snap.userId, local, claims);
-  const done = new Set(result.lastCommit === commitId ? purchases.map((p) => p.id) : []);
+  const done = new Set(result.lastCommit === commitId ? batch.map((p) => p.id) : []);
   const latest = readState()[uid] ?? {};
   saveState(uid, {
     localUserId: snap.userId,
