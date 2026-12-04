@@ -5,7 +5,22 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-04 (run 27, Task 46 share profile link + QR, commit cc2f546)
+## Last run: 2026-12-04 (run 28, BUG-043/044 d2becd9 + task 38 legal merge cd4288a)
+| Area | Result | Notes |
+|---|---|---|
+| BUG-043 isAdmin claim only | PASS | isAdmin() = token claim; client strips isAdmin and sends deleteField; legacy email admin only without a Firebase user; rules refuse isAdmin true for non-admin |
+| BUG-044 private/info | PASS | owner+admin read; write only docId 'info', keys email/phone/updatedAt, strings; public profile refuses email/phone; admin lists/support read private doc via functions (fallback to old inline) |
+| agreements rules | PASS | append-only, owner create, kind signup/purchase, version <=20 chars, at int; owner/admin read |
+| legal pages, sign-up tick, purchase tick | PASS | in-app checks pass; only hosting check fails |
+| hosting legal copies check | FAIL | BUG-045: CRLF checkout vs byte compare, content identical |
+| linked: auth/setup, profile/me, presence, privacy, discover, admin, wallet/payment, support, share | PASS | both runs |
+| phone | SKIP | not requested |
+| full e2e (29 suites) | FAIL | 28/29 (legal, BUG-045) |
+| e2e:backend | FAIL | 28/29 (legal, BUG-045); stale vite on :8083 killed first |
+| test:rules | PASS | 51/51 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 27, Task 46 share profile link + QR, commit cc2f546)
 | Area | Result | Notes |
 |---|---|---|
 | share link / QR / reset / sharing off (e2e share suite) | PASS | both runs; resolveShareCode requires profile.shareCode == code and not banned, so reset or off links show "Link not found" |
@@ -171,8 +186,6 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
-
-
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -182,6 +195,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-045** (fixed 2026-12-04) `scripts/legal-pages.mjs` --check strips CRLF to LF before comparing; new `.gitattributes` `hosting/** text eol=lf` (index was already LF, only the 3 working copies re-checked out as LF). Same commit: `scripts/e2e/backend-on.mjs` picks a free port from 8083 (E2E_BACKEND_PORT fails clearly if busy); rules: private/info email <= 320, phone <= 30, updatedAt int/timestamp; agreements `at` within 5 min of request.time (rules tests added).
 - [x] **BUG-044** (HIGH privacy, fixed 2026-12-04) email/phone moved to owner-only `profiles/{uid}/private/info` (rules: owner + admin read/write, only email/phone/updatedAt); `firestore.rules` profile owner writes refuse `email`/`phone` keys; `firebase.ts` saveFirebaseProfile strips them and writes the private doc in the same batch; every public profile write (setup, presence, status, area, founding, share link) sends deleteField for isAdmin/email/phone so old docs are cleaned; heartbeat copies contact details to the private doc once per session; functions read phone from the private doc (fallback to old inline value). Rules tests + e2e `privacy` suite. Rules not deployed.
 - [x] **BUG-043** (HIGH, fixed 2026-12-04) The client never writes `isAdmin`; with a Firebase user, admin comes only from the ID token claim (`getAdminClaim` in getMe), legacy email admin only for local-only accounts (e2e still works); the deleteField cleanup removes the stored `isAdmin: true` on the next profile/presence write. Rules tests (removal allowed, true refused without claim). `functions/scripts/set-admin.mjs` takes `--key <path>` (read only, never stored).
 - [x] **BUG-041** (LOW, fixed 2026-12-04) `firestore.rules` walletOk new-purchase branch requires the lastPurchase row credits == creditsPurchased - oldPurchased; `wallet-sync.ts` commits one pending purchase per version (later ones held back from creditsPurchased locally and committed next round; legacy create covers only the first); mirrored in the e2e mock; rules test (inflated refused / exact accepted on create and update) and walletsync case with two pending purchases. Rules not deployed.

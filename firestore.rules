@@ -75,8 +75,12 @@ service cloud.firestore {
         allow write: if (isMe(userId) || isAdmin()) && docId == 'info'
           && (request.resource == null
               || (request.resource.data.keys().hasOnly(['email', 'phone', 'updatedAt'])
-                  && (!('email' in request.resource.data) || request.resource.data.email is string)
-                  && (!('phone' in request.resource.data) || request.resource.data.phone is string)));
+                  && (!('email' in request.resource.data)
+                      || (request.resource.data.email is string && request.resource.data.email.size() <= 320))
+                  && (!('phone' in request.resource.data)
+                      || (request.resource.data.phone is string && request.resource.data.phone.size() <= 30))
+                  && (!('updatedAt' in request.resource.data)
+                      || request.resource.data.updatedAt is int || request.resource.data.updatedAt is timestamp)));
       }
     }
 
@@ -250,7 +254,10 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['kind', 'version', 'at'])
         && request.resource.data.kind in ['signup', 'purchase']
         && request.resource.data.version is string && request.resource.data.version.size() <= 20
-        && request.resource.data.at is int;
+        // Client clock (ms) must be within 5 minutes of the server time.
+        && request.resource.data.at is int
+        && request.resource.data.at > request.time.toMillis() - 300000
+        && request.resource.data.at < request.time.toMillis() + 300000;
       allow read: if isMe(userId) || isAdmin();
       allow update, delete: if false;
     }

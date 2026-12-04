@@ -52,7 +52,7 @@ for (const doc of Object.values(mod.LEGAL_DOCS)) {
   const file = path.join(root, "hosting", doc.id, "index.html");
   const html = page(doc);
   if (check) {
-    const cur = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    const cur = fs.existsSync(file) ? fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n") : ""; // BUG-045: CRLF checkout
     if (cur !== html) { console.error(`out of date: ${path.relative(root, file)}`); stale++; }
   } else {
     fs.mkdirSync(path.dirname(file), { recursive: true });

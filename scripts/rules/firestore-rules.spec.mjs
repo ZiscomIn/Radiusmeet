@@ -105,6 +105,13 @@ describe("BUG-043/044: admin flag and private contact details", () => {
     await assertFails(setDoc(doc(db(A), "profiles", A, "private", "info"), { email: "a@t.io", isAdmin: true }));
     await assertFails(setDoc(doc(db(A), "profiles", A, "private", "other"), { email: "a@t.io" }));
   });
+  test("private info: email <= 320, phone <= 30, updatedAt int or timestamp", async () => {
+    const ref = doc(db(A), "profiles", A, "private", "info");
+    await assertSucceeds(setDoc(ref, { email: "a".repeat(310) + "@t.io", phone: "+".repeat(30), updatedAt: new Date() }));
+    await assertFails(setDoc(ref, { email: "a".repeat(321) }));
+    await assertFails(setDoc(ref, { phone: "1".repeat(31) }));
+    await assertFails(setDoc(ref, { email: "a@t.io", updatedAt: "now" }));
+  });
   test("public profile can't carry email or phone", async () => {
     await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { email: "a@t.io" })));
     await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { phone: "+1" })));
@@ -527,7 +534,7 @@ describe("task 46: shared profile links", () => {
 });
 
 describe("task 38: agreements audit log", () => {
-  const row = { kind: "signup", version: "2026-12-04", at: 1 };
+  const row = { kind: "signup", version: "2026-12-04", at: Date.now() };
   test("owner appends; others can't; nobody edits or deletes", async () => {
     const ref = doc(db(A), "agreements", A, "events", "e1");
     await assertSucceeds(setDoc(ref, row));
@@ -540,6 +547,11 @@ describe("task 38: agreements audit log", () => {
     await assertSucceeds(getDoc(ref));
     await assertFails(getDoc(doc(db(B), "agreements", A, "events", "e1")));
     await assertSucceeds(getDoc(doc(db(C, { admin: true }), "agreements", A, "events", "e1")));
+  });
+  test("at must be within 5 minutes of server time", async () => {
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "t1"), { ...row, at: 1 }));
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "t2"), { ...row, at: Date.now() + 3600000 }));
+    await assertSucceeds(setDoc(doc(db(A), "agreements", A, "events", "t3"), { ...row, at: Date.now() }));
   });
 });
 
