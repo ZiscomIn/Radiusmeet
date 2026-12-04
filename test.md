@@ -5,7 +5,20 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-04 (run 20, BUG-037 wallet mirror re-check)
+## Last run: 2026-12-04 (run 21, BUG-038 re-check + admin withdraw ledger check + Redmi smoke)
+Browser + emulator + mock Firestore, plus debug APK from v2 (5300d52) on Redmi Note 8 Pro cipzvgfa49g6wgoj. No real purchases.
+| Area | Result | Notes |
+|---|---|---|
+| BUG-038 walletsync (fresh device, offline buy, back online) | PASS | both runs; code review: p_ rows written in same txn, consume only via committed-listener, returns false until every p_ row lands |
+| admin withdraw ledger check | WARN | no automated test; code review only. Rules allow admin read of spendLedger. Same-device / sample-peer earnings are never written to spendLedger, so those requests show a false "Mismatch" |
+| linked: payment, paymentReview, walletsync, earnings, admin, gifts, founding, dailyfree, video/audio/webrtc | PASS | both runs |
+| phone smoke (Redmi) | FAIL | launches, signed in, Wallet shows 48 credits, no crash/JS errors; but BUG-039: wallet mirror create permission-denied, retried forever |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 42/42 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 20, BUG-037 wallet mirror re-check)
 Browser + emulator + mock Firestore only; nothing installed on the phone. Real two-phone Firestore sync not proven.
 | Area | Result | Notes |
 |---|---|---|
@@ -85,7 +98,9 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 
+
 ## Fixed
+- [x] **BUG-039** (HIGH, fixed 2026-12-04, needs phone check) `src/lib/wallet-sync.ts` first create with no server copy writes a one-off `p_legacy_<uid>` purchase row for creditsPurchased not covered by pending p_ rows; `firestore.rules` accepts creditsPurchased on wallet create only with that row, the row only as version 1 before the wallet exists and only for the own uid, and an update may never point lastPurchase at a p_legacy_ id. Rules not deployed to the live project.
 - [x] **BUG-038** (HIGH, fixed 2026-12-04) `src/lib/wallet-sync.ts` syncOnce: with no base but pending purchases, the purchases are added on top of the server copy (credits/creditsPurchased += credits, hasPlan) in the same transaction with their p_ rows; sync reports success only when every pending purchase has its p_ row. Play purchases tracked by wallet sync are consumed by a committed-listener only after their p_ row lands (`local-api.ts` purchaseCredits; untracked ones still consume after grant). New e2e case in `walletsync` (fresh device, remote offline, buy, back online).
 - [x] **BUG-037** (HIGH, fixed 2026-12-04, client-trusted interim until task 30) Wallet mirrored to Firestore when signed in to Firebase (Functions backend off): new `src/lib/wallet-sync.ts` writes `wallets/{uid}` (credits, freeTexts, earningsBase, spent, purchased, hasPlan, woman/founding flags, daily day+streak, earnings claims, earnings/withdrawable info, version) + append-only `wallets/{uid}/ledger` (`v{n}` delta row per change, `p_<purchaseToken>` per purchase) on every store write (debounced), as a delta on top of the server copy in a transaction (two phones don't fork, credits clamp at 0); fresh device / cleared data adopts the server copy (getMe pulls it before founding/daily); offline changes are pushed on retry/online. Earnings from other phones stay in the Firestore spendLedger (not double counted). `local-store.ts`: write listener, `getWalletSyncSnapshot`/`applyWalletSync`; `purchaseCredits` records the token before granting and syncs before consume. Rules: owner only, version+1 with matching ledger delta, creditsPurchased up only with a new purchase row (token once), ledger create-only, admin reads; 3 rules tests. New e2e `walletsync`. Purchases consumed before this fix can't be restored automatically.
 - [x] **BUG-036** (LOW, fixed 2026-12-04) Founding member 20 credits could be granted again after clearing app data / reinstalling while signed in (only the device wallet flag `foundingBonusGranted` remembered it; wallets do not sync from the server). Now `foundingMembers/{uid}.creditsGranted` is set in the same transaction as the grant (`firebase.ts` claimFirebaseFoundingPlace returns `{ n, grantCredits }`; older rows without the flag get it set once); `recordFounding` (`local-store.ts`) only adds credits when `grantCredits`. Rules: created with creditsGranted true or absent; owner may update only that key, missing/false to true, never back. New rules test. Local mode stays per device.

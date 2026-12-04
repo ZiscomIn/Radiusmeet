@@ -174,6 +174,19 @@ describe("wallet mirror (BUG-037)", () => {
     await assertFails(buy(db(A), 105, "tok1", 3));
     await assertSucceeds(buy(db(A), 105, "tok2", 3));
   });
+  test("BUG-039: pre-mirror purchases create once with p_legacy_<uid>, never on update", async () => {
+    const leg = (uid, credits, version) => [`p_legacy_${uid}`, { type: "purchase", productId: "legacy", credits, version, at: 1 }];
+    // Without the legacy row the create is refused (the bug); someone else's legacy id is refused.
+    await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)]]));
+    await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)], leg(B, 40, 1)]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)], leg(A, 40, 1)]));
+    // Later increases can't use a legacy row again (exists, version != 1, or lastPurchase p_legacy_).
+    await assertFails(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2 }), [["v2", delta(2, 100)], leg(A, 100, 2)]));
+    await assertFails(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2, lastPurchase: `p_legacy_${A}` }), [["v2", delta(2, 100)]]));
+    await assertFails(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2, lastPurchase: "p_legacy_x" }), [["v2", delta(2, 100)], leg("x", 100, 2)]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2, lastPurchase: "p_tokL" }),
+      [["v2", delta(2, 100)], ["p_tokL", { type: "purchase", productId: "starter", credits: 100, version: 2, at: 1 }]]));
+  });
   test("ledger is append-only", async () => {
     await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
     await assertFails(updateDoc(doc(db(A), "wallets", A, "ledger", "v1"), { credits: 500 }));

@@ -314,6 +314,12 @@ const suites = {
         if (rows.some((x) => r[x.id])) return "row-exists";
         const v = rows.find((x) => x.id === `v${d.version}`);
         if (!v || v.data.credits !== d.credits - (cur?.credits ?? 0) || d.credits < 0) return "bad";
+        // Like firestore.rules: more creditsPurchased needs a new p_ row (BUG-039: p_legacy_ only on create).
+        if (d.creditsPurchased > (cur?.creditsPurchased ?? 0)) {
+          const legacy = rows.some((x) => x.id.startsWith("p_legacy_"));
+          if (legacy && cur) return "legacy-on-update";
+          if (!legacy && !(d.lastPurchase?.startsWith("p_") && rows.some((x) => x.id === d.lastPurchase))) return "no-purchase-row";
+        }
         for (const x of rows) r[x.id] = x.data;
         server.docs[uid] = d;
         server.puts++;
@@ -431,6 +437,25 @@ const suites = {
         return { before, base: s.vals.earningsBase, earnings: s.earnings };
       });
       assert(earn.base === earn.before && earn.earnings === earn.before + 5, `earnings split ${JSON.stringify(earn)}`);
+
+      // BUG-039: account with credits bought before the mirror existed (no p_ rows here): first
+      // sync creates the wallet with one p_legacy_<uid> row, and it is never written again.
+      await inApp(page, async () => { localStorage.clear(); window.__wsUid = "uidL"; });
+      await install(page);
+      await inApp(page, async () => { window.__wsUid = "uidL"; });
+      await freshUser(page, { email: "legacy@t.io" });
+      const lg = await inApp(page, async ({ api, store }) => {
+        store.addCredits(40);
+        const first = await api.syncWalletNow();
+        store.spendCredits(5);
+        const second = await api.syncWalletNow();
+        return { first, second, credits: store.getWallet().credits };
+      });
+      assert(lg.first && lg.second, `pre-mirror account first sync ${JSON.stringify(lg)}`);
+      assert(server.docs.uidL?.creditsPurchased === 40 && server.docs.uidL.credits === lg.credits, `legacy server ${JSON.stringify(server.docs.uidL)}`);
+      assert(server.rows.uidL.p_legacy_uidL?.credits === 40 && server.rows.uidL.p_legacy_uidL.version === 1, `legacy row ${JSON.stringify(server.rows.uidL)}`);
+      assert(Object.keys(server.rows.uidL).filter((k) => k.startsWith("p_")).length === 1, "one legacy row only");
+      await inApp(page, async () => { window.__wsUid = "uidW"; });
 
       // Not signed in to Firebase: nothing is sent.
       const puts = server.puts;
