@@ -5,7 +5,58 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-04 (run 23, BUG-040 re-check: legacy row bound to creditsPurchased on create)
+## Last run: 2026-12-04 (run 27, Task 46 share profile link + QR, commit cc2f546)
+| Area | Result | Notes |
+|---|---|---|
+| share link / QR / reset / sharing off (e2e share suite) | PASS | both runs; resolveShareCode requires profile.shareCode == code and not banned, so reset or off links show "Link not found" |
+| shareLinks rules review | PASS | get only (no list, codes can't be enumerated); create only with uid == own uid, 10-char code, keys uid/createdAt; no update, so someone else's code can't be taken over; delete only own |
+| profile shareCode rule | PASS | shareCode must be unchanged/null or a code whose shareLinks doc (getAfter) has uid == this profile; pointing at another user's code refused. Rules test "task 46" passes |
+| linked: profile/me, chat start (men<->women, same_gender refused), discover, setup/sign-in (pending link kept through login), admin | PASS | both runs |
+| privacy: profiles readable by any signed-in user incl. email/phone | FAIL | BUG-044 (pre-existing) |
+| phone | SKIP | not requested |
+| full e2e (27 suites) | PASS | 27/27 |
+| e2e:backend | PASS | 27/27 (first attempt 24/27 during a network outage, ERR_INTERNET_DISCONNECTED; rerun clean) |
+| test:rules | PASS | 47/47 |
+| typecheck | PASS | tsc clean |
+
+## Phone check: 2026-12-04 (run 26, live rules published, Redmi cipzvgfa49g6wgoj, commit 524d26a, read-only via CDP + Firestore REST)
+| check | result | note |
+|---|---|---|
+| live rules are the new ones | PASS | wallets/{uid} created 03:22Z with version 1 + ledger p_legacy_{uid} (40 credits), only possible under BUG-039+ rules |
+| wallet sync | PASS | wallet doc present (credits 48, creditsPurchased 40, version 1) |
+| presence / area sync (profiles update) | FAIL | BUG-043: stored profile has isAdmin true, token has no admin claim |
+
+## Previous run: 2026-12-04 (run 25, Task 49 radius refinements, commit 524d26a, Redmi cipzvgfa49g6wgoj debug APK)
+
+| Area | Result | Notes |
+|---|---|---|
+| radius choices 2/5/10/20/50/100/My country/Worldwide | PASS | browser + phone chips correct; snapRadius(25)=20, (35)=20, (75)=50, empty=20; saved "25" reads back as 20 |
+| first search starts "My country" | PASS | new user with no saved radius gets radius "country" |
+| Worldwide paywall (non-Silver) | PASS | api returns "country"; chip labelled "Worldwide (Silver)" |
+| home area: city list (Pune) | PASS | e2e radius suite |
+| home area: OpenStreetMap small town (Kasauli) | PASS | browser and phone WebView: geohash ttqxz3, country IN, Discover "Around Kasauli (home area)"; bogus place and blank give clear errors; double-tap Use keeps one consistent state |
+| switch back to current location | PASS | area/geohash restored from kept current values; phone account restored to current + 50 km after test |
+| location card once for everyone | PASS | shows with consent unset even with a known city (browser + phone), hidden once decided |
+| setup radius picker | WARN | BUG-042: setup choice no longer used by Discover |
+| linked: discover, profile/me, presence, demo, founding, ui, chat, paywall | PASS | both runs |
+| full e2e (26 suites) | PASS | 26/26 (radius suite ~95 s, slow but passing) |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 44/44 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 24, BUG-041 re-check: purchase rise == lastPurchase row credits, one purchase per version)
+
+| Area | Result | Notes |
+|---|---|---|
+| BUG-041 rules + wallet-sync review | PASS | rise tied to getAfter(lastPurchase).credits; legacy create uses first purchase only, later ones held back and re-added locally; landed-commit retry recomputes held amounts; consume still only for committed batch ids. No new loophole found (p_ row credits remain client-chosen, known design limit) |
+| linked: walletsync, payment, paymentReview, earnings, admin, founding, dailyfree, gifts | PASS | both runs |
+| phone (Redmi) | SKIP | not requested; rules not deployed |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 44/44 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 23, BUG-040 re-check: legacy row bound to creditsPurchased on create)
 
 | Area | Result | Notes |
 |---|---|---|
@@ -122,11 +173,17 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 
+- [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
+
+
+
 
 
 
 
 ## Fixed
+- [x] **BUG-044** (HIGH privacy, fixed 2026-12-04) email/phone moved to owner-only `profiles/{uid}/private/info` (rules: owner + admin read/write, only email/phone/updatedAt); `firestore.rules` profile owner writes refuse `email`/`phone` keys; `firebase.ts` saveFirebaseProfile strips them and writes the private doc in the same batch; every public profile write (setup, presence, status, area, founding, share link) sends deleteField for isAdmin/email/phone so old docs are cleaned; heartbeat copies contact details to the private doc once per session; functions read phone from the private doc (fallback to old inline value). Rules tests + e2e `privacy` suite. Rules not deployed.
+- [x] **BUG-043** (HIGH, fixed 2026-12-04) The client never writes `isAdmin`; with a Firebase user, admin comes only from the ID token claim (`getAdminClaim` in getMe), legacy email admin only for local-only accounts (e2e still works); the deleteField cleanup removes the stored `isAdmin: true` on the next profile/presence write. Rules tests (removal allowed, true refused without claim). `functions/scripts/set-admin.mjs` takes `--key <path>` (read only, never stored).
 - [x] **BUG-041** (LOW, fixed 2026-12-04) `firestore.rules` walletOk new-purchase branch requires the lastPurchase row credits == creditsPurchased - oldPurchased; `wallet-sync.ts` commits one pending purchase per version (later ones held back from creditsPurchased locally and committed next round; legacy create covers only the first); mirrored in the e2e mock; rules test (inflated refused / exact accepted on create and update) and walletsync case with two pending purchases. Rules not deployed.
 - [x] **BUG-040** (LOW, fixed 2026-12-04) `firestore.rules` walletOk: a wallet create with `p_legacy_<uid>` needs legacy row credits == creditsPurchased minus the lastPurchase p_ row credits (the plain new-purchase branch no longer applies to such creates); `wallet-sync.ts` legacy amount now covers earlier pending purchases in the same create; mirrored in the e2e mock; rules tests for mismatched (refused) and matching (accepted) creates. Rules not deployed.
 - [x] **BUG-039** (HIGH, fixed 2026-12-04, needs phone check) `src/lib/wallet-sync.ts` first create with no server copy writes a one-off `p_legacy_<uid>` purchase row for creditsPurchased not covered by pending p_ rows; `firestore.rules` accepts creditsPurchased on wallet create only with that row, the row only as version 1 before the wallet exists and only for the own uid, and an update may never point lastPurchase at a p_legacy_ id. Rules not deployed to the live project.

@@ -22,7 +22,7 @@
  */
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
-import { FieldValue, getFirestore, type Transaction } from "firebase-admin/firestore";
+import { FieldValue, getFirestore, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { HttpsError, onCall, type CallableRequest } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
@@ -59,6 +59,12 @@ const emptyWallet = (): Wallet => ({
   creditsSpent: 0,
   creditsPurchased: 0,
 });
+
+/** BUG-044: phone from the owner-only private doc, falling back to an old inline value. */
+async function privatePhone(uid: string, profile: DocumentSnapshot): Promise<string> {
+  const p = await db.collection("profiles").doc(uid).collection("private").doc("info").get();
+  return String(p.get("phone") ?? profile.get("phone") ?? "");
+}
 
 function requireUser(req: CallableRequest): { uid: string; email: string; admin: boolean } {
   if (!req.auth) throw new HttpsError("unauthenticated", "Sign in first.");
@@ -428,7 +434,7 @@ export const requestWithdraw = onCall(async (req) => {
     userId: uid,
     displayName: String(profile.get("displayName") ?? "User"),
     email,
-    phone: String(profile.get("phone") ?? ""),
+    phone: await privatePhone(uid, profile),
     amountCredits: SERVER_ECONOMY.withdrawCreditsRequired,
     amountUsd: SERVER_ECONOMY.withdrawUsd,
     claimedEligibleEarnings: eligible,
@@ -483,7 +489,7 @@ export const sendSupportMessage = onCall(async (req) => {
       userId: uid,
       email,
       displayName: String(profile.get("displayName") ?? "User"),
-      phone: String(profile.get("phone") ?? ""),
+      phone: await privatePhone(uid, profile),
       status: "open",
       lastAt: now,
       preview: body.slice(0, 200),
@@ -548,13 +554,17 @@ export const adminListUsers = onCall(async (req) => {
     db.collection("wallets").limit(500).get(),
   ]);
   const byUid = new Map(wallets.docs.map((d) => [d.id, { ...emptyWallet(), ...(d.data() as Partial<Wallet>) }]));
+  // BUG-044: contact details live in profiles/{uid}/private/info (old docs may still have them inline).
+  const privRefs = profiles.docs.map((d) => d.ref.collection("private").doc("info"));
+  const privDocs = privRefs.length ? await db.getAll(...privRefs) : [];
+  const priv = new Map(privDocs.filter((p) => p.exists).map((p) => [p.ref.parent.parent!.id, p.data() as { email?: string; phone?: string }]));
   const users = profiles.docs.map((d) => {
     const w = byUid.get(d.id) ?? emptyWallet();
     return {
       userId: d.id,
       displayName: String(d.get("displayName") ?? ""),
-      email: String(d.get("email") ?? ""),
-      phone: String(d.get("phone") ?? ""),
+      email: String(priv.get(d.id)?.email ?? d.get("email") ?? ""),
+      phone: String(priv.get(d.id)?.phone ?? d.get("phone") ?? ""),
       gender: String(d.get("gender") ?? ""),
       area: String(d.get("area") ?? ""),
       credits: w.credits,

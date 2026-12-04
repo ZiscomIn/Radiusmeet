@@ -28,6 +28,7 @@ import {
   doc,
   setDoc,
   updateDoc,
+  deleteField,
   getDoc,
   collection,
   query,
@@ -82,7 +83,6 @@ export function getFirebaseDb(): Firestore | null {
 
 export type FirebaseProfile = {
   userId: string;
-  email: string;
   displayName: string;
   age: number;
   gender: string;
@@ -99,12 +99,10 @@ export type FirebaseProfile = {
   country?: string | null;
   hideDistance?: boolean;
   hideNearby?: boolean;
-  phone?: string;
   hobbies?: string[];
   smoke?: string;
   drink?: string;
   photosCount?: number;
-  isAdmin?: boolean;
   creditsSpent?: number;
   creditsEarned?: number;
   /** ms; written every few minutes while the app is open (task 7d) */
@@ -187,16 +185,49 @@ export function getFirebaseCurrentUser(): User | null {
   return getFirebaseAuth()?.currentUser ?? null;
 }
 
+/**
+ * BUG-043/044: fields that must never be on the public profile (readable by every signed-in user).
+ * Admin comes only from the ID token claim; email/phone live in profiles/{uid}/private/info.
+ * Sent with every profile write so old docs drop them (the rules refuse a doc that still has them).
+ */
+function publicCleanup() {
+  return { isAdmin: deleteField(), email: deleteField(), phone: deleteField() };
+}
+
+/** BUG-044: my owner-only contact details (profiles/{uid}/private/info). */
+export async function saveFirebasePrivateInfo(info: { email: string; phone: string }): Promise<void> {
+  const firestore = getFirebaseDb();
+  const uid = getFirebaseCurrentUser()?.uid;
+  if (!firestore || !uid) return;
+  await setDoc(doc(firestore, PROFILES, uid, "private", "info"), { email: info.email, phone: info.phone, updatedAt: Date.now() });
+}
+
+/** BUG-044: owner or admin reads a user's contact details (null when missing or not allowed). */
+export async function getFirebasePrivateInfo(userId: string): Promise<{ email: string; phone: string } | null> {
+  const firestore = getFirebaseDb();
+  if (!firestore) return null;
+  const snap = await getDoc(doc(firestore, PROFILES, userId, "private", "info")).catch(() => null);
+  if (!snap?.exists()) return null;
+  return { email: String(snap.get("email") ?? ""), phone: String(snap.get("phone") ?? "") };
+}
+
+export { publicCleanup };
+
 export async function saveFirebaseProfile(
   profile: Omit<FirebaseProfile, "updatedAt">,
+  privateInfo?: { email: string; phone: string },
 ): Promise<void> {
   const firestore = getFirebaseDb();
   if (!firestore) return; // not configured — caller keeps local copy
   const ref = doc(firestore, PROFILES, profile.userId);
+  const { email: _e, phone: _p, isAdmin: _a, ...publicFields } = profile as Omit<FirebaseProfile, "updatedAt"> & {
+    email?: unknown; phone?: unknown; isAdmin?: unknown;
+  };
   await setDoc(
     ref,
     {
-      ...profile,
+      ...publicFields,
+      ...publicCleanup(),
       // Task 37: never send exact coordinates (also clears old ones).
       lat: null,
       lng: null,
@@ -209,6 +240,14 @@ export async function saveFirebaseProfile(
     },
     { merge: true },
   );
+  // Separate write: the public profile still saves if the private rules are not published yet.
+  if (privateInfo) {
+    await setDoc(doc(firestore, PROFILES, profile.userId, "private", "info"), {
+      email: privateInfo.email,
+      phone: privateInfo.phone,
+      updatedAt: Date.now(),
+    }).catch((e) => console.warn("private info save failed", e));
+  }
 }
 
 /** Update a few fields of my existing profile doc (no-op if it doesn't exist yet). */
@@ -225,7 +264,7 @@ export async function updateMyFirebaseProfile(fields: {
   const uid = getFirebaseCurrentUser()?.uid;
   if (!firestore || !uid) return;
   try {
-    await updateDoc(doc(firestore, PROFILES, uid), fields);
+    await updateDoc(doc(firestore, PROFILES, uid), { ...fields, ...publicCleanup() });
   } catch (e) {
     // not-found: profile not created yet (setup unfinished). Anything else: try again next heartbeat.
     if ((e as { code?: string })?.code !== "not-found") throw e;
@@ -263,7 +302,7 @@ export async function claimFirebaseFoundingPlace(
   });
   if (n.n != null) {
     // Shown to others as a badge; the rules allow it only with a foundingMembers row.
-    await updateDoc(doc(firestore, PROFILES, uid), { foundingMember: true }).catch(() => undefined);
+    await updateDoc(doc(firestore, PROFILES, uid), { foundingMember: true, ...publicCleanup() }).catch(() => undefined);
   }
   return n;
 }

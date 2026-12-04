@@ -162,6 +162,7 @@ import {
   firebaseSignIn,
   firebaseSendPasswordReset,
   getFirebaseProfile,
+  saveFirebasePrivateInfo,
   updateMyFirebaseProfile,
   firebaseSignOut,
   firebaseSignUp,
@@ -230,9 +231,12 @@ setLedgerListener((entry) => {
     .catch((e) => console.warn("ledger sync failed", e));
 });
 
-/** Legacy email admin only when the backend is off; with it on, only the custom claim counts. */
+/**
+ * Legacy email admin only for local-only accounts (no Firebase user). BUG-043: with a Firebase
+ * account, only the ID token `admin` claim counts, and the flag is never written to Firestore.
+ */
 function legacyAdmin(email?: string | null, phone?: string | null) {
-  if (isBackendConfigured()) return false;
+  if (isBackendConfigured() || getFirebaseCurrentUser()) return false;
   return isAdminEmail(email) || isAdminPhone(phone);
 }
 
@@ -579,6 +583,10 @@ export async function getMe() {
   if (profile && isBackendConfigured()) {
     await syncFromBackend();
     profile = getProfile();
+  } else if (profile && getFirebaseCurrentUser()) {
+    // BUG-043: Firebase account without the backend: admin comes only from the ID token claim.
+    setLocalAdminFlag(await getAdminClaim().catch(() => false));
+    profile = getProfile();
   }
   // Task 29: a selfie warning that ran out bans the account; task 8: daily login reward.
   if (profile) {
@@ -743,7 +751,7 @@ export async function saveProfile(args: {
   if (!d.email?.trim() || !d.phone?.trim()) {
     throw new Error("Email and phone number are required.");
   }
-  const admin = isBackendConfigured() ? Boolean(getProfile()?.isAdmin) : legacyAdmin(d.email, d.phone);
+  const admin = isBackendConfigured() || getFirebaseCurrentUser() ? Boolean(getProfile()?.isAdmin) : legacyAdmin(d.email, d.phone);
   const local = saveLocalProfile({
     displayName: d.displayName,
     age: d.age,
@@ -779,9 +787,9 @@ export async function saveProfile(args: {
 async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getProfile>>, admin: boolean) {
   const fbUser = getFirebaseCurrentUser();
   const userId = fbUser?.uid ?? local.userId;
+  // BUG-043/044: email/phone go to the owner-only private doc; isAdmin is never written.
   await saveFirebaseProfile({
     userId,
-    email: local.email,
     displayName: local.displayName,
     age: local.age,
     gender: local.gender,
@@ -796,18 +804,17 @@ async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getP
     country: local.country ?? null,
     hideDistance: Boolean(local.hideDistance),
     hideNearby: Boolean(local.hideNearby),
-    phone: local.phone,
     hobbies: local.hobbies,
     smoke: local.smoke,
     drink: local.drink,
     photosCount: local.photos.length,
-    isAdmin: admin,
     creditsSpent: 0,
     creditsEarned: 0,
     lastActiveAt: Date.now(),
     ...(local.status ? { status: local.status } : {}),
     ...(admin ? {} : { badge: getBadge(local.userId).badge }),
-  } as any);
+  } as any, { email: local.email ?? "", phone: local.phone ?? "" });
+  privateInfoSynced = true;
 }
 
 /**
@@ -830,10 +837,19 @@ export async function resyncAfterEmailVerified() {
 
 // ---------- online status (task 7d) + user status (task 13) ----------
 
+let privateInfoSynced = false;
+
 /** Called every few minutes while the app is open: marks me active (local + Firestore). */
 export async function heartbeatPresence() {
   const p = touchLocalPresence();
   if (!p || !isFirebaseConfigured()) return;
+  // BUG-044: once per session, copy my contact details to the owner-only private doc (the
+  // profile updates below remove them from the public doc).
+  if (!privateInfoSynced && getFirebaseCurrentUser() && (p.email || p.phone)) {
+    await saveFirebasePrivateInfo({ email: p.email ?? "", phone: p.phone ?? "" })
+      .then(() => { privateInfoSynced = true; })
+      .catch((e) => console.warn("private info sync failed", e));
+  }
   await updateMyFirebaseProfile({ lastActiveAt: p.lastActiveAt! }).catch((e) => console.warn("presence sync failed", e));
 }
 
@@ -1136,7 +1152,6 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
       const myIds = new Set([me.userId, fbUser?.uid].filter(Boolean) as string[]);
       for (const p of rows) {
         if (!p.userId || myIds.has(p.userId)) continue;
-        if ((p.email || "").toLowerCase() === (me.email || "").toLowerCase()) continue;
         if (!genderMatches(p.gender) || hidden.has(p.userId) || (p as { banned?: boolean }).banned) continue;
         const place = placeOf(p);
         if (!place) continue;

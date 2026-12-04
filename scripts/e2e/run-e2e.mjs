@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
+ * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -667,6 +667,33 @@ const suites = {
     await freshUser(page, { email: "prof@t.io", gender: "man", seeking: "women" });
     const me = await inApp(page, async ({ api }) => api.getMe());
     assert(me.profile && me.profile.photos.length === 3, "profile not saved");
+  },
+
+  // BUG-043/044: isAdmin never written to Firestore; email/phone only in profiles/{uid}/private/info.
+  async privacy(page) {
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    const prof = rules.slice(rules.indexOf("match /profiles/{userId}"), rules.indexOf("match /wallets/{userId}"));
+    for (const [needle, why] of [
+      ["!request.resource.data.keys().hasAny(['email', 'phone'])", "public profile must refuse email/phone"],
+      ["request.resource.data.isAdmin == false || isAdmin()", "isAdmin true only with the claim"],
+      ["match /private/{docId}", "owner-only private subdoc"],
+      ["allow read: if isMe(userId) || isAdmin();", "private info readable by owner/admin only"],
+    ]) assert(prof.includes(needle), `firestore.rules: ${why}`);
+    const fbSrc = fs.readFileSync(path.resolve("src/lib/firebase.ts"), "utf8");
+    assert(fbSrc.includes("isAdmin: deleteField(), email: deleteField(), phone: deleteField()"), "public cleanup fields missing");
+    const apiSrc = fs.readFileSync(path.resolve("src/lib/local-api.ts"), "utf8");
+    const up = apiSrc.slice(apiSrc.indexOf("async function uploadProfileToFirebase"), apiSrc.indexOf("export async function resyncAfterEmailVerified"));
+    const body = up.split("} as any")[0];
+    assert(!body.includes("isAdmin:") && !body.includes("email: local") && !body.includes("phone: local"), "profile upload still writes isAdmin/email/phone publicly");
+    const r = await inApp(page, async () => {
+      const fb = await import("/src/lib/firebase.ts");
+      return Object.keys(fb.publicCleanup()).sort();
+    });
+    assert(JSON.stringify(r) === '["email","isAdmin","phone"]', "cleanup keys: " + JSON.stringify(r));
+    // Local-mode admin (no Firebase user) still works.
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const adm = await inApp(page, async ({ api }) => (await api.getMe()).profile?.is_admin);
+    assert(adm === true, "local-mode admin lost admin");
   },
 
   async discover(page) {

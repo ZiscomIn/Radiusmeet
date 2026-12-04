@@ -12,7 +12,7 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel } from "firebase/firestore";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel, deleteField } from "firebase/firestore";
 
 // Denied writes are expected in these tests; keep the output readable.
 setLogLevel("silent");
@@ -51,7 +51,7 @@ function sendBatch(fdb, me, peer, msg = {}) {
 }
 
 const profile = (uid, extra = {}) => ({
-  userId: uid, email: `${uid}@t.io`, displayName: uid, age: 25, gender: "woman", seeking: "men",
+  userId: uid, displayName: uid, age: 25, gender: "woman", seeking: "men",
   bio: "", photoData: null, area: "X", lat: null, lng: null, searchRadiusKm: 50, updatedAt: 1, ...extra,
 });
 
@@ -90,6 +90,40 @@ describe("profiles", () => {
     await assertFails(updateDoc(doc(db(A), "profiles", A), { status: "invisible" }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: "now" }));
     await assertFails(updateDoc(doc(db(B), "profiles", A), { lastActiveAt: Date.now() }));
+  });
+});
+
+describe("BUG-043/044: admin flag and private contact details", () => {
+  test("other users can't read private info; owner and admin can", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", A, "private", "info"), { email: "a@t.io", phone: "+1" }));
+    await assertSucceeds(getDoc(doc(db(A), "profiles", A, "private", "info")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "profiles", A, "private", "info")));
+    await assertFails(getDoc(doc(db(B), "profiles", A, "private", "info")));
+    await assertFails(getDoc(doc(db(null), "profiles", A, "private", "info")));
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A, "private", "info"), { email: "a2@t.io", phone: "+2", updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(B), "profiles", A, "private", "info"), { email: "x@t.io" }));
+    await assertFails(setDoc(doc(db(A), "profiles", A, "private", "info"), { email: "a@t.io", isAdmin: true }));
+    await assertFails(setDoc(doc(db(A), "profiles", A, "private", "other"), { email: "a@t.io" }));
+  });
+  test("public profile can't carry email or phone", async () => {
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { email: "a@t.io" })));
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { phone: "+1" })));
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { email: "a@t.io" }));
+  });
+  test("owner can remove old isAdmin/email/phone; isAdmin true refused without claim", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", A), profile(A, { isAdmin: true, email: "a@t.io", phone: "+1" })));
+    // The old doc blocks plain updates until the fields are removed.
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 5 }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 5, email: deleteField(), phone: deleteField() }));
+    await assertSucceeds(
+      updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 5, isAdmin: deleteField(), email: deleteField(), phone: deleteField() }),
+    );
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 6 }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { isAdmin: true }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { isAdmin: false }));
+    await seed((f) => setDoc(doc(f, "profiles", B), profile(B, { isAdmin: true })));
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B), { isAdmin: deleteField(), lastActiveAt: 1 }, { merge: true }));
   });
 });
 

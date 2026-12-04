@@ -12,7 +12,7 @@
  *   which opens the profile after sign-up (see consumePendingShare).
  */
 import { deleteDoc, doc, getDoc, writeBatch } from "firebase/firestore";
-import { getFirebaseCurrentUser, getFirebaseDb, getFirebaseProfile, isFirebaseConfigured } from "@/lib/firebase";
+import { publicCleanup, getFirebaseCurrentUser, getFirebaseDb, getFirebaseProfile, isFirebaseConfigured } from "@/lib/firebase";
 import { getProfile, getSessionUserId } from "@/lib/local-store";
 
 export const SHARE_BASE_URL = (
@@ -95,7 +95,7 @@ async function publish(uid: string, code: string | null, old: string | null) {
   if (!db || !fbUid) return;
   const b = writeBatch(db);
   if (code) b.set(doc(db, "shareLinks", code), { uid: fbUid, createdAt: Date.now() });
-  b.set(doc(db, "profiles", fbUid), { shareCode: code }, { merge: true });
+  b.set(doc(db, "profiles", fbUid), { shareCode: code, ...publicCleanup() }, { merge: true });
   await b.commit();
   if (old && old !== code) await deleteDoc(doc(db, "shareLinks", old)).catch((e) => console.warn("old share link not removed", e));
 }

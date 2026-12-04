@@ -56,6 +56,8 @@ service cloud.firestore {
         && (!('badge' in request.resource.data)
             || request.resource.data.badge in ['bronze', 'silver', 'gold', 'diamond'])
         && (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == false || isAdmin())
+        // BUG-044: contact details live only in profiles/{uid}/private/info (old docs must drop them).
+        && !request.resource.data.keys().hasAny(['email', 'phone'])
         // Online status (task 7d) and user status (task 13).
         && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt is int)
         && (!('status' in request.resource.data)
@@ -66,6 +68,16 @@ service cloud.firestore {
         && locationOk()
         && shareCodeOk();
       allow delete: if isMe(userId) || isAdmin();
+
+      // BUG-044: owner-only contact details (email, phone); the admin may read and fix them.
+      match /private/{docId} {
+        allow read: if isMe(userId) || isAdmin();
+        allow write: if (isMe(userId) || isAdmin()) && docId == 'info'
+          && (request.resource == null
+              || (request.resource.data.keys().hasOnly(['email', 'phone', 'updatedAt'])
+                  && (!('email' in request.resource.data) || request.resource.data.email is string)
+                  && (!('phone' in request.resource.data) || request.resource.data.phone is string)));
+      }
     }
 
     // BUG-037: client-written wallet mirror (Spark, no server; interim until task 30). The owner
