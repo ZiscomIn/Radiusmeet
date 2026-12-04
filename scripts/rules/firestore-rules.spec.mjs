@@ -555,6 +555,23 @@ describe("task 38: agreements audit log", () => {
   });
 });
 
+describe("task 44: bad-word list config/badWords", () => {
+  const list = { add: ["extraword"], allow: ["kutta"], updatedAt: 1 };
+  test("admin writes, signed-in users read, others can't write", async () => {
+    const adminRef = doc(db(C, { admin: true }), "config", "badWords");
+    await assertSucceeds(setDoc(adminRef, list));
+    await assertSucceeds(updateDoc(adminRef, { add: ["a", "b"], updatedAt: 2 }));
+    await assertFails(setDoc(adminRef, { ...list, extra: 1 }));
+    await assertFails(setDoc(adminRef, { ...list, add: "notalist" }));
+    await assertSucceeds(getDoc(doc(db(A), "config", "badWords")));
+    await assertFails(getDoc(doc(db(null), "config", "badWords")));
+    await assertFails(setDoc(doc(db(A), "config", "badWords"), list));
+    await assertFails(updateDoc(doc(db(A), "config", "badWords"), { add: [] }));
+    await assertFails(deleteDoc(doc(db(A), "config", "badWords")));
+    await assertFails(setDoc(doc(db(C, { admin: true }), "config", "other"), { a: 1 }));
+  });
+});
+
 describe("everything else is closed", () => {
   test("unknown collections", async () => {
     await assertFails(setDoc(doc(db(A), "anything", "x"), { a: 1 }));

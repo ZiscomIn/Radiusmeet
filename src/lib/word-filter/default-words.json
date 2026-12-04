@@ -1,0 +1,18 @@
+{
+  "_note": "Task 44 default list (English + Hindi/Hinglish). Data only. Matched after lowercase, leetspeak and repeated-letter folding, plus common endings. The admin adds or allows words in Firestore config/badWords.",
+  "en": [
+    "fuck", "fucker", "fucking", "fuk", "fck", "fuq", "phuck", "motherfucker", "mofo", "fuckoff", "stfu",
+    "shit", "bullshit", "shithead", "bitch", "biatch", "bastard", "asshole", "arsehole", "dumbass", "jackass",
+    "dick", "dickhead", "cock", "cocksucker", "pussy", "cunt", "twat", "prick", "wanker", "bollocks",
+    "slut", "whore", "jerkoff", "blowjob", "dildo", "tits", "porn"
+  ],
+  "hi": [
+    "chutiya", "chutia", "chootiya", "chutiye", "chut", "choot", "madarchod", "maderchod", "madarchodh", "mc",
+    "behenchod", "bhenchod", "benchod", "bhanchod", "bahenchod", "bc", "bsdk", "bkl", "bhosdike", "bhosadike",
+    "bhosdiwale", "bhosda", "bhosdi", "gandu", "gaandu", "gaand", "lund", "lauda", "lavda", "lawda",
+    "laude", "lavde", "lodu", "randi", "raand", "randwa", "harami", "haramkhor", "haramzada",
+    "kamina", "kamine", "kutiya", "kutte", "chodu", "jhaat", "jhatu", "chinal", "bhadwa", "bhadwe", "bhadve",
+    "चूतिया", "चुतिया", "चूत", "मादरचोद", "बहनचोद", "भेनचोद", "भोसड़ीके", "भोसडीके", "गांडू", "गांड",
+    "लंड", "लौड़ा", "रंडी", "हरामी", "हरामज़ादा", "कमीना", "कुतिया", "भड़वा"
+  ]
+}

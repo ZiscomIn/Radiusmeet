@@ -15,6 +15,7 @@ import {
 } from "@/lib/local-api";
 import { PAYOUT_PAYPAL_EMAIL } from "@/lib/admin";
 import { SafetyAdmin, WithdrawAdmin } from "@/components/admin-batch3";
+import { defaultWordCount, loadRemoteWords, readOverrides, saveWordOverrides } from "@/lib/word-filter";
 
 export const Route = createFileRoute("/admin")({
   component: () => (
@@ -455,6 +456,8 @@ function AdminPage() {
         )}
       </section>
 
+      <WordListAdmin />
+
       {/* Low call ratings (task 7) */}
       <section className="mt-8" data-testid="admin-low-ratings">
         <h2 className="text-lg font-medium text-gold">Low call ratings</h2>
@@ -587,5 +590,54 @@ function StatsTable({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Task 44: admin edits the bad-word list (extra words to hide, and words to allow). */
+const NL = "\n";
+function WordListAdmin() {
+  const [add, setAdd] = useState(() => readOverrides().add.join(NL));
+  const [allow, setAllow] = useState(() => readOverrides().allow.join(NL));
+  const [msg, setMsg] = useState<string | null>(null);
+  const split = (t: string) => t.split(/[\n,]+/);
+  return (
+    <section className="mt-8" data-testid="admin-word-list">
+      <h2 className="text-lg font-medium text-gold">Bad-word filter</h2>
+      <p className="mt-1 text-xs text-muted">
+        {defaultWordCount()} built-in words (English + Hindi/Hinglish) are hidden as #### on screen. Stored messages are
+        never changed. One word per line.
+      </p>
+      <label className="mt-3 block text-xs text-muted">
+        Extra words to hide
+        <textarea data-testid="word-add" value={add} onChange={(e) => setAdd(e.target.value)} rows={4} className="mt-1 w-full rounded-2xl border border-border bg-bg p-2 text-sm" />
+      </label>
+      <label className="mt-2 block text-xs text-muted">
+        Words to allow (never hide)
+        <textarea data-testid="word-allow" value={allow} onChange={(e) => setAllow(e.target.value)} rows={3} className="mt-1 w-full rounded-2xl border border-border bg-bg p-2 text-sm" />
+      </label>
+      <div className="mt-2 flex gap-2">
+        <button
+          type="button"
+          className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
+          onClick={async () => setMsg((await saveWordOverrides(split(add), split(allow))).message)}
+        >
+          Save word list
+        </button>
+        <button
+          type="button"
+          className="rounded-full border border-border px-4 py-2 text-sm"
+          onClick={async () => {
+            await loadRemoteWords(true);
+            const o = readOverrides();
+            setAdd(o.add.join(NL));
+            setAllow(o.allow.join(NL));
+            setMsg("Reloaded");
+          }}
+        >
+          Reload
+        </button>
+      </div>
+      {msg ? <p data-testid="word-list-note" className="mt-2 text-xs text-muted">{msg}</p> : null}
+    </section>
   );
 }

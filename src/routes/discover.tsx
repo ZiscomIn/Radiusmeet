@@ -6,6 +6,7 @@ import { Portrait } from "@/components/portrait";
 import { badgeChip, dismissFoundingWelcome, getMe, listDiscover, openChat, refreshMyArea, setDiscoverRadius } from "@/lib/local-api";
 import { AREA_REFRESH_MS, getLocationConsent, RADIUS_CHOICES, setLocationConsent, WIDEN_TO_KM, type RadiusChoice } from "@/lib/geo";
 import { statusLabel } from "@/lib/presence";
+import { maskName, maskText } from "@/lib/word-filter";
 
 export const Route = createFileRoute("/discover")({
   component: () => (
@@ -257,7 +258,7 @@ function Discover() {
                 ) : null}
               </div>
               <p className="font-display text-3xl">
-                {person.name}, {person.age}
+                {maskName(person.name)}, {person.age}
               </p>
               <p className="text-gold">{person.tagline}</p>
               {person.distanceLabel ? (
@@ -279,7 +280,7 @@ function Discover() {
               )}
             </div>
           </div>
-          <p className="p-5 text-muted">{person.bio}</p>
+          <p className="p-5 text-muted">{maskText(person.bio).text}</p>
           <div className="flex gap-3 px-5 pb-5">
             <button
               className="flex-1 rounded-full border border-border py-3"

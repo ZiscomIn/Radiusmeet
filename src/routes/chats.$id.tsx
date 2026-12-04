@@ -6,6 +6,7 @@ import { statusLabel } from "@/lib/presence";
 import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
 import { ECONOMY, GIFT_PRESETS } from "@/lib/economy";
+import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
 import {
   deliverSampleReply,
   getChat,
@@ -36,6 +37,11 @@ function Thread() {
   const [text, setText] = useState("");
   const [showGifts, setShowGifts] = useState(false);
   const [isPeerTyping, setIsPeerTyping] = useState(false);
+  // Task 44: words are hidden on display only; the receiver can reveal them per message.
+  const { mask, maskName } = useWordFilter();
+  const [revealed, setRevealed] = useState<Set<number | string>>(() => new Set());
+  const [badWordWarn, setBadWordWarn] = useState(false);
+  const [abuseWarn, setAbuseWarn] = useState(false);
   const q = useQuery({
     queryKey: ["chat", id],
     queryFn: () => getChat({ data: { conversationId: id } }),
@@ -79,7 +85,9 @@ function Thread() {
         onFail(res);
         return;
       }
+      if (hasBadWords(text) && noteAbusiveSend() >= ABUSE_WARN_AT) setAbuseWarn(true);
       setText("");
+      setBadWordWarn(false);
       await refresh(); // show user's message immediately
 
       // Realistic typing delay for sample peers (online = fast, offline = few minutes)
@@ -177,7 +185,7 @@ function Thread() {
         </div>
         <div className="min-w-0 flex-1">
           <p className="font-medium">
-            {data.peer.name}, {data.peer.age}
+            {maskName(data.peer.name)}, {data.peer.age}
             {data.peer.sample ? (
               <span
                 data-testid="chat-demo-label"
@@ -278,6 +286,17 @@ function Thread() {
               </div>
             ) : m.kind === "gift" ? (
               <p className="text-2xl">{m.body}</p>
+            ) : m.sender !== "me" && mask(m.body).hidden > 0 && !revealed.has(m.id) ? (
+              <div data-testid="masked-message">
+                <p>{mask(m.body).text}</p>
+                <button
+                  type="button"
+                  className="mt-1 text-[11px] text-muted underline"
+                  onClick={() => setRevealed((r) => new Set(r).add(m.id))}
+                >
+                  Show hidden words
+                </button>
+              </div>
             ) : (
               <p>{m.body}</p>
             )}
@@ -336,11 +355,37 @@ function Thread() {
         <p className="mt-1 text-[11px] text-muted" data-testid="reply-free">Replying to him is free for you.</p>
       ) : null}
 
+      {abuseWarn ? (
+        <p data-testid="abuse-warning" className="mt-2 rounded-2xl border border-gold/50 bg-surface px-3 py-2 text-xs text-gold">
+          You have sent several messages with abusive words. People can report you, and repeated abuse can get your
+          account suspended after a review. Please keep it respectful.{" "}
+          <button type="button" className="underline" onClick={() => setAbuseWarn(false)}>
+            OK
+          </button>
+        </p>
+      ) : null}
+      {badWordWarn ? (
+        <div data-testid="bad-word-warning" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
+          Your message has words that will be hidden as #### for the other person. Send it anyway?
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-fg" disabled={send.isPending} onClick={() => send.mutate()}>
+              Send anyway
+            </button>
+            <button type="button" className="rounded-full border border-border px-3 py-1" onClick={() => setBadWordWarn(false)}>
+              Edit message
+            </button>
+          </div>
+        </div>
+      ) : null}
       <form
         className="mt-2 flex gap-2 border-t border-border pt-3 pb-2"
         onSubmit={(e) => {
           e.preventDefault();
           if (!text.trim()) return;
+          if (hasBadWords(text) && !badWordWarn) {
+            setBadWordWarn(true);
+            return;
+          }
           send.mutate();
         }}
       >
@@ -356,7 +401,10 @@ function Thread() {
         )}
         <input
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            setBadWordWarn(false);
+          }}
           placeholder={
             !data.wallet.chat_paywall || data.wallet.has_plan || data.wallet.free_sends_left >= 100
               ? "Message"
