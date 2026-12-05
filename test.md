@@ -5,7 +5,22 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-05 (run 45, FULL pre-release, tasks 84b/94/92/100 at 498cf46)
+## Last run: 2026-12-05 (run 47, visual design review after tasks 99/99b at e5224d4)
+| Area | Result | Notes |
+|---|---|---|
+| typecheck | PASS | tsc 0 |
+| theme, ui, discover, chat | PASS | 4/4, run one at a time |
+| visual review (dark + light, 390x844) | WARN | 14 VISUAL bugs logged (BUG-063..076); screenshots/review/ |
+| full e2e, e2e:backend, test:rules | SKIPPED | not in scope |
+
+## Previous run: 2026-12-05 (run 46, scoped: task 101 + BUG-061/062 at c21334c)
+| Area | Result | Notes |
+|---|---|---|
+| typecheck | PASS | tsc 0 |
+| discover, demo, radius, chat, ui | PASS | 5/5; demo-chat-note after 3D gift did not flake this run |
+| full e2e, e2e:backend, test:rules, phone install | SKIPPED | scope narrowed by coordinator |
+
+## Previous run: 2026-12-05 (run 45, FULL pre-release, tasks 84b/94/92/100 at 498cf46)
 | Area | Result | Notes |
 |---|---|---|
 | typecheck | PASS | tsc 0 |
@@ -245,6 +260,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
+
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -254,6 +270,20 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-076** (fixed 2026-12-05) Distance chips get a right-edge fade mask (`.chip-scroll`) and hidden scrollbar.
+- [x] **BUG-075** (fixed 2026-12-05) Legal pages: glass "← Back" button + RadiusMeet brand, sections as cards, version shown once (dropped from the first Terms sentence).
+- [x] **BUG-074** (fixed 2026-12-05) Admin: "← You" glass back chip; grant buttons in one 3-column row; all admin sections are cards.
+- [x] **BUG-073** (fixed 2026-12-05) Setup intro is one iconised line + "Why?" details; Discover location ask is one line with buttons + "Why?".
+- [x] **BUG-072** (fixed 2026-12-05) Chats list rows have avatars, empty/short list shows a floating illustration + "Find people"/"Discover nearby" button; empty chat shows "Say hi" state with Hi + 3D gift buttons; login has soft animated glow orbs.
+- [x] **BUG-071** (fixed 2026-12-05) Message box is an auto-growing textarea (max ~4 lines, Enter sends, Shift+Enter new line); accent focus ring for inputs.
+- [x] **BUG-070** (fixed 2026-12-05) Wallet: glowing balance card first, one "not on sale" notice, "credits" everywhere, icon cost grid from ECONOMY. Video numbers did not conflict (5 to start, 10s free, 15/min): now one line.
+- [x] **BUG-069** (fixed 2026-12-05) You page: status and share chips in 2x2 grids; Edit profile, Open admin, Delete my account are glass buttons.
+- [x] **BUG-068** (fixed 2026-12-05) Gift picker: header with glass Cancel, legacy chips in one scrolling row, same tinted bg for all 3D thumbnails.
+- [x] **BUG-067** (fixed 2026-12-05) Offline chip uses dark bg/white text; light-theme badge gets a drop-shadow outline.
+- [x] **BUG-066** (fixed 2026-12-05) Discover card hides the portrait initial (`Portrait hideInitial`); glossy sheen masked to the top half (no left seam).
+- [x] **BUG-065** (fixed 2026-12-05) Chat header and Chats list hide ", age" when age is 0/unknown; list rows get avatars.
+- [x] **BUG-064** (fixed 2026-12-05) Tic-tac-toe board uses `grid-rows-3` and full-height cells (equal square rows); Quit is a glass button.
+- [x] **BUG-063** (fixed 2026-12-05) Discover card shorter (h-64, max 38dvh, 2-line bio, compact banner) so the arrows/dots stay above the bottom nav.
 - [x] **BUG-062** (HIGH, fixed 2026-12-05) Redmi coarse-only WebView geolocation timed out: new native CoarseLocationBridge (LocationManager NETWORK/PASSIVE last-known, else a 15 s NETWORK update; COARSE only, asked at runtime); geo.ts uses it first on Android, then navigator.geolocation. Verified on Redmi: fix in 13 ms, Discover "Around Mohali".
 - [x] **BUG-061** (HIGH, fixed 2026-12-05) "User denied geolocation" on the Redmi: MainActivity now sets a BridgeWebChromeClient whose geolocation prompt needs only ACCESS_COARSE_LOCATION (FINE not re-added). Verified on Redmi: no denied error; Android receives the fused request (but no fix arrived within 90 s, see report).
 - [x] **BUG-060** (fixed 2026-12-05) e2e gifts3d scroll step now passes `c3` instead of undefined `r.c`.

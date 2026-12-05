@@ -130,7 +130,7 @@ function Discover() {
           ? `Around ${area}${q.data?.searchFrom === "home" ? " (home area)" : ""} · ${radiusText}`
           : "Set your area in setup to find people nearby."}
       </p>
-      <div data-testid="radius-picker" className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
+      <div data-testid="radius-picker" className="chip-scroll mt-2 flex gap-1.5 overflow-x-auto pb-1 pr-6">
         {RADIUS_CHOICES.map((r) => {
           const locked = r.silver && !q.data?.canWorldwide;
           return (
@@ -178,11 +178,9 @@ function Discover() {
       {/* Task 49: shown once to everyone, even when a city is already known. */}
       {consent === null && !q.isPending ? (
         <div data-testid="location-ask" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs">
-          <p className="text-fg">
-            Find people near you? We use your location only while the app is open and keep just a rounded
-            ~1 km area. Others see "about X km away" and your city, never your exact spot or a map pin.
-          </p>
-          <div className="mt-2 flex gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-lg" aria-hidden>📍</span>
+            <p className="flex-1 font-semibold text-fg">Find people near you?</p>
             <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-fg" onClick={() => void allowLocation()}>
               Allow location
             </button>
@@ -190,6 +188,11 @@ function Discover() {
               Not now
             </button>
           </div>
+          <details className="mt-1 text-muted">
+            <summary className="cursor-pointer">Why?</summary>
+            Used only while the app is open; we keep a rounded ~1 km area. Others see "about X km away" and your
+            city, never your exact spot or a map pin.
+          </details>
         </div>
       ) : null}
       {locMsg ? <p className="mt-1 text-xs text-muted">{locMsg}</p> : null}
@@ -242,16 +245,16 @@ function Discover() {
         >
           <div
             data-testid="discover-swipe"
-            className="relative h-72 max-h-[50vh] cursor-grab touch-pan-y select-none"
+            className="relative h-64 max-h-[38dvh] min-h-52 cursor-grab touch-pan-y select-none"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerEnd}
             onPointerCancel={onPointerEnd}
             onPointerLeave={onPointerEnd}
           >
-            <Portrait name={person.name} photo={person.photo} hue={person.hue} />
+            <Portrait name={person.name} photo={person.photo} hue={person.hue} hideInitial />
             {badgeKindFor(person) ? <BadgeCoin kind={badgeKindFor(person)!} /> : null}
-            <div className="force-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg via-bg/70 to-transparent p-5">
+            <div className="force-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg via-bg/70 to-transparent px-5 pt-5 pb-3">
               <div className="mb-1 flex items-center gap-2">
                 {person.demo ? (
                   <span
@@ -265,7 +268,7 @@ function Discover() {
                     Online
                   </span>
                 ) : (
-                  <span className="rounded-full bg-muted/30 px-2 py-0.5 text-[10px] font-semibold text-muted">
+                  <span className="rounded-full bg-black/45 px-2 py-0.5 text-[10px] font-semibold text-white/85">
                     Offline
                   </span>
                 )}
@@ -299,7 +302,7 @@ function Discover() {
               ) : null}
               {person.kind === "sample" ? (
                 <p data-testid="demo-note" className="mt-1 text-xs text-muted">
-                  Demo profile: not a real person. Shown while few people are nearby; chat and 3D gifts are free, no calls or paid gifts.
+                  Demo profile, not a real person · chat and 3D gifts are free
                 </p>
               ) : (
                 <p className="mt-1 text-xs text-muted">Signed-in member</p>
@@ -307,16 +310,16 @@ function Discover() {
             </div>
           </div>
           <span className="glass-sheen" aria-hidden />
-          <p className="p-5 text-muted">{maskText(person.bio).text}</p>
-          <div className="flex gap-3 px-5 pb-5">
+          <p className="line-clamp-2 px-5 pt-3 pb-3 text-sm text-muted">{maskText(person.bio).text}</p>
+          <div className="flex gap-3 px-5 pb-4">
             <button
-              className="flex-1 rounded-full border border-border py-3"
+              className="flex-1 rounded-full border border-border py-2.5"
               onClick={() => go(1)}
             >
               Next
             </button>
             <button
-              className="flex-1 rounded-full bg-primary py-3 font-semibold text-primary-fg"
+              className="flex-1 rounded-full bg-primary py-2.5 font-semibold text-primary-fg"
               disabled={open.isPending}
               onClick={() => open.mutate({ peerId: person.id, peerKind: person.kind })}
             >
@@ -327,7 +330,7 @@ function Discover() {
         </div>
       ) : null}
       {people.length > 1 ? (
-        <div className="mt-3 text-center text-xs text-muted">
+        <div className="mt-2 text-center text-xs text-muted">
           <div className="flex items-center justify-center gap-4">
             <button
               type="button"

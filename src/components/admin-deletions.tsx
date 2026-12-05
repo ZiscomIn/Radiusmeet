@@ -14,7 +14,7 @@ export function DeletionsAdmin() {
   });
   const rows = q.data ?? [];
   return (
-    <section className="mt-8" data-testid="admin-deletions">
+    <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-deletions">
       <h2 className="text-lg font-medium text-gold">Deletions ({rows.filter((r) => !r.done).length} to finish)</h2>
       <p className="mt-1 text-xs text-muted">
         Accounts deleted in the app. Remove the listed leftovers by hand (Firebase console) before the due date: keep

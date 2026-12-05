@@ -175,8 +175,8 @@ function AdminPage() {
     <div className="px-5 pb-10">
       <div className="flex items-center justify-between">
         <h1 className="font-display text-3xl">Admin</h1>
-        <Link to="/me" className="text-sm text-gold">
-          You
+        <Link to="/me" className="rounded-full border border-border px-3 py-1.5 text-xs text-fg">
+          ← You
         </Link>
       </div>
       <p className="mt-1 text-sm text-muted">
@@ -231,10 +231,10 @@ function AdminPage() {
           value={grantAmount}
           onChange={(e) => setGrantAmount(Number(e.target.value))}
         />
-        <div className="mt-2 flex flex-wrap gap-2">
+        <div className="mt-2 grid grid-cols-3 gap-2">
           <button
             type="button"
-            className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
+            className="rounded-full bg-primary px-2 py-2 text-xs whitespace-nowrap text-primary-fg"
             disabled={grant.isPending || !grantEmail.trim() || grantAmount <= 0}
             onClick={() => grant.mutate(Math.abs(Number(grantAmount)))}
           >
@@ -242,7 +242,7 @@ function AdminPage() {
           </button>
           <button
             type="button"
-            className="rounded-full border border-border px-4 py-2 text-sm"
+            className="rounded-full border border-border px-2 py-2 text-xs whitespace-nowrap"
             disabled={grant.isPending || !grantEmail.trim() || grantAmount <= 0}
             onClick={() => grant.mutate(-Math.abs(Number(grantAmount)))}
           >
@@ -250,7 +250,7 @@ function AdminPage() {
           </button>
           <button
             type="button"
-            className="rounded-full border border-border px-4 py-2 text-sm"
+            className="rounded-full border border-border px-2 py-2 text-xs whitespace-nowrap"
             onClick={() => setGrantEmail(me.data?.profile?.email ?? "")}
             title="Fill the form with your admin email so you can credit your own account"
           >
@@ -270,7 +270,7 @@ function AdminPage() {
       <PhotoReviewAdmin />
 
       {/* Support inbox — threads + popup */}
-      <section className="mt-8">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4">
         <h2 className="text-lg font-medium text-gold">Support inbox</h2>
         <p className="text-xs text-muted">Each user is a separate ticket. Open to chat, close when resolved.</p>
         <div className="mt-2 flex gap-2">
@@ -401,7 +401,7 @@ function AdminPage() {
       ) : null}
 
       {/* BUG-024: paid purchases the server refused; kept and tracked, never dropped */}
-      <section className="mt-8" data-testid="admin-payments-review">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-payments-review">
         <h2 className="text-lg font-medium text-gold">Payments needing review ({reviewPays.length})</h2>
         {reviewPays.length === 0 ? (
           <p className="mt-2 text-sm text-muted">No payments need review.</p>
@@ -422,7 +422,7 @@ function AdminPage() {
       </section>
 
       {/* Reports from the report / block button (task 6) */}
-      <section className="mt-8" data-testid="admin-reports">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-reports">
         <h2 className="text-lg font-medium text-gold">
           Reports ({reports.filter((r) => r.status === "open").length} open)
         </h2>
@@ -463,7 +463,7 @@ function AdminPage() {
       <WordListAdmin />
 
       {/* Low call ratings (task 7) */}
-      <section className="mt-8" data-testid="admin-low-ratings">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-low-ratings">
         <h2 className="text-lg font-medium text-gold">Low call ratings</h2>
         <p className="mt-1 text-xs text-muted">
           {d?.ratingSummary.count
@@ -492,15 +492,15 @@ function AdminPage() {
 
       <DeletionsAdmin />
 
-      <section className="mt-8">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4">
         <h2 className="text-lg font-medium text-gold">Top spenders</h2>
         <StatsTable rows={d?.topSpenders ?? []} />
       </section>
-      <section className="mt-8">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4">
         <h2 className="text-lg font-medium text-gold">Top earners</h2>
         <StatsTable rows={d?.topEarners ?? []} />
       </section>
-      <section className="mt-8">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4">
         <h2 className="text-lg font-medium text-gold">All users</h2>
         <StatsTable rows={d?.users ?? []} />
       </section>
@@ -607,7 +607,7 @@ function WordListAdmin() {
   const [msg, setMsg] = useState<string | null>(null);
   const split = (t: string) => t.split(/[\n,]+/);
   return (
-    <section className="mt-8" data-testid="admin-word-list">
+    <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-word-list">
       <h2 className="text-lg font-medium text-gold">Bad-word filter</h2>
       <p className="mt-1 text-xs text-muted">
         {defaultWordCount()} built-in words (English + Hindi/Hinglish) are hidden as #### on screen. Stored messages are

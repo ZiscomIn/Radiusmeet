@@ -264,7 +264,7 @@ export function GameBoard({ t, peer, onInvite }: { t: TicTacToe; peer: Peer; onI
         <p data-testid="game-status" className="text-sm font-semibold">
           {statusText}
         </p>
-        <div className="grid aspect-square w-full max-w-[min(18rem,40dvh)] grid-cols-3 gap-1.5">
+        <div className="grid aspect-square w-full max-w-[min(18rem,40dvh)] grid-cols-3 grid-rows-3 gap-1.5">
           {g.board.map((c, i) => (
             <button
               key={i}
@@ -273,7 +273,7 @@ export function GameBoard({ t, peer, onInvite }: { t: TicTacToe; peer: Peer; onI
               data-mark={c}
               disabled={!myTurn || Boolean(c)}
               onClick={() => void t.move(i)}
-              className={`flex items-center justify-center rounded-xl border text-4xl font-bold ${
+              className={`flex h-full min-h-0 w-full items-center justify-center overflow-hidden rounded-xl border text-4xl leading-none font-bold ${
                 line.includes(i) ? "border-gold bg-gold/20" : "border-border bg-surface"
               } ${c === "X" ? "text-primary" : "text-gold"}`}
             >
@@ -282,7 +282,7 @@ export function GameBoard({ t, peer, onInvite }: { t: TicTacToe; peer: Peer; onI
           ))}
         </div>
         {g.status === "playing" ? (
-          <button type="button" data-testid="game-quit" className="text-xs text-muted underline" onClick={() => void t.close()}>
+          <button type="button" data-testid="game-quit" className="rounded-full border border-border px-4 py-1.5 text-xs text-muted" onClick={() => void t.close()}>
             Quit game
           </button>
         ) : (

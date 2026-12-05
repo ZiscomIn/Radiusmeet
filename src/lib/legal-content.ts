@@ -55,7 +55,7 @@ export const TERMS: LegalDoc = {
     {
       h: "Agreement",
       p: [
-        `Version ${TERMS_VERSION}. These terms apply to everyone who uses RadiusMeet.`,
+        `These terms apply to everyone who uses RadiusMeet.`,
         AGREEMENT_CLAUSE,
         "You must be 18 or older. You are responsible for your account and for everything you post, send or say on chats and calls.",
       ],

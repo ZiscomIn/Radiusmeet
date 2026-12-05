@@ -41,7 +41,7 @@ function StatusPicker({ current }: { current: UserStatus | null }) {
   return (
     <div className="mt-4" data-testid="status-picker">
       <p className="text-sm font-medium">Your status</p>
-      <div className="mt-2 flex flex-wrap gap-2">
+      <div className="mt-2 grid grid-cols-2 gap-2">
         {USER_STATUSES.map((s) => (
           <button
             key={s.id}
@@ -52,8 +52,8 @@ function StatusPicker({ current }: { current: UserStatus | null }) {
             onClick={() => set.mutate(s.id)}
             className={
               current === s.id
-                ? "rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg"
-                : "rounded-full border border-border px-3 py-1.5 text-xs"
+                ? "truncate rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg"
+                : "truncate rounded-full border border-border px-3 py-1.5 text-xs"
             }
           >
             {s.label}
@@ -455,8 +455,8 @@ function Me() {
             <SupportBox />
 
             {p.is_admin ? (
-              <Link to="/admin" className="mt-4 inline-block text-sm text-gold underline">
-                Open admin dashboard →
+              <Link to="/admin" className="mt-4 block rounded-full border border-border px-4 py-2.5 text-center text-sm font-semibold text-gold">
+                🛡️ Open admin dashboard
               </Link>
             ) : null}
 
@@ -469,8 +469,8 @@ function Me() {
 
             {msg ? <p className="mt-2 text-sm text-muted">{msg}</p> : null}
 
-            <Link to="/setup" className="mt-4 inline-block text-sm text-gold">
-              Edit profile & area
+            <Link to="/setup" className="mt-4 block rounded-full border border-border px-4 py-2.5 text-center text-sm font-semibold text-fg">
+              ✏️ Edit profile & area
             </Link>
 
             <LegalLinks className="mt-4" />

@@ -67,43 +67,46 @@ function Wallet() {
   return (
     <div className="px-5">
       <h1 className="font-display text-3xl">Wallet</h1>
-      <p className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
-        <strong className="text-fg">Video terms:</strong> Placing a video call costs{" "}
-        {ECONOMY.videoCallStartCredits} credits (connect fee). Per-minute rates apply only when both
-        people are connected on a live video link. If nobody answers or the video never connects, the connect fee is refunded.
-      </p>
-      <p className="mt-1 text-muted">
-        {packsOn
-          ? "Setup is free. A few free texts, then credits. Buy Starter to unlock reading messages, gifts, photos, and video."
-          : "Setup is free. Text chat is free; credit packs are not on sale yet."}
-      </p>
-      <div className="mt-6 rounded-3xl border border-border bg-surface p-5">
+      <div className="wallet-balance mt-4 rounded-3xl border border-border p-5">
         <p className="text-sm text-muted">Balance</p>
-        <p className="font-display text-4xl">{w?.credits ?? 0} credits</p>
+        <p className="font-display text-4xl">
+          <span aria-hidden>🪙 </span>
+          {w?.credits ?? 0} credits
+        </p>
         <p className="text-sm text-gold">{w?.free_texts ?? 0} free texts remaining</p>
       </div>
+      {!packsOn ? (
+        <p className="mt-3 flex items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="packs-hidden">
+          <span aria-hidden>💬</span> Text chat is free. Credit packs are not on sale yet.
+        </p>
+      ) : (
+        <p className="mt-3 text-xs text-muted">Setup is free. A few free texts, then credits. Buy Starter to unlock messages, gifts, photos and video.</p>
+      )}
       <p className="mt-3 text-xs text-muted" data-testid="wallet-everyone">
-        Men and women can both buy and spend tokens.
-        {!isBackendConfigured() ? " Gold badge: +5% tokens on every pack, Diamond: +10%." : ""}
+        Men and women can both buy and spend credits.
+        {!isBackendConfigured() ? " Gold badge: +5% credits on every pack, Diamond: +10%." : ""}
         {!isBackendConfigured() && me.data?.profile && me.data.profile.gender !== "woman" && !me.data.profile.is_admin
-          ? ` Daily login reward: ${BATCH3.dailyRewardMen} tokens a day, +${BATCH3.dailyStreakBonus} on every ${BATCH3.dailyStreakDays}th day in a row (streak: ${me.data.daily_reward?.streak ?? 0}).`
+          ? ` Daily login reward: ${BATCH3.dailyRewardMen} credits a day, +${BATCH3.dailyStreakBonus} on every ${BATCH3.dailyStreakDays}th day in a row (streak: ${me.data.daily_reward?.streak ?? 0}).`
           : ""}
       </p>
       {w?.has_plan ? (
         <p className="mt-3 text-sm text-gold">Plan active — you can unlock messages, gifts, and video.</p>
-      ) : !packsOn ? null : (
-        <p className="mt-3 text-sm text-muted">
-          Buy any pack to unlock reading messages. Free users only see notifications.
+      ) : null}
+      <div className="mt-4 rounded-3xl border border-border bg-surface p-4 text-xs text-muted">
+        <p className="mb-2 font-semibold text-fg">What things cost</p>
+        <ul className="grid grid-cols-2 gap-2">
+          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>✉️ </span>Text: free × few, then {ECONOMY.sendMessageCredits}</li>
+          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>🔓 </span>Unlock msg {ECONOMY.unlockMessageCredits} · photo {ECONOMY.unlockPhotoCredits}</li>
+          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>🎁 </span>Gift card: {ECONOMY.sendGiftCredits} credits</li>
+          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>📞 </span>Voice: {ECONOMY.audioCallStartCredits} to start, {ECONOMY.audioCreditsPerMinute}/min</li>
+        </ul>
+        <p className="mt-2 rounded-2xl bg-bg/60 p-2" data-testid="video-price">
+          <span aria-hidden>📹 </span>
+          <strong className="text-fg">Video:</strong> {ECONOMY.videoCallStartCredits} credits to start, then{" "}
+          {ECONOMY.videoFreeSeconds}s free and {ECONOMY.videoCreditsPerMinute} credits/min once you're both live. No answer = start fee refunded.
         </p>
-      )}
-      <div className="mt-4 rounded-2xl border border-border bg-surface p-4 text-xs text-muted space-y-1">
-        <p className="font-medium text-fg">Credit costs</p>
-        <p>Send text: free × few, then 1 credit</p>
-        <p>Unlock message: 1 · gift: 5 · photo: 4</p>
-        <p>Send gift card: 8 credits</p>
-        <p>Video: 10s free, then 15 credits/min (peer can earn ~30% share)</p>
         {typeof w?.earnings === "number" && w.earnings > 0 ? (
-          <p className="text-gold">Your earnings balance: {w.earnings} credits (from video shares)</p>
+          <p className="mt-2 text-gold">Your earnings balance: {w.earnings} credits (from video shares)</p>
         ) : null}
       </div>
       {packsOn ? (
@@ -132,9 +135,7 @@ function Wallet() {
           </li>
         ))}
       </ul>
-      ) : (
-        <p className="mt-6 text-xs text-muted" data-testid="packs-hidden">Credit packs are not on sale yet.</p>
-      )}
+      ) : null}
       {packsOn ? (
       <p className="mt-6 text-xs text-muted">
         {unavailable

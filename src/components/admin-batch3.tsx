@@ -233,7 +233,7 @@ export function SafetyAdmin({
 
   return (
     <>
-      <section className="mt-8" data-testid="admin-flagged">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-flagged">
         <h2 className="text-lg font-medium text-gold">
           Reported 3+ times{" "}
           {flagged.filter((f) => !f.banned).length ? (
@@ -287,7 +287,7 @@ export function SafetyAdmin({
         </ul>
       </section>
 
-      <section className="mt-8" data-testid="admin-selfies">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-selfies">
         <h2 className="text-lg font-medium text-gold">Selfie review</h2>
         <p className="text-xs text-muted">
           Accounts are approved straight away. Look when you have time: OK, warn (banned automatically in 2 days unless they
@@ -324,7 +324,7 @@ export function SafetyAdmin({
         </ul>
       </section>
 
-      <section className="mt-8" data-testid="admin-star">
+      <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-star">
         <h2 className="text-lg font-medium text-gold">Badges and Star</h2>
         <p className="text-xs text-muted">Spender badges come from the last 30 days. Only you can give ⭐ Star.</p>
         <ul className="mt-2 space-y-1 text-sm">

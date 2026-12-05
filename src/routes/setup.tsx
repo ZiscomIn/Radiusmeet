@@ -164,12 +164,8 @@ function Setup() {
 
   return (
     <main className="mx-auto min-h-dvh max-w-lg bg-bg px-5 py-8">
-      <div className="mb-4 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
-        Finish setup to use the app, or <strong className="text-fg">Sign out</strong> (top right) to return to login.
-        Admin access needs a completed profile with an admin email.
-      </div>
       <div className="flex items-center justify-between">
-        <p className="text-sm font-semibold text-gold">Free setup</p>
+        <p className="rounded-full bg-gold/15 px-3 py-1 text-xs font-semibold text-gold">✨ Free setup</p>
         <button
           type="button"
           className="rounded-full border border-border px-3 py-1.5 text-sm text-fg"
@@ -182,13 +178,14 @@ function Setup() {
           Sign out
         </button>
       </div>
-      <h1 className="font-display mt-2 text-4xl">Who are you?</h1>
-      <p className="mt-2 text-xs text-muted">
-        Woman accounts receive 250 welcome credits after setup to chat and stay active.
-      </p>
-      <p className="mt-2 text-muted">
-        At least 3 photos (a clear main photo of your face + extras), email, phone, and your area. Woman accounts can earn credits from chats and video.
-      </p>
+      <h1 className="font-display mt-3 text-4xl">Who are you?</h1>
+      <p className="mt-2 text-sm text-muted">📸 3+ photos · ✉️ email · 📱 phone · 📍 your area</p>
+      <details className="mt-1 text-xs text-muted">
+        <summary className="cursor-pointer">Why?</summary>
+        Finish setup to use the app, or Sign out to return to login. Admin access needs a completed profile with an
+        admin email. A clear main photo of your face plus extras. Woman accounts receive 250 welcome credits after
+        setup and can earn credits from chats and video.
+      </details>
       <form
         className="mt-8 space-y-4"
         onSubmit={(e) => {

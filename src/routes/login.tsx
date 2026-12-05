@@ -51,7 +51,9 @@ function Login() {
   }
 
   return (
-    <main className="relative mx-auto max-w-lg bg-bg px-6 pt-14 pb-10">
+    <main className="login-bg relative mx-auto min-h-dvh max-w-lg overflow-hidden bg-bg px-6 pt-14 pb-10">
+      <span className="login-orb login-orb-a" aria-hidden />
+      <span className="login-orb login-orb-b" aria-hidden />
       <div className="relative">
         <p className="font-display text-5xl text-fg">RadiusMeet</p>
         <p className="mt-2 max-w-xs text-muted">

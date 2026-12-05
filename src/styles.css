@@ -260,3 +260,60 @@
 @media (prefers-reduced-motion: reduce) {
   :where(button, a, [role="button"]):active { transform: none !important; }
 }
+
+/* BUG-066: keep the glossy band in the top half of the card so it never reads as a seam. */
+.glass-sheen::before {
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 30%, transparent 60%);
+  mask-image: linear-gradient(180deg, #000 0%, #000 30%, transparent 60%);
+}
+/* BUG-076: horizontal chip rows fade at the right edge to hint they scroll. */
+.chip-scroll {
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+}
+.chip-scroll::-webkit-scrollbar { display: none; }
+/* BUG-067: badges stay visible on bright light-theme cards. */
+:root[data-theme="light"] [data-testid="badge-coin"] img {
+  filter: drop-shadow(0 0 2px rgb(0 0 0 / 0.55)) drop-shadow(0 4px 8px rgb(0 0 0 / 0.45));
+}
+/* BUG-071: accent focus ring for text inputs in every theme. */
+:where(input, textarea, select):focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-primary) 70%, transparent);
+  outline-offset: 1px;
+}
+/* BUG-072: soft floating illustration for empty states. */
+.empty-float {
+  animation: empty-float 3.5s ease-in-out infinite;
+}
+@keyframes empty-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+/* BUG-070: glowing balance card. */
+.wallet-balance {
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in oklab, var(--color-primary) 30%, transparent), transparent 60%),
+    radial-gradient(100% 120% at 100% 100%, color-mix(in oklab, var(--color-gold) 25%, transparent), transparent 60%),
+    var(--color-surface);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 12px 30px -14px color-mix(in oklab, var(--color-primary) 70%, transparent);
+}
+/* BUG-072: soft animated glow orbs behind the login screen. */
+.login-orb {
+  position: absolute;
+  z-index: -1;
+  width: 18rem;
+  height: 18rem;
+  border-radius: 9999px;
+  filter: blur(60px);
+  opacity: 0.35;
+  pointer-events: none;
+  animation: orb-drift 14s ease-in-out infinite alternate;
+}
+.login-orb-a { background: var(--color-primary); bottom: -6rem; left: -6rem; }
+.login-orb-b { background: var(--color-gold); bottom: 4rem; right: -8rem; animation-delay: -7s; }
+.login-bg { isolation: isolate; }
+@keyframes orb-drift {
+  from { transform: translate(0, 0) scale(1); }
+  to { transform: translate(3rem, -4rem) scale(1.15); }
+}

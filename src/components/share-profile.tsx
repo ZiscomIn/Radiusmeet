@@ -76,7 +76,7 @@ export function ShareProfileBox() {
           <p className="mt-3 break-all rounded-xl bg-surface px-3 py-2 text-xs" data-testid="share-url">
             {s.url}
           </p>
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"
               className="rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg"

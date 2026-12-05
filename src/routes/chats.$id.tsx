@@ -76,6 +76,7 @@ function Thread() {
   }, [msgs]);
   // BUG-058: scroll to the newest message on open, after I send, and on arrival when near the bottom.
   const listRef = useRef<HTMLDivElement | null>(null);
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
   const isBlockedRef = useRef(isBlocked);
   isBlockedRef.current = isBlocked;
   const nearBottom = useRef(true);
@@ -141,6 +142,7 @@ function Thread() {
       }
       if (hasBadWords(text) && noteAbusiveSend() >= ABUSE_WARN_AT) setAbuseWarn(true);
       setText("");
+      if (taRef.current) taRef.current.style.height = "";
       setBadWordWarn(false);
       await refresh(); // show user's message immediately
 
@@ -252,7 +254,8 @@ function Thread() {
         </div>
         <div className="min-w-0 flex-1">
           <p className="font-medium">
-            {maskName(data.peer.name)}, {data.peer.age}
+            {maskName(data.peer.name)}
+            {data.peer.age ? `, ${data.peer.age}` : ""}
             {data.peer.sample ? (
               <span
                 data-testid="chat-demo-label"
@@ -331,6 +334,23 @@ function Thread() {
         }}
         className="mt-4 min-h-0 flex-1 space-y-2 overflow-y-auto"
       >
+        {data.messages.every((m) => m.kind === "system") ? (
+          <div data-testid="chat-empty" className="flex flex-col items-center py-8 text-center">
+            <span className="empty-float text-5xl" aria-hidden>👋</span>
+            <p className="mt-3 font-display text-xl">Say hi to {maskName(data.peer.name)}</p>
+            <p className="mt-1 text-xs text-muted">Break the ice with a message or a 3D gift.</p>
+            <div className="mt-4 flex gap-2">
+              <button type="button" className="rounded-full border border-border px-4 py-2 text-sm" disabled={isBlocked} onClick={() => setText("Hi! 👋")}>
+                Hi! 👋
+              </button>
+              {data.wallet.demo && data.wallet.chat_paywall ? null : (
+                <button type="button" className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg" disabled={isBlocked} onClick={() => setShowGifts(true)}>
+                  <span aria-hidden>🎁 </span>Send a 3D gift
+                </button>
+              )}
+            </div>
+          </div>
+        ) : null}
         {data.messages.map((m) =>
           m.kind === "system" ? (
             <div key={m.id} className="mx-auto max-w-[95%] rounded-2xl border border-border bg-surface/80 px-3 py-2 text-center text-xs text-muted">
@@ -409,6 +429,12 @@ function Thread() {
       {popup ? <Gift3DPopup key={popup.key} id={popup.gift} onDone={() => setPopup(null)} /> : null}
       {showGifts ? (
         <div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2" data-testid="gift-picker">
+          <div className="flex w-full items-center justify-between">
+            <p className="text-sm font-semibold">Send a gift</p>
+            <button type="button" className="rounded-full border border-border px-3 py-1 text-xs" onClick={() => setShowGifts(false)}>
+              Cancel
+            </button>
+          </div>
           <div className="grid w-full grid-cols-4 gap-2" data-testid="gift3d-picker">
             {GIFT_3D_PRESETS.map((g) => (
               <button
@@ -419,7 +445,9 @@ function Thread() {
                 disabled={gift.isPending || (!data.wallet.chat_paywall && data.wallet.free_3d_gifts_left <= 0)}
                 onClick={() => gift.mutate(g.id)}
               >
-                <img src={gift3dThumbUrl(g.id)} alt="" className="h-14 w-14 rounded-xl object-cover" loading="lazy" />
+                <span className="grid h-14 w-14 place-items-center overflow-hidden rounded-xl bg-gradient-to-b from-primary/25 to-gold/20 ring-1 ring-white/10">
+                  <img src={gift3dThumbUrl(g.id)} alt="" className="h-12 w-12 rounded-lg object-cover" loading="lazy" />
+                </span>
                 <span className="leading-tight">{g.label}</span>
                 <span className="text-muted">
                   {!data.wallet.chat_paywall ? "free" : data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
@@ -435,17 +463,21 @@ function Thread() {
             </p>
           ) : null}
           {giftNote ? <p className="w-full text-xs text-gold" data-testid="gift3d-note">{giftNote}</p> : null}
-          {data.wallet.demo ? null : GIFT_PRESETS.map((g) => (
+          {data.wallet.demo ? null : (
+          <div className="chip-scroll flex w-full gap-2 overflow-x-auto pb-1 pr-6" data-testid="gift-legacy-row">
+          {GIFT_PRESETS.map((g) => (
             <button
               key={g.id}
               type="button"
-              className="rounded-2xl border border-border bg-surface px-3 py-2 text-sm"
+              className="shrink-0 whitespace-nowrap rounded-2xl border border-border bg-surface px-3 py-2 text-sm"
               disabled={gift.isPending}
               onClick={() => gift.mutate(g.id)}
             >
               {g.emoji} {g.label} · {data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
             </button>
           ))}
+          </div>
+          )}
           {data.wallet.can_gift_tokens && !data.wallet.demo ? (
             <div className="flex w-full flex-wrap items-center gap-2" data-testid="gift-tokens">
               <span className="text-xs text-muted">Gift tokens:</span>
@@ -464,9 +496,6 @@ function Thread() {
             </div>
           ) : null}
           {tokenNote ? <p className="w-full text-xs text-gold">{tokenNote}</p> : null}
-          <button type="button" className="text-xs text-muted" onClick={() => setShowGifts(false)}>
-            Cancel
-          </button>
         </div>
       ) : null}
       {data.wallet.woman_reply_free && data.wallet.chat_paywall ? (
@@ -496,7 +525,7 @@ function Thread() {
         </div>
       ) : null}
       <form
-        className="mt-2 flex gap-2 border-t border-border pt-3 pb-2"
+        className="mt-2 flex items-end gap-2 border-t border-border pt-3 pb-2"
         onSubmit={(e) => {
           e.preventDefault();
           if (!text.trim()) return;
@@ -511,7 +540,7 @@ function Thread() {
           <button
             type="button"
             data-testid="gift-open"
-            className="rounded-full border border-border px-3 text-sm"
+            className="h-9 rounded-full border border-border px-3 text-sm"
             disabled={isBlocked}
             onClick={() => setShowGifts(true)}
           >
@@ -522,17 +551,29 @@ function Thread() {
           type="button"
           data-testid="game-start"
           aria-label="Play tic-tac-toe"
-          className="rounded-full border border-border px-3 text-sm"
+          className="h-9 rounded-full border border-border px-3 text-sm"
           disabled={isBlocked || !ttt.ready || ttt.busy}
           onClick={inviteToGame}
         >
           🎮
         </button>
-        <input
+        <textarea
+          ref={taRef}
+          rows={1}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
             setBadWordWarn(false);
+            // BUG-071: grow with the text, up to 4 lines.
+            const el = e.currentTarget;
+            el.style.height = "auto";
+            el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              e.currentTarget.form?.requestSubmit();
+            }
           }}
           placeholder={
             !data.wallet.chat_paywall || data.wallet.has_plan || data.wallet.free_sends_left >= 100
@@ -541,12 +582,12 @@ function Thread() {
                 ? `Message (${data.wallet.free_sends_left} free left today)`
                 : `Message (${costs.sendMessage} credit)`
           }
-          className="min-w-0 flex-1 rounded-full border border-border bg-surface px-4 py-2 text-sm"
+          className="max-h-28 min-w-0 flex-1 resize-none rounded-2xl border border-border bg-surface px-4 py-2 text-sm leading-5"
         />
         <button
           type="submit"
           disabled={send.isPending || !text.trim() || isBlocked}
-          className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
+          className="h-9 rounded-full bg-primary px-4 text-sm text-primary-fg"
         >
           Send
         </button>

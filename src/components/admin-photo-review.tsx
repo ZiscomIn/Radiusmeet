@@ -11,7 +11,7 @@ export function PhotoReviewAdmin() {
   });
   const rows = q.data ?? [];
   return (
-    <section className="mt-8" data-testid="admin-photo-reviews">
+    <section className="mt-6 rounded-3xl border border-border bg-surface p-4" data-testid="admin-photo-reviews">
       <h2 className="text-lg font-medium text-gold">Photo review</h2>
       <p className="text-xs text-muted">
         Held photos are hidden from others until approved. Reject removes the photo.
