@@ -1,8 +1,10 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
+import { useCardTilt } from "@/lib/card-tilt";
+import { BadgeCoin, badgeKindFor } from "@/components/badge-coin";
 import { badgeChip, dismissFoundingWelcome, getMe, listDiscover, openChat, refreshMyArea, setDiscoverRadius } from "@/lib/local-api";
 import { AREA_REFRESH_MS, getLocationConsent, RADIUS_CHOICES, setLocationConsent, WIDEN_TO_KM, type RadiusChoice } from "@/lib/geo";
 import { statusLabel } from "@/lib/presence";
@@ -97,6 +99,8 @@ function Discover() {
   // Task 101: swipe left/right (touch + mouse) or the arrow buttons to move between cards.
   const go = (d: number) => setI((n) => (people.length ? (((n % people.length) + d) % people.length + people.length) % people.length : 0));
   const [dragX, setDragX] = useState(0);
+  const cardRef = useRef<HTMLElement | null>(null);
+  useCardTilt(cardRef, person?.id);
   const [dragStart, setDragStart] = useState<number | null>(null);
   function onPointerDown(e: React.PointerEvent) {
     setDragStart(e.clientX);
@@ -229,10 +233,12 @@ function Discover() {
       ) : null}
 
       {person ? (
+        <div className="card-stage mt-4">
         <article
+          ref={cardRef}
           data-testid="discover-card"
-          className="relative mt-4 overflow-hidden rounded-[2rem] border border-border bg-surface"
-          style={{ transform: dragX ? `translateX(${dragX}px) rotate(${dragX / 40}deg)` : undefined, transition: dragStart == null ? "transform 0.2s" : "none" }}
+          className={`card-frame card-tilt relative overflow-hidden rounded-[2rem]${dragStart == null ? "" : " dragging"}`}
+          style={{ ["--drag" as string]: `${dragX}px` }}
         >
           <div
             data-testid="discover-swipe"
@@ -244,12 +250,13 @@ function Discover() {
             onPointerLeave={onPointerEnd}
           >
             <Portrait name={person.name} photo={person.photo} hue={person.hue} />
-            <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg to-transparent p-5">
+            {badgeKindFor(person) ? <BadgeCoin kind={badgeKindFor(person)!} /> : null}
+            <div className="force-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg via-bg/70 to-transparent p-5">
               <div className="mb-1 flex items-center gap-2">
                 {person.demo ? (
                   <span
                     data-testid="demo-label"
-                    className="rounded-full border border-border bg-bg/80 px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg uppercase"
+                    className="glass rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg uppercase"
                   >
                     Demo profile
                   </span>
@@ -350,6 +357,7 @@ function Discover() {
             </button>
           </div>
         </article>
+        </div>
       ) : null}
       {people.length > 1 ? (
         <div className="mt-3 text-center text-xs text-muted">

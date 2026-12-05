@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
+import { THEME_BOOT_SCRIPT, applyTheme, watchSystemTheme } from "@/lib/theme";
 import appCss from "../styles.css?url";
 
 const APP_NAME = "RadiusMeet";
@@ -32,9 +33,14 @@ export const Route = createRootRoute({
 
 function Root() {
   const [client] = useState(() => new QueryClient());
+  useEffect(() => {
+    applyTheme();
+    watchSystemTheme();
+  }, []);
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <HeadContent />
       </head>
       <body className="bg-bg text-fg antialiased">

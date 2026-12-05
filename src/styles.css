@@ -15,12 +15,29 @@
   --radius: 1.25rem;
 }
 
+/* Task 99: Light theme swaps the colour tokens; every utility (bg-bg, text-fg, ...) follows. */
+:root[data-theme="light"] {
+  --color-bg: #faf6f3;
+  --color-surface: #ffffff;
+  --color-raised: #f1e9e4;
+  --color-fg: #1d1417;
+  --color-muted: #6b5a57;
+  --color-primary: #d9442f;
+  --color-primary-fg: #ffffff;
+  --color-border: #e3d6cf;
+  --color-gold: #9a6a2c;
+  color-scheme: light;
+}
+
 @layer base {
   html {
     height: 100%;
     background: var(--color-bg);
     color: var(--color-fg);
     color-scheme: dark;
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
   }
 
   body {
@@ -46,4 +63,107 @@
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Task 99: framed "widget" look for Discover profile cards (gradient border + soft glow). */
+@layer components {
+  .card-frame {
+    position: relative;
+    border-radius: 1.5rem;
+    border: 1px solid transparent;
+    background:
+      linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+      linear-gradient(140deg, color-mix(in oklab, var(--color-primary) 70%, transparent), color-mix(in oklab, var(--color-gold) 55%, transparent) 45%, color-mix(in oklab, var(--color-border) 90%, transparent)) border-box;
+    box-shadow:
+      0 10px 30px -12px color-mix(in oklab, var(--color-primary) 35%, transparent),
+      0 2px 8px -2px rgb(0 0 0 / 0.25);
+  }
+  /* Bright primary buttons (Next, Send, Allow location...): accent fill + light ring so they stand out on black. */
+  .btn-accent {
+    background: linear-gradient(180deg, color-mix(in oklab, var(--color-primary) 88%, white), var(--color-primary));
+    color: var(--color-primary-fg);
+    box-shadow:
+      0 0 0 1px color-mix(in oklab, var(--color-primary) 60%, white),
+      0 6px 18px -6px color-mix(in oklab, var(--color-primary) 70%, transparent);
+  }
+  .badge-anim {
+    animation: badge-bob 3s ease-in-out infinite;
+  }
+}
+@keyframes badge-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+/* Every primary-filled button/link gets the bright accent treatment. */
+:where(button, a, [role="button"]).bg-primary {
+  background-image: linear-gradient(180deg, color-mix(in oklab, white 14%, transparent), transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--color-primary) 55%, white),
+    0 6px 18px -8px color-mix(in oklab, var(--color-primary) 80%, transparent);
+}
+/* Light theme contrast fixes for the few fixed palette colours. */
+:root[data-theme="light"] .text-emerald-400 { color: #047857; }
+:root[data-theme="light"] .text-amber-300,
+:root[data-theme="light"] .text-yellow-300 { color: #92400e; }
+:root[data-theme="light"] .text-red-400,
+:root[data-theme="light"] .text-rose-400 { color: #b91c1c; }
+/* Text laid over photos keeps the dark tokens in every theme (readable on any picture). */
+.force-dark {
+  --color-bg: #120c10;
+  --color-surface: #1c1418;
+  --color-fg: #f4ece8;
+  --color-muted: #a89894;
+  --color-border: #3a2c32;
+  --color-gold: #e8c4a8;
+  color: var(--color-fg);
+}
+/* Task 99: iPhone-like glass card that seems to lift out of the screen. */
+.card-stage {
+  perspective: 1100px;
+}
+.card-tilt {
+  --tx: 0;
+  --ty: 0;
+  --drag: 0px;
+  transform: translateX(var(--drag)) rotate(calc(var(--drag) / 40px * 1deg)) rotateY(calc(var(--tx) * 6deg)) rotateX(calc(var(--ty) * -6deg));
+  transform-style: preserve-3d;
+  transition: transform 0.25s ease-out;
+}
+.card-tilt.dragging {
+  transition: none;
+}
+/* thin light glass border */
+.card-tilt::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18), inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+/* soft moving specular highlight */
+.card-tilt::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(circle at calc(50% + var(--tx) * 40%) calc(30% + var(--ty) * 40%), rgb(255 255 255 / 0.16), transparent 45%);
+  mix-blend-mode: soft-light;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.card-tilt-on::after {
+  opacity: 1;
+}
+.glass {
+  background: color-mix(in oklab, var(--color-bg) 35%, transparent);
+  backdrop-filter: blur(10px) saturate(1.3);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
+  border: 1px solid rgb(255 255 255 / 0.14);
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-tilt { transform: translateX(var(--drag)); }
 }

@@ -2667,6 +2667,83 @@ const suites = {
     assert(rules.includes("match /config/badWords"), "rules: config/badWords missing");
   },
 
+
+  // Task 99: Dark / Light / System themes (saved on the phone), framed Discover card, animated badge coin.
+  async theme(page, ctx) {
+    await freshUser(page, { email: "themeW@t.io", gender: "woman" }); // an early (founding) member -> badge coin
+    await freshUser(page, { email: "theme@t.io", seeking: "women" });
+    const bad = [];
+    page.on("response", (r) => r.status() >= 400 && bad.push(`${r.status()} ${r.url()}`));
+    const DESIGN = path.resolve("screenshots/design");
+    fs.mkdirSync(DESIGN, { recursive: true });
+    const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("theme-light").waitFor({ timeout: 20000 });
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "default theme should be dark");
+    const darkBg = await bg();
+    await page.getByTestId("theme-light").click();
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "light theme not applied");
+    const lightBg = await bg();
+    assert(darkBg !== lightBg && /250, 246, 243/.test(lightBg), `light background wrong: ${darkBg} -> ${lightBg}`);
+    await page.reload();
+    await page.waitForLoadState("networkidle").catch(() => {});
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "light theme not saved across reload");
+    // System follows the phone
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.getByTestId("theme-system").click();
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "system (dark phone) should be dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "light", null, { timeout: 5000 });
+    // Design screenshots in both themes
+    const conv = await inApp(page, async ({ api }) => {
+      const d = await api.listDiscover();
+      const { conversationId } = await api.openChat({ data: { peerId: d.people[0].id, peerKind: d.people[0].kind === "user" ? "user" : "sample" } });
+      await api.sendMessage?.({ data: { conversationId, body: "Hi there!" } }).catch?.(() => {});
+      return conversationId;
+    }).catch(() => null);
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate((t) => localStorage.setItem("rm_theme", t), theme);
+      for (const r of ["/discover", conv ? `/chats/${conv}` : "/chats", "/wallet", "/me"]) {
+        await page.goto(`${BASE}${r}`);
+        await page.waitForLoadState("networkidle").catch(() => {});
+        await page.waitForTimeout(900);
+        assert((await page.evaluate(() => document.documentElement.dataset.theme)) === theme, `${r} not in ${theme}`);
+        const name = r.startsWith("/chats/") ? "chat" : r.slice(1);
+        await page.screenshot({ path: path.join(DESIGN, `${name}_${theme}.png`) });
+      }
+    }
+    // Framed card + badge coin (when the shown person has a badge)
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("discover-card").waitFor({ timeout: 20000 });
+    assert(await page.getByTestId("discover-card").evaluate((el) => el.classList.contains("card-frame")), "Discover card is not framed");
+    // glass 3D tilt follows the finger
+    const box = await page.getByTestId("discover-card").boundingBox();
+    await page.mouse.move(box.x + box.width * 0.9, box.y + box.height * 0.2);
+    await page.waitForTimeout(150);
+    const tilt = await page.getByTestId("discover-card").evaluate((el) => ({ on: el.classList.contains("card-tilt-on"), tx: Number(el.style.getPropertyValue("--tx")) }));
+    assert(tilt.on && tilt.tx > 0.3, `card tilt did not follow the pointer: ${JSON.stringify(tilt)}`);
+    for (let i = 0; i < 12 && !(await page.getByTestId("badge-coin").count()); i++) {
+      const next = page.getByRole("button", { name: /next/i }).first();
+      if (!(await next.count())) break;
+      await next.click().catch(() => {});
+      await page.waitForTimeout(250);
+    }
+    assert(await page.getByTestId("badge-coin").count(), "no badge coin on any Discover card");
+    {
+      const kind = await page.getByTestId("badge-coin").getAttribute("data-badge");
+      const ok = await page.evaluate(async (k) => (await fetch(`/badges/${k}.webp`)).ok, kind);
+      assert(ok, `badge image /badges/${kind}.webp missing`);
+      await page.getByTestId("badge-coin").click();
+      await page.getByTestId("badge-coin-view").waitFor({ timeout: 5000 });
+      await page.screenshot({ path: path.join(DESIGN, "badge_view_light.png") });
+      await page.getByTestId("badge-coin-view").click();
+      assert(!(await page.getByTestId("badge-coin-view").count()), "badge view did not close");
+    }
+    const imgs = await page.evaluate(async () => Promise.all(["bronze", "silver", "gold", "diamond", "star", "founding"].map(async (k) => (await fetch(`/badges/${k}.webp`)).ok)));
+    assert(imgs.every(Boolean), `badge WebP files missing: ${imgs}`);
+    assert(ctx.errors.length === 0, `console errors: ${ctx.errors.join(" | ")} ${bad.join(" | ")}`);
+  },
+
   async ui(page, ctx) {
     await freshUser(page, { email: "ui@t.io" });
     const routes = ["/discover", "/chats", "/wallet", "/me"];

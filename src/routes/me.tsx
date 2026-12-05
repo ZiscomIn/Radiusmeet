@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
 import { BATCH3 } from "@/lib/economy";
+import { getThemeChoice, setThemeChoice, type ThemeChoice } from "@/lib/theme";
 import { getFeedbackSettings, setSoundOn, setVibrateOn } from "@/lib/sounds";
 import { isBackendConfigured } from "@/lib/backend";
 import {
@@ -184,6 +185,43 @@ function LocationBox() {
         </select>
       </label>
       {msg ? <p className="mt-1 text-xs text-muted">{msg}</p> : null}
+    </div>
+  );
+}
+
+/** Task 99: Dark / Light / System theme (saved on this phone). */
+function ThemeBox() {
+  const [t, setT] = useState<ThemeChoice>(() => getThemeChoice());
+  const opts: { v: ThemeChoice; label: string }[] = [
+    { v: "dark", label: "Dark" },
+    { v: "light", label: "Light" },
+    { v: "system", label: "System" },
+  ];
+  return (
+    <div className="mt-4 rounded-2xl border border-border p-3 text-sm">
+      <p className="text-xs text-muted">Theme</p>
+      <div className="mt-2 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Theme">
+        {opts.map((o) => (
+          <button
+            key={o.v}
+            type="button"
+            role="radio"
+            aria-checked={t === o.v}
+            data-testid={`theme-${o.v}`}
+            onClick={() => {
+              setThemeChoice(o.v);
+              setT(o.v);
+            }}
+            className={
+              t === o.v
+                ? "rounded-full border border-primary bg-primary/15 px-3 py-1.5 font-medium text-fg"
+                : "rounded-full border border-border px-3 py-1.5 text-muted"
+            }
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -394,6 +432,7 @@ function Me() {
 
             <StatusPicker current={(p.status as UserStatus | null) ?? null} />
             <LocationBox />
+            <ThemeBox />
             <SoundBox />
             <ShareProfileBox />
 
