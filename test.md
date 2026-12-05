@@ -245,10 +245,6 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
-### BUG-061 (HIGH, reported by the user 2026-12-05, regression from task 91): "User denied geolocation" on the Redmi although the user tapped Allow
-- Phone: ACCESS_COARSE_LOCATION granted=true (adb dumpsys). Likely cause: Capacitor's BridgeWebChromeClient.onGeolocationPermissionsShowPrompt asks for FINE + COARSE; FINE is no longer in the manifest (task 91), so the WebView geolocation callback returns false. Fix without re-adding FINE: grant the WebView geolocation prompt when COARSE is granted (custom WebChromeClient / MainActivity override), or use a native coarse location call; verify on the Redmi that Discover gets the approximate area.
-
-
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -258,6 +254,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-061** (HIGH, fixed 2026-12-05) "User denied geolocation" on the Redmi: MainActivity now sets a BridgeWebChromeClient whose geolocation prompt needs only ACCESS_COARSE_LOCATION (FINE not re-added). Verified on Redmi: no denied error; Android receives the fused request (but no fix arrived within 90 s, see report).
 - [x] **BUG-060** (fixed 2026-12-05) e2e gifts3d scroll step now passes `c3` instead of undefined `r.c`.
 - [x] **BUG-059** (fixed 2026-12-05) `saveProfile` sync and Firebase discover now require `getFirebaseCurrentUser()` (`src/lib/local-api.ts`).
 - [x] **BUG-058** (MEDIUM, fixed 2026-12-05) Chat now scrolls to the newest message on open, after sending, and on arrival when near the bottom (`src/routes/chats.$id.tsx`); e2e demo suite.
