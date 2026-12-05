@@ -104,6 +104,9 @@ import {
   localExtrasFor,
   setLocalExtraAccess,
   setLocalExtrasPublic,
+  setLocalPhotoShown,
+  isPhotoShown,
+  approvedExtras,
   markLocalPhotoApproved,
   listPhotoReviews,
   adminReviewPhoto,
@@ -763,6 +766,7 @@ export async function getMe() {
       pending_photos: profile.pendingPhotos ?? [],
       extra_access_count: profile.extraAccess?.length ?? 0,
       extras_public: Boolean(profile.extrasPublic),
+      shown_photos: (profile.photos ?? []).slice(1).filter((x) => isPhotoShown(profile, x)).map(photoId),
     },
     founding_welcome: foundingWelcome(),
     daily_reward: { ...getDailyRewardState(), justGranted: lastDailyReward },
@@ -939,7 +943,7 @@ async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getP
         okExtras.push(x);
       } else void queuePhotoReview(x, false, "review").catch(() => {});
     }
-    await saveMyExtras(okExtras).catch((e) => console.warn("extra photos sync failed", e));
+    await saveMyExtras(okExtras, okExtras.filter((x) => isPhotoShown(local, x)).map(photoId)).catch((e) => console.warn("extra photos sync failed", e));
   }
   // BUG-043/044: email/phone go to the owner-only private doc; isAdmin is never written.
   await saveFirebaseProfile({
@@ -2828,6 +2832,18 @@ export async function setExtraPhotosAccess(args: { data: { conversationId: strin
     }
   }
   return { ok: true as const, sharing: list.includes(peerId) };
+}
+
+/** Task 99b: tap an extra photo on the You page to hide it from / show it to everyone. */
+export async function setPhotoShown(args: { data: { id: string; shown: boolean } }) {
+  const shown = setLocalPhotoShown(String(args.data.id), Boolean(args.data.shown));
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    const me = getProfile(getSessionUserId() ?? "");
+    const extras = approvedExtras(me);
+    await saveMyExtras(extras, shown).catch((e) => console.warn("extra photos sync failed", e));
+    await updateMyFirebaseProfile({ extrasPublic: false }).catch(() => {});
+  }
+  return { ok: true as const, shown };
 }
 
 /** Task 84b: "Show my other photos" to everyone (off by default). */

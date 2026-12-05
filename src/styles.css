@@ -17,15 +17,16 @@
 
 /* Task 99: Light theme swaps the colour tokens; every utility (bg-bg, text-fg, ...) follows. */
 :root[data-theme="light"] {
-  --color-bg: #faf6f3;
-  --color-surface: #ffffff;
-  --color-raised: #f1e9e4;
-  --color-fg: #1d1417;
-  --color-muted: #6b5a57;
-  --color-primary: #d9442f;
+  /* Task 99b: warm, friendly light theme (warm off-white, coral + amber accents, clear contrast). */
+  --color-bg: #fdf4ea;
+  --color-surface: #fffaf5;
+  --color-raised: #fde6d4;
+  --color-fg: #2b1a14;
+  --color-muted: #7a5a4c;
+  --color-primary: #e2482f;
   --color-primary-fg: #ffffff;
-  --color-border: #e3d6cf;
-  --color-gold: #9a6a2c;
+  --color-border: #efcfb8;
+  --color-gold: #b25e09;
   color-scheme: light;
 }
 
@@ -127,7 +128,59 @@
   --drag: 0px;
   transform: translateX(var(--drag)) rotate(calc(var(--drag) / 40px * 1deg)) rotateY(calc(var(--tx) * 6deg)) rotateX(calc(var(--ty) * -6deg));
   transform-style: preserve-3d;
+  transition: transform 0.25s ease-out, box-shadow 0.25s ease-out;
+}
+/* Task 99b: the card lifts out of the screen: scale ~1.02, big soft shadow that moves opposite the tilt. */
+.card-tilt-on {
+  transform: translateX(var(--drag)) rotate(calc(var(--drag) / 40px * 1deg)) scale(1.02) rotateY(calc(var(--tx) * 8deg)) rotateX(calc(var(--ty) * -8deg));
+  box-shadow:
+    calc(var(--tx) * -14px) calc(28px + var(--ty) * -10px) 50px -14px rgb(0 0 0 / 0.55),
+    0 10px 30px -12px color-mix(in oklab, var(--color-primary) 45%, transparent);
+}
+.glass-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+}
+/* glossy reflection band sweeping across the top surface, shifted by drag / phone tilt */
+.glass-sheen::before {
+  content: "";
+  position: absolute;
+  top: -60%;
+  left: -60%;
+  width: 220%;
+  height: 120%;
+  background: linear-gradient(115deg, transparent 38%, rgb(255 255 255 / 0.28) 46%, rgb(255 255 255 / 0.08) 52%, transparent 60%);
+  transform: translate(calc(var(--tx, 0) * 22%), calc(var(--ty, 0) * 12%));
   transition: transform 0.25s ease-out;
+}
+/* thin bright edge highlight */
+.glass-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.55), inset 0 0 0 1px rgb(255 255 255 / 0.22);
+}
+:root[data-theme="light"] .card-tilt-on {
+  box-shadow:
+    calc(var(--tx) * -14px) calc(26px + var(--ty) * -10px) 46px -16px rgb(120 50 20 / 0.45),
+    0 10px 30px -12px color-mix(in oklab, var(--color-primary) 45%, transparent);
+}
+/* Light theme: coloured card frame (coral to amber) and warm page glow. */
+:root[data-theme="light"] .card-frame {
+  border-width: 2px;
+  background:
+    linear-gradient(var(--color-surface), var(--color-surface)) padding-box,
+    linear-gradient(140deg, #f0603f, #f5a524 50%, #e2482f) border-box;
+}
+:root[data-theme="light"] body {
+  background:
+    radial-gradient(120% 60% at 50% -10%, #ffe1c7 0%, transparent 60%),
+    var(--color-bg);
 }
 .card-tilt.dragging {
   transition: none;
@@ -165,5 +218,6 @@
   border: 1px solid rgb(255 255 255 / 0.14);
 }
 @media (prefers-reduced-motion: reduce) {
-  .card-tilt { transform: translateX(var(--drag)); }
+  .card-tilt, .card-tilt-on { transform: translateX(var(--drag)); }
+  .glass-sheen::before { transform: none; }
 }

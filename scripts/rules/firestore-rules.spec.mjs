@@ -681,6 +681,17 @@ describe("task 84: locked extra photos + photo review queue", () => {
     await assertSucceeds(getDoc(doc(db(C), "profiles", B, "extras", "photos")));
     await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), "profiles", B, "extras", "photos")));
   });
+  test("task 99b: shown extras (extras/public) readable by signed-in users, hidden ones stay locked", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", B), { displayName: "B", gender: "woman" }));
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B, "extras", "public"), { items: [item("a")], updatedAt: 1 }));
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B, "extras", "photos"), { items: [item("b")], updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "extras", "other"), { items: [], updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(C), "profiles", B, "extras", "public"), { items: [], updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "extras", "public"), { items: [1, 2, 3, 4, 5], updatedAt: 1 }));
+    await assertSucceeds(getDoc(doc(db(C), "profiles", B, "extras", "public")));
+    await assertFails(getDoc(doc(db(C), "profiles", B, "extras", "photos")));
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), "profiles", B, "extras", "public")));
+  });
   test("allow list: only the owner adds/removes, viewers can't add themselves", async () => {
     await assertFails(setDoc(doc(db(A), "profiles", B, "extraAccess", A), { at: Date.now() }));
     await assertFails(setDoc(doc(db(B), "profiles", B, "extraAccess", B), { at: Date.now() }));

@@ -1,3 +1,4 @@
+import { sentence } from "@/lib/utils";
 import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
 import { PhotoReviewAdmin } from "@/components/admin-photo-review";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -302,7 +303,7 @@ function AdminPage() {
                     {th.displayName} · {th.email}
                   </p>
                   <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                       th.status === "open" ? "bg-emerald-500/20 text-emerald-400" : "bg-muted/30 text-muted"
                     }`}
                   >
@@ -551,7 +552,7 @@ function StatsTable({
                   <p className="font-medium text-fg">{r.displayName}</p>
                   <p className="text-muted">{r.email}</p>
                 </td>
-                <td className="px-3 py-2">{r.gender}</td>
+                <td className="px-3 py-2">{sentence(r.gender)}</td>
                 <td className="px-3 py-2">{r.creditsSpent}</td>
                 <td className="px-3 py-2">{r.creditsPurchased}</td>
                 <td className="px-3 py-2">{r.earnings}</td>

@@ -49,12 +49,12 @@ function Inbox() {
                   </span>
                 ) : null}
                 {c.peer_demo ? (
-                  <span data-testid="inbox-demo-label" className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold text-muted uppercase">
+                  <span data-testid="inbox-demo-label" className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold text-muted">
                     Demo profile
                   </span>
                 ) : c.peer_online == null ? null : (
                 <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                     c.peer_online
                       ? "bg-emerald-500/20 text-emerald-400"
                       : "bg-muted/30 text-muted"

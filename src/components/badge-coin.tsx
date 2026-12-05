@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { SpenderBadge } from "@/lib/economy";
 import { BADGE_INFO } from "@/lib/economy";
 
-/** Task 99 / idea 43: small looping animated badge (Blender-rendered WebP) on Discover cards. Tap to enlarge. */
+/** Task 99/99b: small looping animated 3D badge (trophy/diamond/crown/heart, Blender-rendered WebP) on Discover cards. Tap to enlarge. */
 export type BadgeKind = SpenderBadge | "star" | "founding";
 
 export function badgeKindFor(p: {
@@ -35,14 +35,14 @@ export function BadgeCoin({ kind }: { kind: BadgeKind }) {
           e.stopPropagation();
           setOpen(true);
         }}
-        className="absolute top-3 right-3 z-10 grid h-14 w-14 place-items-center glass rounded-full shadow-lg"
+        className="absolute top-2 right-2 z-10 grid h-16 w-16 place-items-center"
       >
         <img
           src={src}
           alt=""
-          width={52}
-          height={52}
-          className="badge-anim h-13 w-13"
+          width={64}
+          height={64}
+          className="badge-anim h-16 w-16 drop-shadow-[0_4px_8px_rgba(0,0,0,0.5)]"
           draggable={false}
         />
       </button>

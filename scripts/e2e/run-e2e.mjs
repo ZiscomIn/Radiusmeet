@@ -887,8 +887,8 @@ const suites = {
     await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("pha@t.io", "test1234"); });
     await page.goto(`${BASE}/chats/${convA}`);
     await page.getByTestId("chat-header-profile").click();
-    await page.getByTestId("peer-extra-photos").waitFor({ timeout: 10000 });
-    assert(await page.getByTestId("peer-extra-photo").count() === 1, "viewer should see only the approved extra photo");
+    await page.getByTestId("peer-photo-count").waitFor({ timeout: 10000 });
+    assert((await page.getByTestId("peer-photo-count").innerText()).trim() === "1 / 2", "viewer should see main + only the approved extra photo");
     // Admin approves the held extra and C's held main photo; queue empties.
     await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
     await page.goto(`${BASE}/admin`);
@@ -920,26 +920,39 @@ const suites = {
       return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
     }, convA);
     assert(relocked === 0, "locking again must hide the extra photos");
-    // Task 84b: "Show my other photos" switch on the You page reveals them to everyone.
+    // Task 99b: tap an extra photo on the You page to show / hide it for everyone (main can't be hidden).
     await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("phb@t.io", "test1234"); });
     await page.goto(`${BASE}/me`);
-    const pub = page.getByTestId("extras-public");
-    await pub.waitFor({ timeout: 15000 });
-    assert(!(await pub.isChecked()), "Show my other photos should be off by default");
-    await pub.check();
-    await page.waitForFunction(() => document.querySelector("[data-testid=extras-public]")?.checked === true, null, { timeout: 10000 });
+    const tiles = page.getByTestId("me-photo");
+    await tiles.first().waitFor({ timeout: 15000 });
+    assert(!(await page.getByTestId("extras-public").count()), "the old 'Show my other photos' switch must be gone");
+    assert((await tiles.first().getAttribute("data-hidden")) === "0" && (await tiles.first().isDisabled()), "main photo must stay visible and not be hideable");
+    const nTiles = await tiles.count();
+    assert(nTiles >= 3, `expected main + 2 extras on the You page (${nTiles})`);
+    assert((await page.getByTestId("me-photo-hidden").count()) === nTiles - 1, "extra photos should start hidden");
+    const tapAll = async (want) => {
+      for (let k = 1; k < nTiles; k++) {
+        await tiles.nth(k).click();
+        await page.waitForFunction(([k, w]) => document.querySelectorAll("[data-testid=me-photo]")[k]?.getAttribute("data-hidden") === w, [k, want], { timeout: 10000 });
+      }
+    };
+    await tapAll("0");
+    assert(!(await page.getByTestId("me-photo-hidden").count()), "tapping should remove the Hidden tag");
     const pubSeen = await inApp(page, async ({ api, store, arg }) => {
       store.localSignOut(); await store.localSignIn("pha@t.io", "test1234");
       return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
     }, convA);
-    assert(pubSeen === 2, `public extras should be visible to everyone (${pubSeen})`);
+    assert(pubSeen === 2, `shown extras should be visible to everyone (${pubSeen})`);
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("phb@t.io", "test1234"); });
+    await page.goto(`${BASE}/me`);
+    await tiles.first().waitFor({ timeout: 15000 });
+    await tapAll("1");
+    await page.screenshot({ path: path.join(OUT, "me_photos_hidden.png") });
     const pubOff = await inApp(page, async ({ api, store, arg }) => {
-      store.localSignOut(); await store.localSignIn("phb@t.io", "test1234");
-      await api.setExtrasPublic({ data: { on: false } });
       store.localSignOut(); await store.localSignIn("pha@t.io", "test1234");
       return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
     }, convA);
-    assert(pubOff === 0, "turning the switch off must hide the extras again");
+    assert(pubOff === 0, "hiding the photos again must hide them from others");
     // Reject: a held photo is removed.
     const rej = await inApp(page, async ({ api, store, arg }) => {
       const id = store.photoId(arg.x1);
@@ -2674,7 +2687,7 @@ const suites = {
     await freshUser(page, { email: "theme@t.io", seeking: "women" });
     const bad = [];
     page.on("response", (r) => r.status() >= 400 && bad.push(`${r.status()} ${r.url()}`));
-    const DESIGN = path.resolve("screenshots/design");
+    const DESIGN = path.resolve("screenshots/design/v2");
     fs.mkdirSync(DESIGN, { recursive: true });
     const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     await page.goto(`${BASE}/me`);
@@ -2684,7 +2697,7 @@ const suites = {
     await page.getByTestId("theme-light").click();
     assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "light theme not applied");
     const lightBg = await bg();
-    assert(darkBg !== lightBg && /250, 246, 243/.test(lightBg), `light background wrong: ${darkBg} -> ${lightBg}`);
+    assert(darkBg !== lightBg && /253, 244, 234/.test(lightBg), `light background wrong: ${darkBg} -> ${lightBg}`);
     await page.reload();
     await page.waitForLoadState("networkidle").catch(() => {});
     assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "light theme not saved across reload");
@@ -2709,7 +2722,19 @@ const suites = {
         await page.waitForTimeout(900);
         assert((await page.evaluate(() => document.documentElement.dataset.theme)) === theme, `${r} not in ${theme}`);
         const name = r.startsWith("/chats/") ? "chat" : r.slice(1);
-        await page.screenshot({ path: path.join(DESIGN, `${name}_${theme}.png`) });
+        await page.screenshot({ path: path.join(DESIGN, `after_${name}_${theme}.png`) });
+        if (r.startsWith("/chats/")) {
+          // Task 99b: profile sheet with full photos (no cut-off strips)
+          const head = page.getByTestId("chat-header-profile");
+          if (await head.count()) {
+            await head.click();
+            await page.getByTestId("peer-profile-sheet").waitFor({ timeout: 10000 });
+            await page.waitForTimeout(500);
+            await page.screenshot({ path: path.join(DESIGN, `after_profile_${theme}.png`) });
+            await page.keyboard.press("Escape").catch(() => {});
+            await page.mouse.click(5, 5);
+          }
+        }
       }
     }
     // Framed card + badge coin (when the shown person has a badge)
@@ -2735,7 +2760,7 @@ const suites = {
       assert(ok, `badge image /badges/${kind}.webp missing`);
       await page.getByTestId("badge-coin").click();
       await page.getByTestId("badge-coin-view").waitFor({ timeout: 5000 });
-      await page.screenshot({ path: path.join(DESIGN, "badge_view_light.png") });
+      await page.screenshot({ path: path.join(DESIGN, "after_badge_view_light.png") });
       await page.getByTestId("badge-coin-view").click();
       assert(!(await page.getByTestId("badge-coin-view").count()), "badge view did not close");
     }

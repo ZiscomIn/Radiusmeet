@@ -1,3 +1,4 @@
+import { sentence } from "@/lib/utils";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -20,7 +21,7 @@ import {
   saveSelfie,
   setMyStatus,
   syncRemoteEarnings,
-  setExtrasPublic,
+  setPhotoShown,
 } from "@/lib/local-api";
 import { photoId, type PayoutMethod } from "@/lib/local-store";
 import { SelfieCapture } from "@/components/selfie-capture";
@@ -335,44 +336,55 @@ function Me() {
       <h1 className="font-display text-3xl">You</h1>
       {p ? (
         <div className="mt-6 overflow-hidden rounded-3xl border border-border bg-surface">
-          <div className="flex gap-1 overflow-x-auto">
-            {(p.photos?.length ? p.photos : p.photo_data ? [p.photo_data] : []).map((src: string, i: number) => (
-              <div key={i} className="relative h-56 w-40 shrink-0" data-testid="me-photo">
-                <Portrait name={p.display_name} photo={src} />
-                <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white">
-                  {i === 0 ? "Main · everyone" : p.extras_public ? "Extra · everyone" : `🔒 Hidden · ${p.extra_access_count ?? 0} allowed`}
-                </span>
-                {(p.pending_photos ?? []).includes(photoId(src)) ? (
-                  <span data-testid="me-photo-pending" className="absolute top-2 left-2 rounded-full bg-gold px-2 py-0.5 text-[10px] text-black">
-                    In review
-                  </span>
-                ) : null}
-              </div>
-            ))}
+          <div className="grid grid-cols-3 gap-1">
+            {(p.photos?.length ? p.photos : p.photo_data ? [p.photo_data] : []).map((src: string, i: number) => {
+              const id = photoId(src);
+              const hidden = i > 0 && !(p.shown_photos ?? []).includes(id);
+              return (
+                <button
+                  type="button"
+                  key={i}
+                  className="relative aspect-[3/4] w-full overflow-hidden"
+                  data-testid="me-photo"
+                  data-hidden={hidden ? "1" : "0"}
+                  disabled={i === 0}
+                  aria-label={i === 0 ? "Main photo, always visible" : hidden ? "Hidden photo, tap to show" : "Visible photo, tap to hide"}
+                  onClick={async () => {
+                    if (i === 0) return;
+                    await setPhotoShown({ data: { id, shown: hidden } });
+                    void qc.invalidateQueries({ queryKey: ["me"] });
+                  }}
+                >
+                  <Portrait name={p.display_name} photo={src} />
+                  {hidden ? (
+                    <>
+                      <span className="absolute inset-0 bg-black/55" />
+                      <span data-testid="me-photo-hidden" className="absolute top-2 right-2 rounded-full bg-black/70 px-2 py-0.5 text-[10px] font-semibold text-white">
+                        🔒 Hidden
+                      </span>
+                    </>
+                  ) : null}
+                  {i === 0 ? (
+                    <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white">Main photo</span>
+                  ) : null}
+                  {(p.pending_photos ?? []).includes(id) ? (
+                    <span data-testid="me-photo-pending" className="absolute top-2 left-2 rounded-full bg-gold px-2 py-0.5 text-[10px] text-black">
+                      In review
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
             {!p.photos?.length && !p.photo_data ? (
-              <div className="h-56 w-full">
+              <div className="col-span-3 h-56 w-full">
                 <Portrait name={p.display_name} photo={null} />
               </div>
             ) : null}
           </div>
           {(p.photos?.length ?? 0) > 1 ? (
-            <label className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-sm">
-              <span>
-                Show my other photos
-                <span className="block text-xs text-muted">
-                  Off: only your main photo is public; reveal the others to one person from their chat profile.
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                data-testid="extras-public"
-                checked={Boolean(p.extras_public)}
-                onChange={async (e) => {
-                  await setExtrasPublic({ data: { on: e.target.checked } });
-                  void qc.invalidateQueries({ queryKey: ["me"] });
-                }}
-              />
-            </label>
+            <p className="border-t border-border px-5 py-2 text-xs text-muted">
+              Tap a photo to hide or show it. Hidden photos can still be shared with one person from their chat profile.
+            </p>
           ) : null}
           <div className="p-5">
             <p className="text-xl font-medium">
@@ -390,12 +402,12 @@ function Me() {
                   title={`Founding member #${p.founding_member}`}
                   className="ml-2 rounded-full border border-gold/60 px-2 py-0.5 text-xs text-gold"
                 >
-                  🌱 Founding member
+                  🌱 Founding
                 </span>
               ) : null}
             </p>
             <p className="text-muted">
-              {p.gender} · looking for {p.seeking}
+              {sentence(p.gender)} looking for {p.seeking}
             </p>
             <p className="mt-1 text-sm text-muted">
               {p.email} · {p.phone}
@@ -410,7 +422,7 @@ function Me() {
               <p className="mt-2 text-xs text-muted">Hobbies: {p.hobbies.join(", ")}</p>
             ) : null}
             <p className="mt-1 text-xs text-muted">
-              Smoke: {p.smoke} · Drink: {p.drink}
+              Smoke: {sentence(p.smoke).toLowerCase()} · Drink: {sentence(p.drink).toLowerCase()}
             </p>
             <p className="mt-2">{p.bio}</p>
 

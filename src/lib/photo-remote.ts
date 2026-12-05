@@ -25,17 +25,28 @@ function ctx() {
 export async function myCloudExtraIds(): Promise<string[]> {
   const c = ctx();
   if (!c) return [];
-  const snap = await getDoc(doc(c.db, "profiles", c.me, "extras", "photos"));
-  const items = (snap.exists() ? (snap.data().items as Array<{ id: string }>) : []) ?? [];
-  return items.map((x) => x.id);
+  const ids: string[] = [];
+  for (const d of ["photos", "public"]) {
+    const snap = await getDoc(doc(c.db, "profiles", c.me, "extras", d));
+    const items = (snap.exists() ? (snap.data().items as Array<{ id: string }>) : []) ?? [];
+    ids.push(...items.map((x) => x.id));
+  }
+  return ids;
 }
 
 /** Write my approved extras (pending ones stay out until the admin approves them). */
-export async function saveMyExtras(extras: string[]) {
+/** Task 99b: photos the owner marked visible go to extras/public (any signed-in member reads it);
+ * hidden ones stay in the locked extras/photos (owner, admin, people with an extraAccess row). */
+export async function saveMyExtras(extras: string[], shownIds: string[] = []) {
   const c = ctx();
   if (!c) return;
+  const items = extras.slice(0, 4).map((data) => ({ id: photoId(data), data }));
   await setDoc(doc(c.db, "profiles", c.me, "extras", "photos"), {
-    items: extras.slice(0, 4).map((data) => ({ id: photoId(data), data })),
+    items: items.filter((x) => !shownIds.includes(x.id)),
+    updatedAt: Date.now(),
+  });
+  await setDoc(doc(c.db, "profiles", c.me, "extras", "public"), {
+    items: items.filter((x) => shownIds.includes(x.id)),
     updatedAt: Date.now(),
   });
 }
@@ -61,13 +72,16 @@ export async function queuePhotoReview(data: string, main: boolean, reason: stri
 export async function fetchPeerExtras(uid: string): Promise<string[]> {
   const c = ctx();
   if (!c || !uid) return [];
-  try {
-    const snap = await getDoc(doc(c.db, "profiles", uid, "extras", "photos"));
-    if (!snap.exists()) return [];
-    return ((snap.data().items as Array<{ data: string }>) ?? []).map((x) => x.data).filter(Boolean).slice(0, 4);
-  } catch {
-    return []; // permission denied = locked
+  const out: string[] = [];
+  for (const d of ["public", "photos"]) {
+    try {
+      const snap = await getDoc(doc(c.db, "profiles", uid, "extras", d));
+      if (snap.exists()) out.push(...((snap.data().items as Array<{ data: string }>) ?? []).map((x) => x.data).filter(Boolean));
+    } catch {
+      /* permission denied = locked */
+    }
   }
+  return [...new Set(out)].slice(0, 4);
 }
 
 export async function setRemoteExtraAccess(viewerUid: string, allow: boolean) {

@@ -81,8 +81,10 @@ service cloud.firestore {
         allow read: if isMe(userId) || isAdmin()
           || (signedIn() && exists(/databases/$(database)/documents/profiles/$(userId)/extraAccess/$(request.auth.uid)))
           // Task 84b: the owner showed their other photos to everyone.
-          || (signedIn() && get(/databases/$(database)/documents/profiles/$(userId)).data.get('extrasPublic', false) == true);
-        allow write: if (isMe(userId) || isAdmin()) && docId == 'photos'
+          || (signedIn() && get(/databases/$(database)/documents/profiles/$(userId)).data.get('extrasPublic', false) == true)
+          // Task 99b: photos the owner marked visible (not hidden) are in extras/public.
+          || (signedIn() && docId == 'public');
+        allow write: if (isMe(userId) || isAdmin()) && docId in ['photos', 'public']
           && (request.resource == null
               || (request.resource.data.keys().hasOnly(['items', 'updatedAt'])
                   && request.resource.data.items is list && request.resource.data.items.size() <= 4));

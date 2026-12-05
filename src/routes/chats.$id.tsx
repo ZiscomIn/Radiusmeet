@@ -256,7 +256,7 @@ function Thread() {
             {data.peer.sample ? (
               <span
                 data-testid="chat-demo-label"
-                className="ml-2 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg uppercase"
+                className="ml-2 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg"
               >
                 Demo profile
               </span>

@@ -1,3 +1,4 @@
+import { sentence } from "@/lib/utils";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -168,7 +169,7 @@ function Setup() {
         Admin access needs a completed profile with an admin email.
       </div>
       <div className="flex items-center justify-between">
-        <p className="text-sm tracking-widest text-gold uppercase">Free setup</p>
+        <p className="text-sm font-semibold text-gold">Free setup</p>
         <button
           type="button"
           className="rounded-full border border-border px-3 py-1.5 text-sm text-fg"
@@ -344,7 +345,7 @@ function Setup() {
                 onClick={() => setGender(g)}
                 className={`rounded-full px-4 py-2 text-sm ${gender === g ? "bg-primary text-primary-fg" : "bg-surface text-fg"}`}
               >
-                {g}
+                {sentence(g)}
               </button>
             ))}
           </div>
@@ -365,7 +366,7 @@ function Setup() {
                 onClick={() => setSeeking(g)}
                 className={`rounded-full px-4 py-2 text-sm ${seeking === g ? "bg-primary text-primary-fg" : "bg-surface text-fg"}`}
               >
-                {g}
+                {sentence(g)}
               </button>
             ))}
           </div>

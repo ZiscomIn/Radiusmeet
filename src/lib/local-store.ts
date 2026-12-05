@@ -88,6 +88,8 @@ export type LocalProfile = {
   extraAccess?: string[];
   /** Task 84b: show my extra photos to everyone (off = hidden until I reveal them per person). */
   extrasPublic?: boolean;
+  /** Task 99b: ids of extra photos the owner made visible to everyone (others stay hidden). */
+  shownPhotos?: string[];
 };
 
 /** Task 84: short stable id of a photo (FNV-1a of the data URL). */
@@ -118,8 +120,30 @@ export function approvedExtras(p: Pick<LocalProfile, "photos" | "pendingPhotos">
 export function localExtrasFor(ownerId: string, viewerId: string | null): string[] {
   const p = read().profiles[ownerId];
   if (!p || !viewerId) return [];
-  if (ownerId !== viewerId && !p.extrasPublic && !p.extraAccess?.includes(viewerId)) return [];
-  return approvedExtras(p);
+  const all = approvedExtras(p);
+  if (ownerId === viewerId || p.extraAccess?.includes(viewerId)) return all;
+  return all.filter((x) => isPhotoShown(p, x));
+}
+
+/** Task 99b: is this extra photo visible to everyone? (legacy "show all" switch counts as shown). */
+export function isPhotoShown(p: Pick<LocalProfile, "shownPhotos" | "extrasPublic">, data: string): boolean {
+  return p.shownPhotos ? p.shownPhotos.includes(photoId(data)) : Boolean(p.extrasPublic);
+}
+
+/** Task 99b: show / hide one of my extra photos for everyone. Returns the shown ids. */
+export function setLocalPhotoShown(id: string, shown: boolean): string[] {
+  const s = read();
+  const me = s.sessionUserId;
+  const p = me ? s.profiles[me] : null;
+  if (!p) return [];
+  const extras = (p.photos ?? []).slice(1).map(photoId);
+  const cur = new Set(p.shownPhotos ?? (p.extrasPublic ? extras : []));
+  if (shown) cur.add(id);
+  else cur.delete(id);
+  p.shownPhotos = [...cur].filter((x) => extras.includes(x));
+  p.extrasPublic = false;
+  write(s);
+  return p.shownPhotos;
 }
 
 /** Task 84: allow / lock my extra photos for one person. Returns the new allow list. */

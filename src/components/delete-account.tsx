@@ -31,7 +31,7 @@ export function DeleteAccountBox() {
 
   return (
     <div className="mt-6 border-t border-border pt-4" data-testid="settings-delete">
-      <p className="text-xs uppercase tracking-wide text-muted">Settings</p>
+      <p className="text-xs text-muted">Settings</p>
       {!open ? (
         <button
           type="button"
