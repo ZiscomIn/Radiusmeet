@@ -1950,7 +1950,14 @@ const suites = {
     await sheet.waitFor({ state: "detached", timeout: 5000 });
     assert(await page.getByRole("button", { name: "Voice call" }).count() === 0, "Voice call button shown for a demo profile");
     assert(await page.getByRole("button", { name: "Video" }).count() === 0, "Video button shown for a demo profile");
-    assert(await page.getByRole("button", { name: "🎁" }).count() === 0, "gift button shown for a demo profile");
+    // BUG-056: free 3D gifts work in demo chats (paywall off); no classic/paid gifts or tokens.
+    await page.getByRole("button", { name: "🎁" }).click();
+    await page.getByTestId("gift3d-picker").waitFor({ timeout: 15000 });
+    assert(await page.getByTestId("gift-tokens").count() === 0, "token gifts shown for a demo profile");
+    await page.getByTestId("gift3d-pick-diamond-ring").click();
+    await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
+    await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
+    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 40000 });
     await page.getByTestId("demo-chat-note").waitFor({ timeout: 5000 });
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("inbox-demo-label").first().waitFor({ timeout: 15000 });

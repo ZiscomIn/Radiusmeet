@@ -1907,7 +1907,8 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
   if (await isConversationBlocked(args.data.conversationId)) {
     return { ok: false as const, reason: "blocked" as const };
   }
-  if (isDemoConversation(args.data.conversationId)) {
+  // BUG-056: demo chats can get free 3D gifts (paywall off); nothing paid.
+  if (isDemoConversation(args.data.conversationId) && (!is3D || isChatPaywallEnabled())) {
     return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
   }
   // Task 77: 3D gifts are free while the paywall is off, up to GIFT_3D_FREE_PER_DAY a day.

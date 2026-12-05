@@ -402,7 +402,7 @@ function Thread() {
             </p>
           ) : null}
           {giftNote ? <p className="w-full text-xs text-gold" data-testid="gift3d-note">{giftNote}</p> : null}
-          {GIFT_PRESETS.map((g) => (
+          {data.wallet.demo ? null : GIFT_PRESETS.map((g) => (
             <button
               key={g.id}
               type="button"
@@ -413,7 +413,7 @@ function Thread() {
               {g.emoji} {g.label} · {data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
             </button>
           ))}
-          {data.wallet.can_gift_tokens ? (
+          {data.wallet.can_gift_tokens && !data.wallet.demo ? (
             <div className="flex w-full flex-wrap items-center gap-2" data-testid="gift-tokens">
               <span className="text-xs text-muted">Gift tokens:</span>
               {costs.giftTokenAmounts.map((n) => (
@@ -474,9 +474,10 @@ function Thread() {
           send.mutate();
         }}
       >
-        {data.wallet.demo ? null : (
+        {data.wallet.demo && data.wallet.chat_paywall ? null : (
           <button
             type="button"
+            data-testid="gift-open"
             className="rounded-full border border-border px-3 text-sm"
             disabled={isBlocked}
             onClick={() => setShowGifts(true)}
@@ -519,7 +520,7 @@ function Thread() {
       </form>
       {data.wallet.demo ? (
         <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
-          Demo profile: chatting is free. Calls and gifts are only for real members.
+          Demo profile: chatting and 3D gifts are free. Calls are only for real members.
         </p>
       ) : (
       <p className="pb-2 text-[10px] text-muted">

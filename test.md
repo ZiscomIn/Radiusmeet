@@ -227,9 +227,6 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
-### BUG-056 (MEDIUM, reported by the user 2026-12-05): no 🎁 gift button in chats with demo profiles
-- src/routes/chats.$id.tsx ~472 hides the gift button when data.wallet.demo is true, so a user who chats with demo profiles never sees the 3D gifts. Expected: 🎁 shown in demo chats too (gift sent to a demo profile, free, popup plays).
-
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -239,6 +236,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-056** (fixed 2026-12-05) 🎁 shown in demo chats (paywall off): free 3D gifts send + popup; classic/token gifts stay hidden and sendGift still refuses paid gifts for demo.
 - [x] **BUG-055** (fixed 2026-12-05) GameInviteCard/GameBoard take an `onInvite` callback; chats.$id.tsx passes `inviteToGame` (invite + free line) to 🎮, "Invite again" and Rematch; e2e tictactoe checks the rematch line.
 - [x] **BUG-054** (fixed 2026-12-05) firebase.ts uses `initializeAuth` with indexedDB + localStorage persistence (no popup resolver, which stalls in the Android WebView); getMe rebuilds a missing local profile from Firestore (`restoreProfileFromCloud` in local-api.ts) so setup is skipped when a cloud profile exists; e2e auth checks reload keeps session + cloud restore.
 - [x] **BUG-053** (fixed 2026-12-05) `getChatPeerProfile` (src/lib/local-api.ts) falls back to the peer's public Firestore profile (area, rounded geohash ~distance, foundingMember) when no local profile; hideDistance/hideNearby still applied; no rules change.
