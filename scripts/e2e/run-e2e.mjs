@@ -814,7 +814,10 @@ const suites = {
 
     // Setup UI: main photo checks.
     await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignUp("photoui@t.io", "test1234"); });
-    await page.goto(`${BASE}/setup`);
+    // Backend mode: the gate may redirect mid-load (ERR_ABORTED); the setup page still opens.
+    await page.goto(`${BASE}/setup`).catch(() => {});
+    await page.waitForLoadState("networkidle").catch(() => {});
+    if (!/\/setup/.test(page.url())) await page.goto(`${BASE}/setup`).catch(() => {});
     await page.getByTestId("photo-rules").waitFor({ timeout: 15000 });
     const input = page.getByTestId("photo-input");
     const errText = () => page.locator("p.text-primary").innerText().catch(() => "");
