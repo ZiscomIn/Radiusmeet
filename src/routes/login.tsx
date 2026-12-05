@@ -23,6 +23,7 @@ function Login() {
   const [busy, setBusy] = useState(false);
   const [forgot, setForgot] = useState(false);
   const [agreed, setAgreed] = useState(false);
+  const [showPw, setShowPw] = useState(false);
 
   // Session is local (this phone only)
   if (getSessionUserId()) return <Navigate to="/discover" />;
@@ -89,15 +90,32 @@ function Login() {
         </label>
         <label className="block">
           <span className="mb-1 block text-sm text-muted">Password</span>
+          <span className="relative block">
           <input
-            type="password"
+            type={showPw ? "text" : "password"}
+            data-testid="login-password"
             required
             minLength={4}
             autoComplete={mode === "up" ? "new-password" : "current-password"}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-2xl border border-border bg-surface px-4 py-3"
+            className="w-full rounded-2xl border border-border bg-surface py-3 pl-4 pr-12"
           />
+          <button
+            type="button"
+            data-testid="password-toggle"
+            aria-label={showPw ? "Hide password" : "Show password"}
+            aria-pressed={showPw}
+            onClick={() => setShowPw((v) => !v)}
+            className="absolute inset-y-0 right-0 flex w-12 items-center justify-center text-muted"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+              {showPw ? <path d="M3 3l18 18" /> : null}
+            </svg>
+          </button>
+          </span>
         </label>
         {mode === "up" ? (
           <label className="flex items-start gap-2 text-xs text-muted" data-testid="signup-agree">

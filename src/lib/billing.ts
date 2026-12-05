@@ -83,7 +83,20 @@ export type NativeBilling = {
   purchase: (productId: string) => Promise<{ purchaseToken: string; productId: string; orderId?: string }>;
   consume?: (purchaseToken: string) => Promise<unknown>;
   listUnconsumed?: () => Promise<Array<{ purchaseToken: string; productId: string }>>;
+  /** BUG-050b: product id -> Play localized formatted price (from ProductDetails). */
+  prices?: Record<string, string> | (() => Record<string, string>);
 };
+
+/** BUG-050b: read the price map the Java bridge caches (pricesJson() returns a JSON object string). */
+function nativePrices(n: NativeIface | undefined): Record<string, string> {
+  try {
+    const raw = n && typeof n.pricesJson === "function" ? (n.pricesJson as unknown as () => string)() : "";
+    const o = raw ? (JSON.parse(raw) as unknown) : null;
+    return o && typeof o === "object" ? (o as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
 
 type NativeIface = Record<string, (...args: string[]) => void>;
 type BillingWindow = {
@@ -133,6 +146,7 @@ function installFromNativeInterface(w: BillingWindow): NativeBilling | null {
     purchase: (productId) => call("purchase", [productId]),
     consume: (token) => call("consume", [token]),
     listUnconsumed: () => call("listUnconsumed", []),
+    prices: () => nativePrices(n),
   };
   w.RadiusMeetBilling = bridge;
   return bridge;
@@ -222,10 +236,10 @@ export function isIndiaRegion(): boolean {
 /** Localized price string from the native Play bridge (ProductDetails formattedPrice), if it exposes one. */
 function playFormattedPrice(pack: CreditPack): string | null {
   if (typeof window === "undefined") return null;
-  const b = (window as unknown as { RadiusMeetBilling?: { prices?: Record<string, string> | (() => Record<string, string>) } }).RadiusMeetBilling;
-  const raw = b?.prices;
+  const w = window as unknown as BillingWindow;
+  const raw = w.RadiusMeetBilling?.prices;
   try {
-    const map = typeof raw === "function" ? raw() : raw;
+    const map = (typeof raw === "function" ? raw() : raw) ?? nativePrices(w.RadiusMeetBillingNative);
     const v = map?.[pack.playProductId];
     return typeof v === "string" && v.trim() ? v : null;
   } catch {

@@ -632,8 +632,34 @@ const suites = {
       out.legacyStored = JSON.parse(localStorage.getItem("radiusmeet.local.v2")).accounts["legacy@t.io"];
       store.localSignOut();
       out.legacyAgain = await store.localSignIn("legacy@t.io", "oldpass1");
+      // BUG-052: password reset online -> device copy adopts the new password (email case/space ignored).
+      store.localSignOut();
+      out.adopt = await store.localAdoptPassword(" Auth@T.io ", "newpass99");
+      out.adoptSession = store.getSessionUserId();
+      store.localSignOut();
+      out.adoptOld = await store.localSignIn("auth@t.io", "test1234");
+      out.adoptNew = await store.localSignIn("auth@t.io", "newpass99");
+      out.adoptMissing = await store.localAdoptPassword("nobody@t.io", "x1234");
       return out;
     });
+    assert(r.adopt && r.adoptSession && !r.adoptOld.ok && r.adoptNew.ok && !r.adoptMissing, "BUG-052: adopt new password after reset failed");
+    const fe = await inApp(page, async ({ api }) => [
+      api.friendlyAuthError({ code: "auth/invalid-credential", message: "Firebase: Error (auth/invalid-credential)." }, "x"),
+      api.friendlyAuthError({ code: "auth/too-many-requests" }, "x"),
+      api.friendlyAuthError({ code: "auth/network-request-failed" }, "x"),
+      api.friendlyAuthError(new Error("Firebase: Error (auth/odd-thing)."), "fallback"),
+    ]);
+    assert(/^Wrong email or password/.test(fe[0]) && /Too many tries/.test(fe[1]) && /No internet/.test(fe[2]) && fe[3] === "fallback", `BUG-052: friendly auth errors wrong: ${JSON.stringify(fe)}`);
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.local.v2"); });
+    await page.goto(`${BASE}/login`);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    const pw = page.getByTestId("login-password");
+    await pw.fill("secret12");
+    assert((await pw.getAttribute("type")) === "password", "password should start hidden");
+    await page.getByTestId("password-toggle").click();
+    assert((await pw.getAttribute("type")) === "text", "BUG-052: eye icon should show the password");
+    await page.getByTestId("password-toggle").click();
+    assert((await pw.getAttribute("type")) === "password", "BUG-052: eye icon should hide the password again");
     assert(!r.badPw.ok, "short password should be rejected");
     assert(r.signup.ok, "sign up failed");
     assert(!r.dup.ok, "duplicate sign up should fail");

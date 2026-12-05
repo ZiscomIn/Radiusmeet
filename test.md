@@ -5,7 +5,16 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-05 (run 34, FULL, task 77 step C vivid 3D gifts 308e541)
+## Last run: 2026-12-05 (run 35, targeted, BUG-050/051 a2091c1)
+| Area | Result | Notes |
+|---|---|---|
+| BUG-050 pack prices | PASS (code review) | billing.ts formatPackPrice: Play bridge prices map, else INR 149/349/749 for Asia/Kolkata or -IN locale, else $; no e2e asserts INR (packs hidden while paywall off) |
+| BUG-051 gifts3d wait | PASS | gifts3d alone 42s |
+| linked: payment, paymentReview, walletsync, chat | PASS | each run alone |
+| typecheck | PASS | tsc 0 |
+| full e2e / e2e:backend | NOT RUN | low memory, targeted only |
+
+## Previous run: 2026-12-05 (run 34, FULL, task 77 step C vivid 3D gifts 308e541)
 | Area | Result | Notes |
 |---|---|---|
 | 3D gifts (task 77C): 3D loads not stuck on thumb, turntable, glow, free 5/day limit, popup | PASS | gifts3d passes alone (37s); in full run failed once: popup still visible after 20s wait under low memory (BUG-051, test timing) |
@@ -14,7 +23,7 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 | e2e:backend | NOT RUN | PC out of memory (V8 Zone OOM, ~1.8 GB commit free, Android Studio open) |
 | Redmi debug APK | NOT RUN | cap:build OOM in vite build; phone connected but no new APK |
 
-## Previous run: 2026-12-05 (run 33, FULL, task 77 step B 3D gifts in chat 17db5e9)
+## Older run: 2026-12-05 (run 33, FULL, task 77 step B 3D gifts in chat 17db5e9)
 | Area | Result | Notes |
 |---|---|---|
 | 3D gifts in chat (task 77B) | PASS | gifts3d: 4 thumbs, 5 free/day paywall off, 6th refused with clear msg, 8 credits paywall on, women's free gifts untouched, popup sender+receiver, no replay on reopen |
@@ -211,9 +220,6 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
-### BUG-052 (MEDIUM, reported by the user 2026-12-05): login shows raw "Firebase error (auth/invalid-credential)"; login failed after a password reset
-- Expected: friendly messages ("Wrong email or password", "Too many tries, wait a few minutes", "No internet") + a "Forgot password?" hint. Add an eye icon at the right of every password field (login, sign-up, reset) to show/hide the typed password (user). Also check why sign-in failed right after a successful reset on the phone (vc debug build, admin account): email trimming/case, reset done for the same email, Android WebView auth persistence.
-
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -223,6 +229,8 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-052** (fixed 2026-12-05) Login/sign-up show plain messages, never raw Firebase codes (`friendlyAuthError` in local-api.ts); eye icon shows/hides the password (login.tsx). Sign-in after a reset failed because the device copy kept the old password hash: now `localAdoptPassword` (local-store.ts) stores the new one once Firebase accepts it; email trimmed + lowercased.
+- [x] **BUG-050b** (fixed 2026-12-05) Android BillingBridge.java caches Play `formattedPrice` for the 3 packs after connect and exposes `pricesJson()`; billing.ts maps it to `RadiusMeetBilling.prices` so the wallet shows real Play prices (Java not compiled here).
 - [x] **BUG-051** (fixed 2026-12-05) gifts3d popup detach waits raised 20s -> 40s (run-e2e.mjs:1081/1091).
 - [x] **BUG-050** (fixed 2026-12-05) wallet pack prices via formatPackPrice (billing.ts): Play bridge localized price (RadiusMeetBilling.prices) if exposed, else Rs 149/349/749 (₹) for India (timezone/locale), else $; e2e price regex accepts $ or ₹. me.tsx badge/earnings stay USD (ledger is USD).
 - [x] **BUG-049** (fixed 2026-12-04) `src/components/share-profile.tsx` toggle mutation cancels in-flight `my-share` fetches (onMutate) and refetches on settle, box disabled while the query is fetching, so a stale getMyShare can no longer flip it back to checked; `scripts/e2e/run-e2e.mjs` "Sharing off" waits for share-url and an enabled, checked toggle before uncheck, and the referrer step waits until /p has cleared `rm_pending_share_code` (root cause of the flake: the next sign-in's /me was redirected to /p, so share-toggle never appeared).

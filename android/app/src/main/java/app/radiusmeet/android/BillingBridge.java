@@ -16,8 +16,11 @@ import com.android.billingclient.api.QueryProductDetailsParams;
 import com.android.billingclient.api.QueryPurchasesParams;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -35,6 +38,11 @@ public class BillingBridge extends Plugin implements PurchasesUpdatedListener {
     private BillingClient billingClient;
     private String pendingJsCallback;
     private WebView webView;
+    /** BUG-050b: product id -> Play localized formatted price, filled after billing connects. */
+    private final Map<String, String> prices = new ConcurrentHashMap<>();
+    private static final String[] PRODUCT_IDS = {
+        "radiusmeet_credits_starter", "radiusmeet_credits_plus", "radiusmeet_credits_night"
+    };
 
     @Override
     public void load() {
@@ -59,10 +67,32 @@ public class BillingBridge extends Plugin implements PurchasesUpdatedListener {
     private void connect() {
         billingClient.startConnection(new BillingClientStateListener() {
             @Override
-            public void onBillingSetupFinished(BillingResult result) {}
+            public void onBillingSetupFinished(BillingResult result) {
+                if (result.getResponseCode() == BillingClient.BillingResponseCode.OK) loadPrices();
+            }
 
             @Override
             public void onBillingServiceDisconnected() {}
+        });
+    }
+
+    /** BUG-050b: cache the Play-localized price of every credit pack for the wallet. */
+    private void loadPrices() {
+        List<QueryProductDetailsParams.Product> list = new ArrayList<>();
+        for (String id : PRODUCT_IDS) {
+            list.add(QueryProductDetailsParams.Product.newBuilder()
+                .setProductId(id)
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build());
+        }
+        QueryProductDetailsParams params = QueryProductDetailsParams.newBuilder().setProductList(list).build();
+        billingClient.queryProductDetailsAsync(params, (result, queryResult) -> {
+            List<ProductDetails> details = queryResult == null ? null : queryResult.getProductDetailsList();
+            if (result.getResponseCode() != BillingClient.BillingResponseCode.OK || details == null) return;
+            for (ProductDetails d : details) {
+                ProductDetails.OneTimePurchaseOfferDetails o = d.getOneTimePurchaseOfferDetails();
+                if (o != null && o.getFormattedPrice() != null) prices.put(d.getProductId(), o.getFormattedPrice());
+            }
         });
     }
 
@@ -203,6 +233,12 @@ public class BillingBridge extends Plugin implements PurchasesUpdatedListener {
         @JavascriptInterface
         public void consume(String purchaseToken, String callbackId) {
             act().runOnUiThread(() -> consumeToken(purchaseToken, callbackId));
+        }
+
+        /** BUG-050b: synchronous JSON object string { productId: formattedPrice }. */
+        @JavascriptInterface
+        public String pricesJson() {
+            return new JSONObject(prices).toString();
         }
 
         @JavascriptInterface

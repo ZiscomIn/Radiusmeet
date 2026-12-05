@@ -391,6 +391,22 @@ export async function localSignUp(
   return { ok: true };
 }
 
+/** BUG-052: Firebase already verified this password (e.g. after a reset): store it on this device and open the session. */
+export async function localAdoptPassword(email: string, password: string): Promise<boolean> {
+  const e = email.trim().toLowerCase();
+  const salt = randomSalt();
+  const passwordHash = await hashPassword(password, salt);
+  const s = read();
+  const cur = s.accounts[e];
+  if (!cur) return false;
+  cur.salt = salt;
+  cur.passwordHash = passwordHash;
+  delete cur.password;
+  s.sessionUserId = cur.userId;
+  write(s);
+  return true;
+}
+
 export async function localSignIn(
   email: string,
   password: string,

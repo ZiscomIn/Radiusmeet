@@ -28,6 +28,7 @@ import {
   setSupportTicketStatus,
   listUserStats,
   listWithdrawRequests,
+  localAdoptPassword,
   localSignIn,
   localSignOut,
   localSignUp,
@@ -358,11 +359,43 @@ export async function retryPendingPurchasesWith(
 }
 
 
+/** BUG-052: plain-language text for Firebase auth error codes (never show raw codes). */
+export function friendlyAuthError(e: unknown, fallback: string): string {
+  const code = String((e as { code?: string })?.code || "");
+  switch (code) {
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+    case "auth/invalid-login-credentials":
+      return 'Wrong email or password. Tap "Forgot password?" to reset it.';
+    case "auth/invalid-email":
+    case "auth/missing-email":
+      return "Enter a valid email address.";
+    case "auth/email-already-in-use":
+      return "An account with this email already exists. Sign in instead.";
+    case "auth/weak-password":
+      return "Password is too weak. Use at least 6 characters.";
+    case "auth/missing-password":
+      return "Enter your password.";
+    case "auth/too-many-requests":
+      return "Too many tries. Please wait a few minutes and try again.";
+    case "auth/network-request-failed":
+      return "No internet. Connect and try again.";
+    case "auth/user-disabled":
+      return "This account has been disabled. Use Report a problem if you think this is a mistake.";
+    case "auth/operation-not-allowed":
+      return "Email sign-in is not available right now. Please try again later.";
+  }
+  if (code) console.warn("auth error", code);
+  const msg = e instanceof Error ? e.message : "";
+  return msg && !/firebase|auth\//i.test(msg) ? msg : fallback;
+}
+
 /** Create account: local always; Firebase when configured. */
 export async function signUp(email: string, password: string): Promise<{ ok: true } | { ok: false; error: string }> {
   if (isFirebaseConfigured()) {
     try {
-      const user = await firebaseSignUp(email, password);
+      const user = await firebaseSignUp(email.trim().toLowerCase(), password);
       // Mirror session on device for offline-friendly profile/wallet
       const local = await localSignUp(email, password);
       if (!local.ok) {
@@ -376,8 +409,7 @@ export async function signUp(email: string, password: string): Promise<{ ok: tru
       }
       return { ok: true };
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Sign up failed";
-      return { ok: false, error: msg };
+      return { ok: false, error: friendlyAuthError(e, "Couldn't create the account. Please try again.") };
     }
   }
   return localSignUp(email, password);
@@ -387,16 +419,19 @@ export async function signUp(email: string, password: string): Promise<{ ok: tru
 export async function signIn(email: string, password: string): Promise<{ ok: true } | { ok: false; error: string }> {
   if (isFirebaseConfigured()) {
     try {
-      await firebaseSignIn(email, password);
-      const local = await localSignIn(email, password);
+      const em = email.trim().toLowerCase();
+      await firebaseSignIn(em, password);
+      const local = await localSignIn(em, password);
       if (!local.ok) {
-        // First time on this device after cloud signup
-        await localSignUp(email, password);
+        // BUG-052: password changed online (reset) -> update this device's copy; else first time here
+        if (!(await localAdoptPassword(em, password))) {
+          const up = await localSignUp(em, password);
+          if (!up.ok) return { ok: false, error: up.error };
+        }
       }
       return { ok: true };
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Sign in failed";
-      return { ok: false, error: msg };
+      return { ok: false, error: friendlyAuthError(e, "Sign in failed. Please try again.") };
     }
   }
   return localSignIn(email, password);
