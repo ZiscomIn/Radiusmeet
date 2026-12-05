@@ -2595,3 +2595,46 @@ export async function saveSelfie(args: { data: { data: string; pose: string } })
     .catch((e) => console.warn("selfie sync failed", e));
   return { ok: true as const };
 }
+
+/**
+ * Task 83: profile sheet opened from the chat header. Area (rounded) + approximate distance only,
+ * never an exact address or live location; hidden fields (hideDistance / hideNearby) stay hidden.
+ */
+export async function getChatPeerProfile(args: { data: { conversationId: string } }) {
+  const chat = await getChat(args);
+  if (!chat) return null;
+  const conv = getConversation(args.data.conversationId) || getConversation(decodeURIComponent(args.data.conversationId));
+  const peerId = conv?.peerId ?? "";
+  const me = getProfile();
+  let area: string | null = null;
+  let distance: string | null = null;
+  let founding = false;
+  if (chat.peer.sample) {
+    area = me?.area || null;
+  } else {
+    const p = getProfile(peerId);
+    if (p) {
+      area = p.area || null;
+      founding = getFounding(p.userId)?.n != null;
+      const theirHash = p.geohash && isValidGeohash(p.geohash) ? p.geohash : null;
+      const centre = me ? mySearchCentre(me) : null;
+      const km = theirHash && centre?.geohash ? geohashDistanceKm(centre.geohash, theirHash) : null;
+      const nearHidden = Boolean(p.hideNearby) && km != null && km < HIDE_NEARBY_KM;
+      if (!p.hideDistance && !nearHidden && km != null) distance = `~${km < 2 ? "<2" : Math.round(km)} km`;
+    }
+  }
+  return {
+    name: chat.peer.name,
+    age: chat.peer.age,
+    bio: chat.peer.bio,
+    photo: chat.peer.photo,
+    hue: chat.peer.hue,
+    sample: chat.peer.sample,
+    badge: chat.peer.badge ?? null,
+    star: Boolean(chat.peer.star),
+    founding,
+    interests: [] as string[],
+    area,
+    distance,
+  };
+}

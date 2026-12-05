@@ -5,6 +5,7 @@ import { AppGate } from "@/components/app-gate";
 import { statusLabel } from "@/lib/presence";
 import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
+import { PeerProfileSheet } from "@/components/peer-profile-sheet";
 import { ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, isGift3DId } from "@/lib/economy";
 import { Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
@@ -43,6 +44,7 @@ function Thread() {
   const [revealed, setRevealed] = useState<Set<number | string>>(() => new Set());
   const [badWordWarn, setBadWordWarn] = useState(false);
   const [abuseWarn, setAbuseWarn] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   const q = useQuery({
     queryKey: ["chat", id],
     queryFn: () => getChat({ data: { conversationId: id } }),
@@ -204,7 +206,14 @@ function Thread() {
   return (
     <div className="flex h-[calc(100dvh-8rem)] flex-col px-5">
       <div className="flex items-center gap-3">
-        <div className="size-12 overflow-hidden rounded-full">
+        <button
+          type="button"
+          data-testid="chat-header-profile"
+          aria-label="View profile"
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          onClick={() => setShowProfile(true)}
+        >
+        <div className="size-12 shrink-0 overflow-hidden rounded-full">
           <Portrait name={data.peer.name} photo={data.peer.photo} hue={data.peer.hue} />
         </div>
         <div className="min-w-0 flex-1">
@@ -231,6 +240,8 @@ function Thread() {
             ) : null}
           </p>
         </div>
+        </button>
+        {showProfile ? <PeerProfileSheet conversationId={id} onClose={() => setShowProfile(false)} /> : null}
         <SafetyMenu conversationId={id} peerName={data.peer.name} context="chat" />
         {data.wallet.demo ? null : (
         <>

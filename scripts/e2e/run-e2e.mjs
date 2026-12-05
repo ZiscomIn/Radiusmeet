@@ -1806,6 +1806,17 @@ const suites = {
     await page.getByTestId("demo-only").waitFor({ timeout: 5000 });
     await page.goto(`${BASE}/chats/${r.c}`);
     await page.getByTestId("chat-demo-label").waitFor({ timeout: 15000 });
+    // Task 83: tapping the header opens the profile sheet (area + approx distance, never an address).
+    await page.getByTestId("chat-header-profile").click();
+    const sheet = page.getByTestId("peer-profile-sheet");
+    await sheet.waitFor({ timeout: 10000 });
+    await sheet.getByTestId("peer-profile-name").waitFor({ timeout: 10000 });
+    await sheet.getByTestId("peer-profile-share").waitFor({ timeout: 5000 });
+    assert(await sheet.getByRole("button", { name: /Report|Block/ }).count() > 0, "profile sheet has no Report/Block button");
+    const sheetText = await sheet.innerText();
+    assert(!/\blat\b|\blng\b|geohash|\d+\.\d{3,}/i.test(sheetText), "profile sheet leaks exact location: " + sheetText);
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await sheet.waitFor({ state: "detached", timeout: 5000 });
     assert(await page.getByRole("button", { name: "Voice call" }).count() === 0, "Voice call button shown for a demo profile");
     assert(await page.getByRole("button", { name: "Video" }).count() === 0, "Video button shown for a demo profile");
     assert(await page.getByRole("button", { name: "🎁" }).count() === 0, "gift button shown for a demo profile");
