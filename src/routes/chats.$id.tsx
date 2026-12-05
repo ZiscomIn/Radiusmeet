@@ -1,3 +1,4 @@
+import { playFeedback } from "@/lib/sounds";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -75,6 +76,8 @@ function Thread() {
   }, [msgs]);
   // BUG-058: scroll to the newest message on open, after I send, and on arrival when near the bottom.
   const listRef = useRef<HTMLDivElement | null>(null);
+  const isBlockedRef = useRef(isBlocked);
+  isBlockedRef.current = isBlocked;
   const nearBottom = useRef(true);
   const lastCount = useRef(0);
   useEffect(() => {
@@ -84,7 +87,10 @@ function Thread() {
     const first = lastCount.current === 0;
     lastCount.current = msgs.length;
     if (!grew) return;
-    const mine = msgs[msgs.length - 1]?.sender === "me";
+    const lastMsg = msgs[msgs.length - 1];
+    const mine = lastMsg?.sender === "me";
+    // Task 94: soft sound / vibration for a new message from the other person (not when blocked).
+    if (!first && lastMsg && !mine && lastMsg.kind !== "system" && !isBlockedRef.current) playFeedback("message");
     if (first || mine || nearBottom.current) {
       requestAnimationFrame(() => {
         el.scrollTop = el.scrollHeight;

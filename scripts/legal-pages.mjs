@@ -60,5 +60,19 @@ for (const doc of Object.values(mod.LEGAL_DOCS)) {
     console.log(`wrote ${path.relative(root, file)}`);
   }
 }
+// Task 92: the privacy policy body only (no nav, footer or relative links) to paste into WordPress.
+{
+  const doc = mod.LEGAL_DOCS.privacy;
+  const file = path.join(root, "hosting", "privacy", "wordpress.html");
+  const body = doc.sections.map((s) => `<h2>${esc(s.h)}</h2>\n${s.p.map((t) => `<p>${esc(t)}</p>`).join("\n")}`).join("\n");
+  const html = `<p><em>RadiusMeet, version ${esc(mod.TERMS_VERSION)}</em></p>\n${body}\n`;
+  if (check) {
+    const cur = fs.existsSync(file) ? fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n") : "";
+    if (cur !== html) { console.error(`out of date: ${path.relative(root, file)}`); stale++; }
+  } else {
+    fs.writeFileSync(file, html);
+    console.log(`wrote ${path.relative(root, file)}`);
+  }
+}
 if (check && stale) { console.error("Run: npm run legal:pages"); process.exit(1); }
 if (check) console.log("legal pages up to date");

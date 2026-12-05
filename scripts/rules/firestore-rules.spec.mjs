@@ -671,6 +671,16 @@ describe("task 84: locked extra photos + photo review queue", () => {
     await assertSucceeds(deleteDoc(doc(db(B), "profiles", B, "extraAccess", A)));
     await assertFails(getDoc(doc(db(A), "profiles", B, "extras", "photos")));
   });
+  test("task 84b: extrasPublic on the profile shows extras to every signed-in user", async () => {
+    await seed(async (f) => {
+      await setDoc(doc(f, "profiles", B), { displayName: "B", gender: "woman" });
+      await setDoc(doc(f, "profiles", B, "extras", "photos"), { items: [item("a")], updatedAt: 1 });
+    });
+    await assertFails(getDoc(doc(db(C), "profiles", B, "extras", "photos")));
+    await seed((f) => setDoc(doc(f, "profiles", B), { displayName: "B", gender: "woman", extrasPublic: true }));
+    await assertSucceeds(getDoc(doc(db(C), "profiles", B, "extras", "photos")));
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(), "profiles", B, "extras", "photos")));
+  });
   test("allow list: only the owner adds/removes, viewers can't add themselves", async () => {
     await assertFails(setDoc(doc(db(A), "profiles", B, "extraAccess", A), { at: Date.now() }));
     await assertFails(setDoc(doc(db(B), "profiles", B, "extraAccess", B), { at: Date.now() }));

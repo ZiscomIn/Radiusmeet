@@ -4,6 +4,7 @@ import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
 import { BATCH3 } from "@/lib/economy";
+import { getFeedbackSettings, setSoundOn, setVibrateOn } from "@/lib/sounds";
 import { isBackendConfigured } from "@/lib/backend";
 import {
   badgeChip,
@@ -18,6 +19,7 @@ import {
   saveSelfie,
   setMyStatus,
   syncRemoteEarnings,
+  setExtrasPublic,
 } from "@/lib/local-api";
 import { photoId, type PayoutMethod } from "@/lib/local-store";
 import { SelfieCapture } from "@/components/selfie-capture";
@@ -185,6 +187,40 @@ function LocationBox() {
   );
 }
 
+/** Task 94: sound / vibrate for new messages and the opponent's game moves (saved on this phone). */
+function SoundBox() {
+  const [s, setS] = useState(() => getFeedbackSettings());
+  return (
+    <div className="mt-4 space-y-1 rounded-2xl border border-border p-3 text-sm">
+      <p className="text-xs text-muted">Sounds (new messages, opponent's game moves)</p>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          data-testid="sound-on"
+          checked={s.sound}
+          onChange={(e) => {
+            setSoundOn(e.target.checked);
+            setS(getFeedbackSettings());
+          }}
+        />
+        Sound
+      </label>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          data-testid="vibrate-on"
+          checked={s.vibrate}
+          onChange={(e) => {
+            setVibrateOn(e.target.checked);
+            setS(getFeedbackSettings());
+          }}
+        />
+        Vibrate
+      </label>
+    </div>
+  );
+}
+
 function SupportBox() {
   const qc = useQueryClient();
   const [body, setBody] = useState("");
@@ -265,7 +301,7 @@ function Me() {
               <div key={i} className="relative h-56 w-40 shrink-0" data-testid="me-photo">
                 <Portrait name={p.display_name} photo={src} />
                 <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white">
-                  {i === 0 ? "Main · everyone" : `🔒 Extra · ${p.extra_access_count ?? 0} allowed`}
+                  {i === 0 ? "Main · everyone" : p.extras_public ? "Extra · everyone" : `🔒 Hidden · ${p.extra_access_count ?? 0} allowed`}
                 </span>
                 {(p.pending_photos ?? []).includes(photoId(src)) ? (
                   <span data-testid="me-photo-pending" className="absolute top-2 left-2 rounded-full bg-gold px-2 py-0.5 text-[10px] text-black">
@@ -280,6 +316,25 @@ function Me() {
               </div>
             ) : null}
           </div>
+          {(p.photos?.length ?? 0) > 1 ? (
+            <label className="flex items-center justify-between gap-3 border-t border-border px-5 py-3 text-sm">
+              <span>
+                Show my other photos
+                <span className="block text-xs text-muted">
+                  Off: only your main photo is public; reveal the others to one person from their chat profile.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                data-testid="extras-public"
+                checked={Boolean(p.extras_public)}
+                onChange={async (e) => {
+                  await setExtrasPublic({ data: { on: e.target.checked } });
+                  void qc.invalidateQueries({ queryKey: ["me"] });
+                }}
+              />
+            </label>
+          ) : null}
           <div className="p-5">
             <p className="text-xl font-medium">
               {p.display_name}, {p.age}
@@ -338,6 +393,7 @@ function Me() {
 
             <StatusPicker current={(p.status as UserStatus | null) ?? null} />
             <LocationBox />
+            <SoundBox />
             <ShareProfileBox />
 
             {p.gender === "woman" && !p.is_admin ? (

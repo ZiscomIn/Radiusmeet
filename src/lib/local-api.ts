@@ -103,6 +103,7 @@ import {
   publicMainPhoto,
   localExtrasFor,
   setLocalExtraAccess,
+  setLocalExtrasPublic,
   markLocalPhotoApproved,
   listPhotoReviews,
   adminReviewPhoto,
@@ -679,6 +680,7 @@ export async function restoreProfileFromCloud(
     country: fp.country ?? null,
     hideDistance: Boolean(fp.hideDistance),
     hideNearby: Boolean(fp.hideNearby),
+    extrasPublic: Boolean(fp.extrasPublic),
     ...(fp.status ? { status: fp.status as any } : {}),
   });
   privateInfoSynced = true;
@@ -760,6 +762,7 @@ export async function getMe() {
       founding_member: getFounding(profile.userId)?.n ?? null,
       pending_photos: profile.pendingPhotos ?? [],
       extra_access_count: profile.extraAccess?.length ?? 0,
+      extras_public: Boolean(profile.extrasPublic),
     },
     founding_welcome: foundingWelcome(),
     daily_reward: { ...getDailyRewardState(), justGranted: lastDailyReward },
@@ -864,8 +867,8 @@ export async function saveProfile(args: {
   };
 }) {
   const d = args.data;
-  if (!d.photos || d.photos.length < 1) {
-    throw new Error("Add your main photo (1 photo minimum).");
+  if (!d.photos || d.photos.length < 3) {
+    throw new Error("Add at least 3 photos.");
   }
   if (d.photos.length > 5) {
     throw new Error("Maximum 5 photos: 1 main photo + 4 extra.");
@@ -956,6 +959,7 @@ async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getP
     country: local.country ?? null,
     hideDistance: Boolean(local.hideDistance),
     hideNearby: Boolean(local.hideNearby),
+    extrasPublic: Boolean(local.extrasPublic),
     hobbies: local.hobbies,
     smoke: local.smoke,
     drink: local.drink,
@@ -2818,6 +2822,15 @@ export async function setExtraPhotosAccess(args: { data: { conversationId: strin
     }
   }
   return { ok: true as const, sharing: list.includes(peerId) };
+}
+
+/** Task 84b: "Show my other photos" to everyone (off by default). */
+export async function setExtrasPublic(args: { data: { on: boolean } }) {
+  const on = setLocalExtrasPublic(Boolean(args.data.on));
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    await updateMyFirebaseProfile({ extrasPublic: on }).catch((e) => console.warn("extrasPublic sync failed", e));
+  }
+  return { ok: true as const, on };
 }
 
 /** Task 84: admin queue of photos held for review (this device + Firestore). */

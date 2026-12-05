@@ -86,6 +86,8 @@ export type LocalProfile = {
   pendingPhotos?: string[];
   /** Task 84: people I allowed to see my extra photos (photos[1..4]); locked for everyone else. */
   extraAccess?: string[];
+  /** Task 84b: show my extra photos to everyone (off = hidden until I reveal them per person). */
+  extrasPublic?: boolean;
 };
 
 /** Task 84: short stable id of a photo (FNV-1a of the data URL). */
@@ -116,7 +118,7 @@ export function approvedExtras(p: Pick<LocalProfile, "photos" | "pendingPhotos">
 export function localExtrasFor(ownerId: string, viewerId: string | null): string[] {
   const p = read().profiles[ownerId];
   if (!p || !viewerId) return [];
-  if (ownerId !== viewerId && !p.extraAccess?.includes(viewerId)) return [];
+  if (ownerId !== viewerId && !p.extrasPublic && !p.extraAccess?.includes(viewerId)) return [];
   return approvedExtras(p);
 }
 
@@ -132,6 +134,17 @@ export function setLocalExtraAccess(viewerId: string, allow: boolean): string[] 
   p.extraAccess = [...cur].slice(-500);
   write(s);
   return p.extraAccess;
+}
+
+/** Task 84b: show / hide my extra photos for everyone. */
+export function setLocalExtrasPublic(on: boolean): boolean {
+  const s = read();
+  const me = s.sessionUserId;
+  const p = me ? s.profiles[me] : null;
+  if (!p) return false;
+  p.extrasPublic = on;
+  write(s);
+  return on;
 }
 
 /** Task 84: mark one of my photos approved (the cloud says the admin approved it). */
@@ -667,6 +680,7 @@ export function saveLocalProfile(
       photos.some((x) => photoId(x) === id),
     ),
     extraAccess: s.profiles[userId]?.extraAccess ?? data.extraAccess ?? [],
+    extrasPublic: data.extrasPublic ?? s.profiles[userId]?.extrasPublic ?? false,
   };
   s.profiles[userId] = profile;
   const w = ensureWallet(s, userId);

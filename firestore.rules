@@ -65,6 +65,7 @@ service cloud.firestore {
         && !request.resource.data.keys().hasAny(['email', 'phone'])
         // Online status (task 7d) and user status (task 13).
         && (!('lastActiveAt' in request.resource.data) || request.resource.data.lastActiveAt is int)
+        && (!('extrasPublic' in request.resource.data) || request.resource.data.extrasPublic is bool)
         && (!('status' in request.resource.data)
             || request.resource.data.status in ['available', 'looking', 'busy', 'away'])
         // Task 50: the Founding member badge only with a founding place.
@@ -78,7 +79,9 @@ service cloud.firestore {
       // allowed (an extraAccess/{viewerUid} row) can read them.
       match /extras/{docId} {
         allow read: if isMe(userId) || isAdmin()
-          || (signedIn() && exists(/databases/$(database)/documents/profiles/$(userId)/extraAccess/$(request.auth.uid)));
+          || (signedIn() && exists(/databases/$(database)/documents/profiles/$(userId)/extraAccess/$(request.auth.uid)))
+          // Task 84b: the owner showed their other photos to everyone.
+          || (signedIn() && get(/databases/$(database)/documents/profiles/$(userId)).data.get('extrasPublic', false) == true);
         allow write: if (isMe(userId) || isAdmin()) && docId == 'photos'
           && (request.resource == null
               || (request.resource.data.keys().hasOnly(['items', 'updatedAt'])

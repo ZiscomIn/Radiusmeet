@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Portrait } from "@/components/portrait";
 import { remoteChatUid } from "@/lib/chat-remote";
-import { getSessionUserId } from "@/lib/local-store";
+import { getSessionUserId, isBlockedEitherWay } from "@/lib/local-store";
+import { playFeedback } from "@/lib/sounds";
 import {
   AWAY_AFTER_MS,
   INVITE_TTL_MS,
@@ -51,6 +52,18 @@ export function useTicTacToe(peerKind: "sample" | "user" | undefined, peerId: st
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  // Task 94: soft sound / vibration when the opponent moves (never for my own move, not if blocked).
+  const lastMoves = useRef<number | null>(null);
+  useEffect(() => {
+    if (!ctx) return;
+    const n = game ? game.moves : null;
+    const prev = lastMoves.current;
+    lastMoves.current = n;
+    if (!game || prev == null || n == null || n <= prev) return;
+    const mover = n % 2 === 1 ? game.inviter : otherPlayer(game, game.inviter);
+    if (mover !== ctx.me && !isBlockedEitherWay(ctx.peer)) playFeedback("move");
+  }, [ctx, game]);
 
   // My presence: "playing" while the chat is open and visible, "paused" when hidden or closed.
   const hasGame = Boolean(game);

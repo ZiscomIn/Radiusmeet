@@ -104,35 +104,100 @@ export const PRIVACY: LegalDoc = {
   title: "Privacy policy",
   sections: [
     {
-      h: "What we store",
+      h: "Who we are and who can use the app",
       p: [
-        "Account: your email address and password login, handled by Google Firebase Authentication (we never see your password).",
-        "Profile (Google Firebase Firestore, readable by signed-in RadiusMeet users): name, age, gender, who you are looking for, bio, profile photos, hobbies, smoking/drinking choices, status, badges, when you were last active, and your area.",
-        "Location: only a rounded area of about 1 km (a 6-character geohash cell) and your country are stored. Your exact position is used on your phone to work out that area and then dropped; it is never stored or shown. Distances to other people are shown rounded, and women can hide their distance.",
-        "Area names: to turn your typed area or the rounded cell centre into a place name, the app asks OpenStreetMap's free Nominatim service. That request contains the area text or the rounded point, not your account.",
-        "Wallet: your credit balance, earnings and a history of credit changes are kept on your phone and mirrored to Firestore so they are restored when you sign in again.",
-        "Chats and calls: messages, photos and gifts you send are stored in Firestore for the two people in the chat. Voice and video calls go directly between the two phones (WebRTC); when a direct link isn't possible, an encrypted relay (TURN) server passes the call through without recording it. Call ratings and reports are stored for moderation.",
-        "Selfie check: the live selfie you take at sign-up is visible only to you and the RadiusMeet admin, to stop fake profiles.",
-        "Purchases: payments are handled by Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details.",
+        "This policy explains what RadiusMeet (the app) collects, why, who can see it, how long it is kept and how to delete it.",
+        "RadiusMeet is only for adults aged 18 or over. We do not knowingly collect data from anyone under 18; if we learn an account belongs to a minor, we close it and delete its data.",
+      ],
+    },
+    {
+      h: "Account and profile",
+      p: [
+        "Account: your email address and password login, handled by Google Firebase Authentication (we never see your password). Your email and phone number are stored in a private record that only you and the RadiusMeet admin can read.",
+        "Profile (Google Firebase Firestore, readable by signed-in RadiusMeet users): name, age, gender, who you are looking for, bio, main profile photo, hobbies, smoking/drinking choices, status, badges, when you were last active, and your area.",
         "Agreements: when you tick \"I agree\", we store the date and the terms version.",
       ],
     },
     {
-      h: "Why we use it",
+      h: "Location (approximate only)",
       p: [
-        "To show you to people nearby and them to you, to run chats, calls and credits, to prevent fraud and abuse, to answer support, and to meet legal duties. We don't sell your data and we don't show third-party ads.",
+        "Location: only a rounded area of about 1 km (a 6-character geohash cell) and your country are stored. Your precise position is used only on your phone to work out that area and then dropped; it is never stored, sent or shown. The app does not track your location in the background.",
+        "Distances to other people are shown rounded, and women can hide their distance or hide from people very close by.",
+        "Area names: to turn your typed area or the rounded cell centre into a place name, the app asks OpenStreetMap's free Nominatim service. That request contains the area text or the rounded point, not your account.",
+      ],
+    },
+    {
+      h: "Photos and selfie verification",
+      p: [
+        "You add 3 to 5 photos. Your main photo is visible to signed-in users. Your other photos are hidden by default: they are shown only if you turn on \"Show my other photos\" (everyone) or reveal them to one person from a chat; you can hide them again at any time.",
+        "Photo checks (a face on the main photo and an adult-content check) run on your phone. No photo is uploaded to any service for these checks. If a result is borderline, the photo is held and shown only to the RadiusMeet admin for a manual review; it becomes visible to others only after approval, and a rejected photo is removed.",
+        "Selfie check: the live selfie you take at sign-up is visible only to you and the RadiusMeet admin, to stop fake profiles.",
+      ],
+    },
+    {
+      h: "Chats, calls, games and gifts",
+      p: [
+        "Chats and calls: messages and gifts you send are stored in Firestore for the two people in the chat. A bad-word filter on your phone can hide or warn about offensive words; repeated abuse can lead to moderation.",
+        "Voice and video calls go directly between the two phones (WebRTC). When a direct link isn't possible, the call is passed through an encrypted relay (TURN) server run by metered.ca, which does not record it. Call ratings and reports are stored for moderation.",
+        "Tic-tac-toe: game moves are stored only while a game is running and are deleted when the game is closed or quit.",
+        "3D gifts: the gift you send appears in the chat. Your count of free gifts per day is kept only on your phone.",
+        "Sounds and vibration settings are saved only on your phone.",
+      ],
+    },
+    {
+      h: "Sharing your profile",
+      p: [
+        "You can share a link or QR code to your profile. The link contains a random code, not your personal details. If someone installs the app from your link, Google Play passes that code to the app (Play Install Referrer) so your profile opens for them; no other install data is used.",
+      ],
+    },
+    {
+      h: "Credits, purchases and earnings",
+      p: [
+        "Purchases: credits and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Paid chat is currently switched off.",
+        "Wallet: your credit balance, earnings and a history of credit changes are kept on your phone and mirrored to Firestore so they are restored when you sign in again.",
+        "Eligible users can earn credits and request a withdrawal. For that we store the payout details you enter and the withdrawal history, used only to process and check payments.",
+      ],
+    },
+    {
+      h: "Why we use your data",
+      p: [
+        "To show you to people nearby and them to you, to run chats, calls, games, gifts and credits, to keep the app safe (fake profiles, abuse, fraud), to answer support requests, and to meet legal duties. We don't sell your data and we don't show third-party ads.",
       ],
     },
     {
       h: "Who can see it",
       p: [
-        "Other signed-in users see your profile and rounded area (not your email or phone). The admin can see reports, selfies and payment records to moderate the app. Our providers (Google Firebase, Google Play, OpenStreetMap Nominatim, the call relay service) process data only to run their part of the app.",
+        "Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.",
+        "The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.",
+        "Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.",
       ],
     },
     {
-      h: "Your choices",
+      h: "How long we keep it",
       p: [
-        "You can edit your profile and area any time, hide your distance (women), block and report people, and ask us to delete your account and data through the in-app \"Report a problem\" form. Some records (payments, reports, bans, agreements) may be kept as long as the law requires or to prevent abuse.",
+        "Profile, photos, chats and wallet: while your account exists.",
+        "Tic-tac-toe moves: only until the game is closed. Photos held for review: until the admin approves or rejects them.",
+        "After an account is deleted, its data is removed within 30 days, except records we must keep longer: payments and withdrawals (as long as tax and accounting law requires), and reports, bans and agreements (up to 1 year, or longer if needed for a legal claim or to prevent abuse).",
+      ],
+    },
+    {
+      h: "Your choices and deleting your account",
+      p: [
+        "You can edit your profile, photos and area any time, hide or reveal your other photos, hide your distance (women), turn sounds and vibration on or off, and block and report people.",
+        "To delete your account and data, open the You page in the app and send a request through \"Report a problem\" saying \"Delete my account\". We confirm and delete the account within 30 days (retention exceptions above). Uninstalling the app alone does not delete your account.",
+      ],
+    },
+    {
+      h: "Child safety",
+      p: [
+        "RadiusMeet has zero tolerance for child sexual abuse and exploitation (CSAE). Any such content or behaviour is removed, the account is banned, and we report it to the relevant authorities. Report it from the chat or through \"Report a problem\".",
+      ],
+    },
+    {
+      h: "Contact",
+      p: [
+        `Questions about this policy or your data: ${g.grievanceName}, through ${g.contact}. We don't take requests by email or phone.`,
+        "If this policy changes, the new version is shown in the app.",
       ],
     },
     grievance,

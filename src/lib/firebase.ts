@@ -113,6 +113,8 @@ export type FirebaseProfile = {
   country?: string | null;
   hideDistance?: boolean;
   hideNearby?: boolean;
+  /** Task 84b: extra photos shown to everyone (hidden by default). */
+  extrasPublic?: boolean;
   hobbies?: string[];
   smoke?: string;
   drink?: string;
@@ -273,6 +275,7 @@ export async function updateMyFirebaseProfile(fields: {
   area?: string;
   hideDistance?: boolean;
   hideNearby?: boolean;
+  extrasPublic?: boolean;
 }): Promise<void> {
   const firestore = getFirebaseDb();
   const uid = getFirebaseCurrentUser()?.uid;

@@ -737,10 +737,7 @@ const suites = {
       },
       PIXEL,
     );
-    assert(r.tooFew === null, "profile with 1 main photo should be accepted (extras optional)");
-    let none = null;
-    try { await inApp(page, async ({ api }) => api.saveProfile({ data: { photos: [] } })); } catch (e) { none = String(e.message || e); }
-    assert(/main photo/i.test(none || ""), "profile with 0 photos should be rejected");
+    assert(/3 photos/.test(r.tooFew || ""), "profile with <3 photos should be rejected (Task 84b)");
     assert(/phone/i.test(r.noPhone || ""), "profile without phone should be rejected");
     await freshUser(page, { email: "prof@t.io", gender: "man", seeking: "women" });
     const me = await inApp(page, async ({ api }) => api.getMe());
@@ -923,6 +920,26 @@ const suites = {
       return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
     }, convA);
     assert(relocked === 0, "locking again must hide the extra photos");
+    // Task 84b: "Show my other photos" switch on the You page reveals them to everyone.
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("phb@t.io", "test1234"); });
+    await page.goto(`${BASE}/me`);
+    const pub = page.getByTestId("extras-public");
+    await pub.waitFor({ timeout: 15000 });
+    assert(!(await pub.isChecked()), "Show my other photos should be off by default");
+    await pub.check();
+    await page.waitForFunction(() => document.querySelector("[data-testid=extras-public]")?.checked === true, null, { timeout: 10000 });
+    const pubSeen = await inApp(page, async ({ api, store, arg }) => {
+      store.localSignOut(); await store.localSignIn("pha@t.io", "test1234");
+      return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
+    }, convA);
+    assert(pubSeen === 2, `public extras should be visible to everyone (${pubSeen})`);
+    const pubOff = await inApp(page, async ({ api, store, arg }) => {
+      store.localSignOut(); await store.localSignIn("phb@t.io", "test1234");
+      await api.setExtrasPublic({ data: { on: false } });
+      store.localSignOut(); await store.localSignIn("pha@t.io", "test1234");
+      return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
+    }, convA);
+    assert(pubOff === 0, "turning the switch off must hide the extras again");
     // Reject: a held photo is removed.
     const rej = await inApp(page, async ({ api, store, arg }) => {
       const id = store.photoId(arg.x1);
@@ -1170,6 +1187,28 @@ const suites = {
     await input.fill("ui message e2e");
     await page.getByRole("button", { name: "Send" }).click();
     await page.getByText("ui message e2e").waitFor({ timeout: 10000 });
+    // Task 94: my own message plays no sound; Settings has Sound / Vibrate (default on, saved on the phone).
+    { const fb = await page.evaluate(() => (window.__rmFeedback || []).filter((x) => x.kind === "message").length);
+      assert(fb === 0, `my own message must not play a sound (${fb})`); }
+    const fbLogic = await page.evaluate(async () => {
+      const s = await import("/src/lib/sounds.ts");
+      window.__rmFeedback = [];
+      s.playFeedback("message");
+      const on = window.__rmFeedback[0];
+      s.setSoundOn(false); s.setVibrateOn(false);
+      s.playFeedback("message");
+      const off = window.__rmFeedback[1];
+      s.setSoundOn(true); s.setVibrateOn(true);
+      return { on, off };
+    });
+    assert(fbLogic.on.sound && fbLogic.on.vibrate && !fbLogic.off.sound && !fbLogic.off.vibrate, `sound settings ${JSON.stringify(fbLogic)}`);
+    await page.goto(`${BASE}/me`);
+    const snd = page.getByTestId("sound-on");
+    await snd.waitFor({ timeout: 15000 });
+    assert(await snd.isChecked() && await page.getByTestId("vibrate-on").isChecked(), "Sound and Vibrate should default on");
+    await snd.uncheck();
+    assert(await page.evaluate(() => localStorage.getItem("rm_sound_on")) === "0", "Sound off not saved");
+    await snd.check();
   },
 
   // Task 76: tic-tac-toe in a chat. Demo bot game through the UI (invite, accept, play to the end,
@@ -1207,6 +1246,9 @@ const suites = {
     await page.getByTestId("game-cell-0").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=game-cell-0]")?.dataset.mark === "X", null, { timeout: 5000 });
     await page.waitForFunction(() => [...document.querySelectorAll("[data-testid^=game-cell-]")].filter((b) => b.dataset.mark === "O").length === 1, null, { timeout: 5000 });
+    // Task 94: the opponent's move plays the sound once; my own move does not.
+    { const fb = await page.evaluate(() => (window.__rmFeedback || []).filter((x) => x.kind === "move").length);
+      assert(fb === 1, `opponent move should play one sound, my move none (${fb})`); }
     await page.reload();
     await page.getByTestId("game-board").waitFor({ timeout: 15000 });
     assert(await page.getByTestId("game-cell-0").getAttribute("data-mark") === "X", "game not kept after leaving and returning");
@@ -2409,7 +2451,7 @@ const suites = {
     assert(!/don't take part in legal complaints/i.test(terms), "terms must not claim no legal complaints");
     await page.goto(`${BASE}/privacy`);
     const priv = await page.getByTestId("legal-privacy").innerText();
-    for (const t of ["Firestore", "about 1 km", "OpenStreetMap", "Google Play Billing", "mirrored to Firestore", "Chats and calls", "Grievance officer"])
+    for (const t of ["Firestore", "about 1 km", "OpenStreetMap", "Google Play Billing", "mirrored to Firestore", "Chats and calls", "Grievance officer", "metered.ca", "Play Install Referrer", "deleted when the game is closed", "No photo is uploaded", "Show my other photos", "within 30 days", "CSAE", "18 or over"])
       assert(priv.includes(t), `privacy page missing: ${t}`);
     await page.goto(`${BASE}/fair-use`);
     const fair = await page.getByTestId("legal-fair-use").innerText();
@@ -2462,6 +2504,8 @@ const suites = {
     const chk = spawnSync(process.execPath, ["--experimental-strip-types", path.resolve("scripts/legal-pages.mjs"), "--check"], { encoding: "utf8" });
     assert(chk.status === 0, `hosting legal pages out of date: ${chk.stderr}`);
     for (const f of ["terms", "privacy", "fair-use"]) assert(fs.readFileSync(path.resolve(`hosting/${f}/index.html`), "utf8").includes("Grievance officer"), `hosting/${f} missing grievance`);
+    { const wp = fs.readFileSync(path.resolve("hosting/privacy/wordpress.html"), "utf8");
+      assert(!/<(html|nav|body|a )/i.test(wp) && wp.includes("Child safety"), "hosting/privacy/wordpress.html should be the policy body only"); }
     const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
     assert(rules.includes("match /agreements/{userId}/events/{eventId}"), "rules: agreements missing");
   },
