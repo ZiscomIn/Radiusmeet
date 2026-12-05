@@ -14,6 +14,7 @@ import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ChatsRouteImport } from './routes/chats'
 import { Route as DiscoverRouteImport } from './routes/discover'
 import { Route as FairUseRouteImport } from './routes/fair-use'
+import { Route as GiftDemoRouteImport } from './routes/gift-demo'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MeRouteImport } from './routes/me'
 import { Route as PrivacyRouteImport } from './routes/privacy'
@@ -49,6 +50,11 @@ const DiscoverRoute = DiscoverRouteImport.update({
 const FairUseRoute = FairUseRouteImport.update({
   id: '/fair-use',
   path: '/fair-use',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GiftDemoRoute = GiftDemoRouteImport.update({
+  id: '/gift-demo',
+  path: '/gift-demo',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -113,6 +119,7 @@ export interface FileRoutesByFullPath {
   '/chats': typeof ChatsRouteWithChildren
   '/discover': typeof DiscoverRoute
   '/fair-use': typeof FairUseRoute
+  '/gift-demo': typeof GiftDemoRoute
   '/login': typeof LoginRoute
   '/me': typeof MeRoute
   '/privacy': typeof PrivacyRoute
@@ -130,6 +137,7 @@ export interface FileRoutesByTo {
   '/admin': typeof AdminRoute
   '/discover': typeof DiscoverRoute
   '/fair-use': typeof FairUseRoute
+  '/gift-demo': typeof GiftDemoRoute
   '/login': typeof LoginRoute
   '/me': typeof MeRoute
   '/privacy': typeof PrivacyRoute
@@ -149,6 +157,7 @@ export interface FileRoutesById {
   '/chats': typeof ChatsRouteWithChildren
   '/discover': typeof DiscoverRoute
   '/fair-use': typeof FairUseRoute
+  '/gift-demo': typeof GiftDemoRoute
   '/login': typeof LoginRoute
   '/me': typeof MeRoute
   '/privacy': typeof PrivacyRoute
@@ -169,6 +178,7 @@ export interface FileRouteTypes {
     | '/chats'
     | '/discover'
     | '/fair-use'
+    | '/gift-demo'
     | '/login'
     | '/me'
     | '/privacy'
@@ -186,6 +196,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/discover'
     | '/fair-use'
+    | '/gift-demo'
     | '/login'
     | '/me'
     | '/privacy'
@@ -204,6 +215,7 @@ export interface FileRouteTypes {
     | '/chats'
     | '/discover'
     | '/fair-use'
+    | '/gift-demo'
     | '/login'
     | '/me'
     | '/privacy'
@@ -223,6 +235,7 @@ export interface RootRouteChildren {
   ChatsRoute: typeof ChatsRouteWithChildren
   DiscoverRoute: typeof DiscoverRoute
   FairUseRoute: typeof FairUseRoute
+  GiftDemoRoute: typeof GiftDemoRoute
   LoginRoute: typeof LoginRoute
   MeRoute: typeof MeRoute
   PrivacyRoute: typeof PrivacyRoute
@@ -269,6 +282,13 @@ declare module '@tanstack/react-router' {
       path: '/fair-use'
       fullPath: '/fair-use'
       preLoaderRoute: typeof FairUseRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/gift-demo': {
+      id: '/gift-demo'
+      path: '/gift-demo'
+      fullPath: '/gift-demo'
+      preLoaderRoute: typeof GiftDemoRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -369,6 +389,7 @@ const rootRouteChildren: RootRouteChildren = {
   ChatsRoute: ChatsRouteWithChildren,
   DiscoverRoute: DiscoverRoute,
   FairUseRoute: FairUseRoute,
+  GiftDemoRoute: GiftDemoRoute,
   LoginRoute: LoginRoute,
   MeRoute: MeRoute,
   PrivacyRoute: PrivacyRoute,
