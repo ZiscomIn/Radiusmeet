@@ -1423,7 +1423,8 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
   const seed = hashOf(normalizeArea(myArea) || "x");
   const pool = DUMMY_PROFILES.filter((s) => genderMatches(s.gender));
   const shuffled = [...pool].sort((a, b) => ((hashOf(a.id) + seed) % 997) - ((hashOf(b.id) + seed) % 997) || a.id.localeCompare(b.id));
-  const DEMO_TARGET = 10;
+  // BUG-077: fewer demos at a smaller radius (2 km 3, 5 km 4, 10 km 6, 20 km 8, 50 km+ / wide 10).
+  const DEMO_TARGET = typeof radius !== "number" ? 10 : radius <= 2 ? 3 : radius <= 5 ? 4 : radius <= 10 ? 6 : radius <= 20 ? 8 : 10;
   const demoWanted = members.length >= FEW_PEOPLE ? 0 : Math.max(0, DEMO_TARGET - members.length);
   // Spread evenly from near to the edge of the radius, with a little stable jitter.
   const demoKm = (id: string, k: number) => {

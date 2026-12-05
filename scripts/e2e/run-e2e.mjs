@@ -1137,7 +1137,8 @@ const suites = {
     await page.goto(`${BASE}/discover`);
     await page.getByTestId("location-ask").waitFor({ timeout: 15000 });
     await page.waitForLoadState("networkidle").catch(() => {});
-    assert(/rounded ~1 km/.test(await page.getByTestId("location-ask").innerText()), "location ask has no reason");
+    await page.getByTestId("location-ask").locator("summary", { hasText: "Why?" }).click();
+    assert(/rounded ~1 km/.test(await page.getByTestId("location-ask").textContent()), "location ask has no reason");
     await page.getByRole("button", { name: "Allow location" }).click();
     await page.getByTestId("location-ask").waitFor({ state: "detached", timeout: 15000 });
     const after = await inApp(page, async ({ store }) => {
@@ -2255,7 +2256,14 @@ const suites = {
       const d = await api.listDiscover({ data: { radius: 20 } });
       return { n: d.people.length, demos: d.people.filter((p) => p.demo).length, kms: d.people.filter((p) => p.demo).map((p) => p.distanceKm), names: new Set(d.people.map((p) => p.name)).size };
     });
-    assert(r20.demos >= 8 && r20.demos <= 12 && r20.names === r20.n, `20 km should show 8-12 varied demos: ${JSON.stringify(r20)}`);
+    // BUG-077: demo count scales with radius (20 km fills to 8 profiles, 2 km to 3).
+    assert(r20.n === 8 && r20.demos >= 6 && r20.kms.every((k) => k <= 20) && r20.names === r20.n, `20 km should show 8 varied profiles: ${JSON.stringify(r20)}`);
+    const r2 = await inApp(page, async ({ api }) => {
+      const d = await api.listDiscover({ data: { radius: 2 } });
+      return { n: d.people.length, kms: d.people.filter((p) => p.demo).map((p) => p.distanceKm) };
+    });
+    assert(r2.n <= 3 && r2.kms.length >= 1 && r2.kms.every((k) => k <= 2), `2 km should show 2-3 profiles inside 2 km: ${JSON.stringify(r2)}`);
+    await inApp(page, async ({ api }) => api.setDiscoverRadius({ data: { radius: 20 } }));
     assert(r20.kms.every((k) => k != null && k <= 20), `demos must sit inside the radius: ${r20.kms}`);
     await page.goto(`${BASE}/discover`);
     await page.getByTestId("discover-counter").waitFor({ timeout: 15000 });

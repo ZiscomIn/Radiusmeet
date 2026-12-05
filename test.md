@@ -260,7 +260,6 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
-
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -270,6 +269,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-077** (fixed 2026-12-05) Demo count now scales with radius (2 km 3, 5 km 4, 10 km 6, 20 km 8, 50 km+ 10), placed inside the radius; radius e2e opens "Why?" before checking the reason.
 - [x] **BUG-076** (fixed 2026-12-05) Distance chips get a right-edge fade mask (`.chip-scroll`) and hidden scrollbar.
 - [x] **BUG-075** (fixed 2026-12-05) Legal pages: glass "← Back" button + RadiusMeet brand, sections as cards, version shown once (dropped from the first Terms sentence).
 - [x] **BUG-074** (fixed 2026-12-05) Admin: "← You" glass back chip; grant buttons in one 3-column row; all admin sections are cards.
