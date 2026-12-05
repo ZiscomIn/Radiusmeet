@@ -89,13 +89,6 @@ export const TERMS: LegalDoc = {
         "The app is provided as it is; it may sometimes be unavailable, and features may change.",
       ],
     },
-    {
-      h: "Disputes",
-      p: [
-        "These terms are governed by the laws of India. Please use the in-app \"Report a problem\" form first. A dispute that can't be settled that way goes to arbitration under the Arbitration and Conciliation Act, 1996, with one arbitrator, in English, seated in India. " +
-          "Subject to that, the courts of India have jurisdiction.",
-      ],
-    },
     grievance,
     {
       h: "Changes",

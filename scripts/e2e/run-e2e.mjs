@@ -2036,9 +2036,9 @@ const suites = {
     await page.getByTestId("legal-links").getByRole("link", { name: "Terms of Service" }).click();
     await page.getByTestId("legal-terms").waitFor({ timeout: 15000 });
     const terms = await page.getByTestId("legal-terms").innerText();
-    for (const t of [CLAUSE, SUB, "Grievance officer", "within 15 days", "laws of India", "last 3 months", "Arbitration", "forfeited", "Grievance Officer, RadiusMeet", "Report a problem"])
+    for (const t of [CLAUSE, SUB, "Grievance officer", "within 15 days", "last 3 months", "forfeited", "Grievance Officer, RadiusMeet", "Report a problem"])
       assert(terms.includes(t), `terms page missing: ${t}`);
-    for (const t of ["OWNER TO FILL", "Email:", "seated in ["])
+    for (const t of ["OWNER TO FILL", "Email:", "seated in [", "Arbitration", "courts of India"])
       assert(!terms.includes(t), `terms page still has: ${t}`);
     assert(!/don't take part in legal complaints/i.test(terms), "terms must not claim no legal complaints");
     await page.goto(`${BASE}/privacy`);
