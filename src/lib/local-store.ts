@@ -1442,6 +1442,9 @@ export function applyRemoteConversation(
 }
 
 /** Merge Firestore messages into a local chat (BUG-017). Returns how many were new. */
+/** Task 91: payload marking the free "invited you to play" chat line. */
+export const GAME_INVITE_PAYLOAD = "game:ttt";
+
 export function mergeRemoteMessages(
   conversationId: string,
   rows: Array<{ remoteId: string; mine: boolean; body: string; kind: MessageKind; payload?: string; createdAt: string }>,
@@ -1454,12 +1457,15 @@ export function mergeRemoteMessages(
   for (const r of rows) {
     if (seen.has(r.remoteId)) continue;
     seen.add(r.remoteId);
-    const peerCount = s.messages.filter((m) => m.conversationId === conversationId && m.sender === "peer").length;
+    // Free game-invite lines (Task 91) never count against free reads.
+    const peerCount = s.messages.filter(
+      (m) => m.conversationId === conversationId && m.sender === "peer" && m.payload !== GAME_INVITE_PAYLOAD,
+    ).length;
     // Text from the peer follows the paywall (free reads first); received gifts always show.
     const me = s.sessionUserId!;
     const paid = ensureWallet(s, me).hasPlan || Boolean(s.profiles[me]?.isAdmin);
     const locked =
-      !r.mine && r.kind === "text" && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
+      !r.mine && r.kind === "text" && r.payload !== GAME_INVITE_PAYLOAD && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
     s.messages.push({
       id: s.messageSeq++,
       conversationId,

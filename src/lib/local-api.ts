@@ -98,6 +98,7 @@ import {
   adminSetStar,
   adminReviewSelfie,
   findUserIdByEmail,
+  GAME_INVITE_PAYLOAD,
 } from "@/lib/local-store";
 import { batch3Remote, type RemoteEarning } from "@/lib/batch3-remote";
 import { realCallUid } from "@/lib/webrtc";
@@ -1712,6 +1713,27 @@ export async function sendMessage(args: { data: { conversationId: string; body: 
     willReply: Boolean(willReply),
     freeSendsLeft: spend.freeLeft,
   };
+}
+
+/** Task 91: free chat line when a tic-tac-toe invite is sent (no credits, no free-message count, never locked). */
+export async function sendGameInviteLine(args: { data: { conversationId: string } }) {
+  if (await isConversationBlocked(args.data.conversationId)) return { ok: false as const };
+  const body = "🎮 invited you to play";
+  let remoteId: string | null = null;
+  try {
+    remoteId = await deliverRemote(args.data.conversationId, { body, kind: "text", payload: GAME_INVITE_PAYLOAD });
+  } catch (e) {
+    console.warn("game invite line not delivered", e);
+  }
+  appendMessage(args.data.conversationId, {
+    sender: "me",
+    body,
+    kind: "text",
+    payload: GAME_INVITE_PAYLOAD,
+    locked: false,
+    ...(remoteId ? { remoteId } : {}),
+  });
+  return { ok: true as const };
 }
 
 // ---------- live sync for real members (BUG-017) ----------

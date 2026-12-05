@@ -19,6 +19,7 @@ import {
   sendGiftTokens,
   badgeChip,
   sendMessage,
+  sendGameInviteLine,
   startAudio,
   startVideo,
   unlockChatMessage,
@@ -484,7 +485,11 @@ function Thread() {
           aria-label="Play tic-tac-toe"
           className="rounded-full border border-border px-3 text-sm"
           disabled={isBlocked || !ttt.ready || ttt.busy}
-          onClick={() => void ttt.invite()}
+          onClick={() =>
+            void ttt.invite().then(() =>
+              sendGameInviteLine({ data: { conversationId: id } }).then(() => qc.invalidateQueries({ queryKey: ["chat", id] })),
+            )
+          }
         >
           🎮
         </button>

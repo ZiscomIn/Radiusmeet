@@ -948,8 +948,11 @@ const suites = {
     await page.goto(`${BASE}/chats/${conversationId}`);
     await page.getByTestId("game-start").waitFor({ timeout: 15000 });
     await page.waitForFunction(() => !document.querySelector("[data-testid=game-start]")?.disabled, null, { timeout: 10000 });
+    const freeBefore = await inApp(page, async ({ api, arg }) => (await api.getChat({ data: { conversationId: arg } })).wallet.free_sends_left, conversationId);
     await page.getByTestId("game-start").click();
-    await page.getByTestId("game-waiting").waitFor({ timeout: 5000 });
+    await page.getByText("🎮 invited you to play").first().waitFor({ timeout: 10000 });
+    { const freeAfter = await inApp(page, async ({ api, arg }) => (await api.getChat({ data: { conversationId: arg } })).wallet.free_sends_left, conversationId);
+      assert(freeAfter === freeBefore, `invite chat line must be free (${freeBefore} -> ${freeAfter})`); }
     await page.getByTestId("game-board").waitFor({ timeout: 10000 });
     { const nm = await page.getByTestId("game-peer-name").innerText(); assert(nm.includes(peer.display_name), `board should show the opponent name (${nm})`); }
     assert(await page.getByPlaceholder("Message").isVisible(), "chat strip must stay visible under the board");
