@@ -1080,7 +1080,7 @@ const suites = {
     assert(r.r10.people.every((p) => p.distanceLabel == null || /^(Under 2 km away|About \d+ km away)$/.test(p.distanceLabel)), "distance label not rounded");
     assert(r.r10.people.every((p) => p.distanceKm == null || p.distanceKm <= 10), "someone beyond 10 km in a 10 km search");
     assert(!r.r2.ids.includes(r.ids.w5), "2 km search includes someone ~5 km away");
-    assert(r.r2.suggestWiden === r.r2.n < 5, "Widen to 50 km offer wrong");
+    assert(r.r2.suggestWiden === (r.r2.people.filter((p) => !p.demo).length < 5), "Widen to 50 km offer wrong");
     assert(r.country.ids.includes(r.ids.w3) && !r.country.ids.includes(r.ids.w4), "My country scope wrong");
     assert(!r.worldLocked.ok && r.worldAsFree.radius === "country", "Worldwide should need Silver");
     assert(!r.travelLocked.ok, "travel mode should need Silver");
@@ -2232,7 +2232,32 @@ const suites = {
       return { ids: d.people.map((p) => p.id), samples: d.people.filter((p) => p.kind === "sample").length, demoCount: d.demoCount };
     });
     assert(h.ids.includes(w), "the real member should be in Discover");
-    assert(h.samples === 0 && h.demoCount === 0, "demo profiles must be hidden when a real person is in the search");
+    // Task 101: few real members -> they come first, then demo profiles fill up to ~10.
+    assert(h.ids[0] === w, "the real member should be listed before demo profiles");
+    assert(h.samples === h.demoCount && h.ids.length >= 8 && h.ids.length <= 12, `few members: demos should fill to ~10 (got ${h.ids.length})`);
+    // Task 101: 8-12 varied demos inside a 20 km radius; swipe / arrows / counter.
+    await freshUser(page, { email: "demoS@t.io", seeking: "women" });
+    const r20 = await inApp(page, async ({ api }) => {
+      api.setDiscoverRadius({ data: { radius: 20 } });
+      const d = await api.listDiscover({ data: { radius: 20 } });
+      return { n: d.people.length, demos: d.people.filter((p) => p.demo).length, kms: d.people.filter((p) => p.demo).map((p) => p.distanceKm), names: new Set(d.people.map((p) => p.name)).size };
+    });
+    assert(r20.demos >= 8 && r20.demos <= 12 && r20.names === r20.n, `20 km should show 8-12 varied demos: ${JSON.stringify(r20)}`);
+    assert(r20.kms.every((k) => k != null && k <= 20), `demos must sit inside the radius: ${r20.kms}`);
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("discover-counter").waitFor({ timeout: 15000 });
+    const counter = () => page.getByTestId("discover-counter").innerText();
+    assert(/^1 \/ \d+$/.test((await counter()).trim()), `counter wrong: ${await counter()}`);
+    await page.getByTestId("discover-next").click();
+    assert((await counter()).trim().startsWith("2 /"), "next arrow should move to card 2");
+    await page.getByTestId("discover-prev").click();
+    assert((await counter()).trim().startsWith("1 /"), "prev arrow should move back to card 1");
+    const box = await page.getByTestId("discover-swipe").boundingBox();
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+    assert((await counter()).trim().startsWith("2 /"), "swiping left should move to the next card");
   },
 
   // Task 50: one-time welcome, Founding member badge and free credits for the first members

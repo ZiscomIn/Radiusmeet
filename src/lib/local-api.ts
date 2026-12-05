@@ -1368,23 +1368,29 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     });
   }
 
-  // --- Demo (sample) profiles, each at a stable fake distance (task 50) ---
-  // Clearly labelled "Demo profile", never shown as online, and left out as soon as any real
-  // person is in this search.
+  // --- Demo (sample) profiles, each at a stable fake distance (task 50, task 101) ---
+  // Clearly labelled "Demo profile", never shown as online. Shown after real members while few
+  // real people are in this search, so Discover holds about 10 profiles. Task 101: placed inside
+  // the chosen radius around the user's approximate area (they used to be filtered out by fake
+  // distances up to 150 km, leaving only 1 at 20 km).
   const members = [...live, ...localOthers];
-  const seed = normalizeArea(myArea)
-    .split("")
-    .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const hashOf = (str: string) => str.split("").reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 100003, 7);
+  const seed = hashOf(normalizeArea(myArea) || "x");
   const pool = DUMMY_PROFILES.filter((s) => genderMatches(s.gender));
-  const shuffled = [...pool].sort((a, b) => {
-    const ha = (a.id.charCodeAt(2) * 17 + seed) % 997;
-    const hb = (b.id.charCodeAt(2) * 17 + seed) % 997;
-    return ha - hb;
-  });
-  const samples: Person[] = (members.length > 0 ? [] : shuffled)
-    .slice(0, 20)
-    .map((s) => ({ s, km: sampleDistanceKm(s.id) }))
-    .filter(({ km }) => typeof radius !== "number" || km <= radius)
+  const shuffled = [...pool].sort((a, b) => ((hashOf(a.id) + seed) % 997) - ((hashOf(b.id) + seed) % 997) || a.id.localeCompare(b.id));
+  const DEMO_TARGET = 10;
+  const demoWanted = members.length >= FEW_PEOPLE ? 0 : Math.max(0, DEMO_TARGET - members.length);
+  // Spread evenly from near to the edge of the radius, with a little stable jitter.
+  const demoKm = (id: string, k: number) => {
+    if (typeof radius !== "number") return sampleDistanceKm(id);
+    const jitter = (((hashOf(id) + seed) % 21) - 10) / 100; // +-0.1 step
+    const frac = Math.min(0.95, Math.max(0.04, (k + 0.5 + jitter) / Math.max(1, demoWanted)));
+    return Math.max(0.5, Math.round(radius * frac * 10) / 10);
+  };
+  const samples: Person[] = shuffled
+    .slice(0, demoWanted)
+    .map((s, k) => ({ s, km: demoKm(s.id, k) }))
+    .sort((a, b) => a.km - b.km)
     .map(({ s, km }) => ({
       id: s.id,
       kind: "sample" as const,
@@ -1427,7 +1433,7 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     canWorldwide,
     searchFrom: (me.searchFrom === "home" && me.homeGeohash ? "home" : "current") as "current" | "home",
     // Few people nearby: offer "Widen to 50 km?".
-    suggestWiden: typeof radius === "number" && radius < WIDEN_TO_KM && people.length < FEW_PEOPLE,
+    suggestWiden: typeof radius === "number" && radius < WIDEN_TO_KM && members.length < FEW_PEOPLE,
     country: myCountry,
   };
 }

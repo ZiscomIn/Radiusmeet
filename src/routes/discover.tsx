@@ -92,7 +92,26 @@ function Discover() {
     },
   });
   const people = q.data?.people ?? [];
-  const person = people[i];
+  const idx = people.length ? i % people.length : 0;
+  const person = people[idx];
+  // Task 101: swipe left/right (touch + mouse) or the arrow buttons to move between cards.
+  const go = (d: number) => setI((n) => (people.length ? (((n % people.length) + d) % people.length + people.length) % people.length : 0));
+  const [dragX, setDragX] = useState(0);
+  const [dragStart, setDragStart] = useState<number | null>(null);
+  function onPointerDown(e: React.PointerEvent) {
+    setDragStart(e.clientX);
+    setDragX(0);
+  }
+  function onPointerMove(e: React.PointerEvent) {
+    if (dragStart != null) setDragX(e.clientX - dragStart);
+  }
+  function onPointerEnd() {
+    if (dragStart == null) return;
+    if (dragX <= -50) go(1);
+    else if (dragX >= 50) go(-1);
+    setDragStart(null);
+    setDragX(0);
+  }
   const area = q.data?.area ?? "";
   const radius = q.data?.radius ?? 20;
   const radiusText =
@@ -210,8 +229,20 @@ function Discover() {
       ) : null}
 
       {person ? (
-        <article className="mt-4 overflow-hidden rounded-[2rem] border border-border bg-surface">
-          <div className="relative h-72 max-h-[50vh]">
+        <article
+          data-testid="discover-card"
+          className="relative mt-4 overflow-hidden rounded-[2rem] border border-border bg-surface"
+          style={{ transform: dragX ? `translateX(${dragX}px) rotate(${dragX / 40}deg)` : undefined, transition: dragStart == null ? "transform 0.2s" : "none" }}
+        >
+          <div
+            data-testid="discover-swipe"
+            className="relative h-72 max-h-[50vh] cursor-grab touch-pan-y select-none"
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerEnd}
+            onPointerCancel={onPointerEnd}
+            onPointerLeave={onPointerEnd}
+          >
             <Portrait name={person.name} photo={person.photo} hue={person.hue} />
             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg to-transparent p-5">
               <div className="mb-1 flex items-center gap-2">
@@ -280,11 +311,33 @@ function Discover() {
               )}
             </div>
           </div>
+          {people.length > 1 ? (
+            <>
+              <button
+                type="button"
+                aria-label="Previous profile"
+                data-testid="discover-prev"
+                className="absolute top-32 left-2 z-10 rounded-full bg-bg/70 px-3 py-1 text-2xl text-fg"
+                onClick={() => go(-1)}
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                aria-label="Next profile"
+                data-testid="discover-next"
+                className="absolute top-32 right-2 z-10 rounded-full bg-bg/70 px-3 py-1 text-2xl text-fg"
+                onClick={() => go(1)}
+              >
+                ›
+              </button>
+            </>
+          ) : null}
           <p className="p-5 text-muted">{maskText(person.bio).text}</p>
           <div className="flex gap-3 px-5 pb-5">
             <button
               className="flex-1 rounded-full border border-border py-3"
-              onClick={() => setI((n) => (n + 1) % people.length)}
+              onClick={() => go(1)}
             >
               Next
             </button>
@@ -299,9 +352,18 @@ function Discover() {
         </article>
       ) : null}
       {people.length > 1 ? (
-        <p className="mt-3 text-center text-xs text-muted">
-          {i + 1} of {people.length} around you
-        </p>
+        <div className="mt-3 text-center text-xs text-muted">
+          <p data-testid="discover-counter">
+            {idx + 1} / {people.length}
+          </p>
+          {people.length <= 15 ? (
+            <div className="mt-1 flex justify-center gap-1" aria-hidden>
+              {people.map((p, n) => (
+                <span key={p.id} className={`h-1.5 w-1.5 rounded-full ${n === idx ? "bg-gold" : "bg-muted/40"}`} />
+              ))}
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
