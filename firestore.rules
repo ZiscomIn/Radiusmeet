@@ -327,6 +327,81 @@ service cloud.firestore {
       }
     }
 
+    // Task 76: free tic-tac-toe in a chat. games/{uidA_uidB} (sorted pair). Only the two players
+    // read/write; invites last 10 min; a move = exactly one empty cell gets the mover's mark, on
+    // their turn, and status/winner must match the board. Deleted (with its moves) when closed.
+    match /games/{gameId} {
+      function ttLine(b, m) {
+        return (b[0] == m && b[1] == m && b[2] == m) || (b[3] == m && b[4] == m && b[5] == m)
+          || (b[6] == m && b[7] == m && b[8] == m) || (b[0] == m && b[3] == m && b[6] == m)
+          || (b[1] == m && b[4] == m && b[7] == m) || (b[2] == m && b[5] == m && b[8] == m)
+          || (b[0] == m && b[4] == m && b[8] == m) || (b[2] == m && b[4] == m && b[6] == m);
+      }
+      function ttPlayer() { return signedIn() && request.auth.uid in resource.data.players; }
+      function ttFresh(d) {
+        return d.keys().hasOnly(['players', 'inviter', 'status', 'invitedAt', 'board', 'cell', 'turn', 'winner', 'moves', 'presence', 'updatedAt'])
+          && d.players is list && d.players.size() == 2 && d.players[0] < d.players[1]
+          && gameId == d.players[0] + '_' + d.players[1]
+          && request.auth.uid in d.players
+          && d.inviter == request.auth.uid && d.turn == request.auth.uid
+          && d.status == 'invited' && d.winner == null && d.moves == 0 && d.cell == -1
+          && d.board == ['', '', '', '', '', '', '', '', '']
+          && d.invitedAt is int && d.invitedAt > request.time.toMillis() - 300000
+          && d.invitedAt < request.time.toMillis() + 300000
+          && d.presence is map && d.updatedAt is int
+          && notBlockedPair(d.players);
+      }
+      function ttExpired(d) { return d.status == 'invited' && request.time.toMillis() - d.invitedAt >= 600000; }
+      function ttChanged() { return request.resource.data.diff(resource.data).affectedKeys(); }
+      function ttMove() {
+        let o = resource.data;
+        let n = request.resource.data;
+        let me = request.auth.uid;
+        let mark = o.inviter == me ? 'X' : 'O';
+        let c = n.cell;
+        return o.status == 'playing' && o.turn == me
+          && ttChanged().hasOnly(['board', 'cell', 'turn', 'status', 'winner', 'moves', 'presence', 'updatedAt'])
+          && n.players == o.players && n.inviter == o.inviter
+          && c is int && c >= 0 && c <= 8 && o.board[c] == '' && n.board[c] == mark
+          && n.board.size() == 9
+          && (c == 0 || n.board[0] == o.board[0]) && (c == 1 || n.board[1] == o.board[1])
+          && (c == 2 || n.board[2] == o.board[2]) && (c == 3 || n.board[3] == o.board[3])
+          && (c == 4 || n.board[4] == o.board[4]) && (c == 5 || n.board[5] == o.board[5])
+          && (c == 6 || n.board[6] == o.board[6]) && (c == 7 || n.board[7] == o.board[7])
+          && (c == 8 || n.board[8] == o.board[8])
+          && n.moves == o.moves + 1
+          && n.turn == (o.players[0] == me ? o.players[1] : o.players[0])
+          && (ttLine(n.board, mark)
+              ? (n.status == 'won' && n.winner == me)
+              : (n.winner == null && n.status == (('' in n.board) ? 'playing' : 'draw')))
+          && (!('presence' in ttChanged()) || n.presence.diff(o.presence).affectedKeys().hasOnly([me]));
+      }
+      allow read: if signedIn() && (resource == null
+        ? request.auth.uid in gameId.split('_')
+        : request.auth.uid in resource.data.players);
+      allow create: if ttFresh(request.resource.data);
+      allow update: if ttPlayer() && (
+        // New invite / rematch after a finished, declined or expired one.
+        ((resource.data.status in ['won', 'draw', 'declined'] || ttExpired(resource.data))
+          && ttFresh(request.resource.data))
+        // Accept: only the invited player, within 10 minutes.
+        || (resource.data.status == 'invited' && !ttExpired(resource.data)
+          && request.auth.uid != resource.data.inviter
+          && request.resource.data.status == 'playing'
+          && ttChanged().hasOnly(['status', 'presence', 'updatedAt'])
+          && request.resource.data.presence.diff(resource.data.presence).affectedKeys().hasOnly([request.auth.uid]))
+        // Not now (invitee) / cancel (inviter).
+        || (resource.data.status == 'invited' && request.resource.data.status == 'declined'
+          && ttChanged().hasOnly(['status', 'updatedAt']))
+        // A move.
+        || ttMove()
+        // My own playing / paused status.
+        || (ttChanged().hasOnly(['presence'])
+          && request.resource.data.presence.diff(resource.data.presence).affectedKeys().hasOnly([request.auth.uid]))
+      );
+      allow delete: if ttPlayer();
+    }
+
     // Task 50: the first 500 members (server-side count on the free plan). meta/founding.count only
     // grows by one, in the same write as the new member's own foundingMembers/{uid} row, whose
     // number must be the new count. Nobody can take two places, edit or delete one.

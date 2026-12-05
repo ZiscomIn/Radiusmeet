@@ -580,3 +580,73 @@ describe("everything else is closed", () => {
     await assertFails(getDoc(doc(db(A, { admin: true }), "anything", "x")));
   });
 });
+
+describe("task 76: tic-tac-toe games", () => {
+  const E = ["", "", "", "", "", "", "", "", ""];
+  const invite = (by, extra = {}) => ({
+    players: PAIR, inviter: by, status: "invited", invitedAt: Date.now(), board: E, cell: -1,
+    turn: by, winner: null, moves: 0, presence: { [by]: { s: "playing", at: Date.now() } }, updatedAt: Date.now(), ...extra,
+  });
+  const g = (uid) => doc(db(uid), "games", CONV);
+  const playing = (board, turn, moves) => seed((f) => setDoc(doc(f, "games", CONV), { ...invite(A), status: "playing", board, turn, moves }));
+  const move = (uid, board, cell, extra = {}) =>
+    updateDoc(g(uid), { board, cell, turn: uid === A ? B : A, moves: board.filter((c) => c).length, status: "playing", winner: null, updatedAt: Date.now(), ...extra });
+
+  test("invite: only a player, sorted id, fresh board; outsiders can't read", async () => {
+    await assertFails(setDoc(doc(db(C), "games", CONV), invite(C)));
+    await assertFails(setDoc(g(A), invite(A, { board: ["X", "", "", "", "", "", "", "", ""] })));
+    await assertFails(setDoc(g(A), invite(B)));
+    await assertFails(setDoc(g(A), invite(A, { invitedAt: Date.now() - 3600_000 })));
+    await assertSucceeds(setDoc(g(A), invite(A)));
+    await assertSucceeds(getDoc(g(B)));
+    await assertFails(getDoc(doc(db(C), "games", CONV)));
+  });
+  test("blocked pair can't invite", async () => {
+    await seed((f) => setDoc(doc(f, "blocks", B, "blocked", A), { at: 1 }));
+    await assertFails(setDoc(g(A), invite(A)));
+  });
+  test("accept only by the invitee within 10 min; decline", async () => {
+    await seed((f) => setDoc(doc(f, "games", CONV), invite(A)));
+    await assertFails(updateDoc(g(A), { status: "playing" }));
+    await assertFails(updateDoc(g(B), { status: "playing", turn: B }));
+    await assertSucceeds(updateDoc(g(B), { status: "playing", [`presence.${B}`]: { s: "playing", at: Date.now() } }));
+    await seed((f) => setDoc(doc(f, "games", CONV), invite(A, { invitedAt: Date.now() - 11 * 60_000 })));
+    await assertFails(updateDoc(g(B), { status: "playing" }));
+    await seed((f) => setDoc(doc(f, "games", CONV), invite(A)));
+    await assertSucceeds(updateDoc(g(B), { status: "declined", updatedAt: Date.now() }));
+  });
+  test("moves: own turn, empty cell, own mark, one cell only", async () => {
+    await playing(E, A, 0);
+    await assertFails(move(B, ["", "", "", "", "O", "", "", "", ""], 4)); // not B's turn
+    await assertFails(move(A, ["", "", "", "", "O", "", "", "", ""], 4)); // wrong mark
+    await assertFails(move(A, ["X", "", "", "", "X", "", "", "", ""], 4)); // two cells
+    await assertFails(move(A, ["", "", "", "", "X", "", "", "", ""], 9));
+    await assertFails(move(A, ["", "", "", "", "X", "", "", "", ""], 4, { turn: A }));
+    await assertSucceeds(move(A, ["", "", "", "", "X", "", "", "", ""], 4));
+    await assertFails(move(B, ["", "", "", "", "O", "", "", "", ""], 4)); // taken
+    await assertFails(updateDoc(doc(db(C), "games", CONV), { status: "draw" }));
+  });
+  test("win/draw must match the board", async () => {
+    const pre = ["X", "X", "", "O", "O", "", "", "", ""];
+    const win = ["X", "X", "X", "O", "O", "", "", "", ""];
+    await playing(pre, A, 4);
+    await assertFails(move(A, win, 2)); // claims playing although won
+    await assertFails(move(A, win, 2, { status: "won", winner: B }));
+    await assertSucceeds(move(A, win, 2, { status: "won", winner: A }));
+    await assertFails(move(B, ["X", "X", "X", "O", "O", "O", "", "", ""], 5)); // game over
+    const almost = ["X", "O", "X", "X", "O", "O", "O", "X", ""];
+    await playing(almost, A, 8);
+    await assertFails(move(A, ["X", "O", "X", "X", "O", "O", "O", "X", "X"], 8, { status: "won", winner: A }));
+    await assertSucceeds(move(A, ["X", "O", "X", "X", "O", "O", "O", "X", "X"], 8, { status: "draw" }));
+    // rematch after the end, then delete by a player only
+    await assertSucceeds(setDoc(g(B), invite(B)));
+    await assertFails(deleteDoc(doc(db(C), "games", CONV)));
+    await assertSucceeds(deleteDoc(g(A)));
+  });
+  test("presence: only my own entry; no re-invite over a running game", async () => {
+    await playing(E, A, 0);
+    await assertSucceeds(updateDoc(g(B), { [`presence.${B}`]: { s: "paused", at: Date.now() } }));
+    await assertFails(updateDoc(g(B), { [`presence.${A}`]: { s: "paused", at: Date.now() } }));
+    await assertFails(setDoc(g(B), invite(B)));
+  });
+});

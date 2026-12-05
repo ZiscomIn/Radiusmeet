@@ -6,6 +6,7 @@ import { statusLabel } from "@/lib/presence";
 import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
 import { PeerProfileSheet } from "@/components/peer-profile-sheet";
+import { GameBoard, GameInviteCard, useTicTacToe } from "@/components/tictactoe";
 import { ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, isGift3DId } from "@/lib/economy";
 import { Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
@@ -72,6 +73,8 @@ function Thread() {
     if (last) setPopup(last);
   }, [msgs]);
   const isMemberChat = q.data?.peerKind === "user";
+  // Task 76: free tic-tac-toe in any chat.
+  const ttt = useTicTacToe(q.data?.peerKind, q.data?.peerId);
   // Real members: live Firestore listener for this chat (BUG-017).
   useEffect(() => {
     if (!isMemberChat) return;
@@ -361,6 +364,8 @@ function Thread() {
         ) : null}
       </div>
 
+      <GameInviteCard t={ttt} peer={data.peer} />
+      <GameBoard t={ttt} peer={data.peer} />
       {showGifts ? <PrefetchGift3D /> : null}
       {popup ? <Gift3DPopup key={popup.key} id={popup.gift} onDone={() => setPopup(null)} /> : null}
       {showGifts ? (
@@ -473,6 +478,16 @@ function Thread() {
             🎁
           </button>
         )}
+        <button
+          type="button"
+          data-testid="game-start"
+          aria-label="Play tic-tac-toe"
+          className="rounded-full border border-border px-3 text-sm"
+          disabled={isBlocked || !ttt.ready || ttt.busy}
+          onClick={() => void ttt.invite()}
+        >
+          🎮
+        </button>
         <input
           value={text}
           onChange={(e) => {

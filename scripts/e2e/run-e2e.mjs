@@ -925,6 +925,82 @@ const suites = {
     await page.getByText("ui message e2e").waitFor({ timeout: 10000 });
   },
 
+  // Task 76: tic-tac-toe in a chat. Demo bot game through the UI (invite, accept, play to the end,
+  // auto-save across a reload, close deletes it) + two same-device accounts (invite card, Accept).
+  async tictactoe(page) {
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /games/{gameId}") && rules.includes("ttMove()"), "firestore.rules: games rules missing");
+    const logic = await page.evaluate(async () => {
+      const t = await import("/src/lib/tictactoe.ts");
+      let g = { ...t.newInvite("a", "b"), status: "playing" };
+      const wrongTurn = t.applyMove(g, "b", 0);
+      g = t.applyMove(g, "a", 0);
+      const taken = t.applyMove(g, "b", 0);
+      for (const [u, c] of [["b", 3], ["a", 1], ["b", 4], ["a", 2]]) g = t.applyMove(g, u, c);
+      return { wrongTurn, taken, status: g.status, winner: g.winner, expired: t.isExpired({ ...g, status: "invited", invitedAt: Date.now() - t.INVITE_TTL_MS }) };
+    });
+    assert(logic.wrongTurn === "not_your_turn" && logic.taken === "bad_cell", `move checks ${JSON.stringify(logic)}`);
+    assert(logic.status === "won" && logic.winner === "a" && logic.expired, `win/expiry ${JSON.stringify(logic)}`);
+
+    // Demo profile: the bot accepts and plays.
+    await freshUser(page, { email: "ttt@t.io" });
+    const { conversationId, peer } = await openSampleChat(page);
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    await page.getByTestId("game-start").waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => !document.querySelector("[data-testid=game-start]")?.disabled, null, { timeout: 10000 });
+    await page.getByTestId("game-start").click();
+    await page.getByTestId("game-waiting").waitFor({ timeout: 5000 });
+    await page.getByTestId("game-board").waitFor({ timeout: 10000 });
+    { const nm = await page.getByTestId("game-peer-name").innerText(); assert(nm.includes(peer.display_name), `board should show the opponent name (${nm})`); }
+    assert(await page.getByPlaceholder("Message").isVisible(), "chat strip must stay visible under the board");
+    // First move, then reload: the game is kept.
+    await page.getByTestId("game-cell-0").click();
+    await page.waitForFunction(() => document.querySelector("[data-testid=game-cell-0]")?.dataset.mark === "X", null, { timeout: 5000 });
+    await page.waitForFunction(() => [...document.querySelectorAll("[data-testid^=game-cell-]")].filter((b) => b.dataset.mark === "O").length === 1, null, { timeout: 5000 });
+    await page.reload();
+    await page.getByTestId("game-board").waitFor({ timeout: 15000 });
+    assert(await page.getByTestId("game-cell-0").getAttribute("data-mark") === "X", "game not kept after leaving and returning");
+    assert(await page.getByTestId("game-peer-status").getAttribute("data-state") === "playing", "opponent status should be playing");
+    for (let i = 0; i < 10; i++) {
+      const st = await page.getByTestId("game-board").getAttribute("data-status");
+      if (st !== "playing") break;
+      const free = page.locator("[data-testid^=game-cell-]:not([disabled])");
+      if (await free.count()) await free.first().click();
+      await page.waitForTimeout(1200);
+    }
+    const end = await page.getByTestId("game-board").getAttribute("data-status");
+    assert(end === "won" || end === "draw", `game should end (status ${end})`);
+    await page.screenshot({ path: path.join(OUT, "tictactoe-end.png") });
+    // Rematch: the bot accepts again; then Quit deletes the game.
+    await page.getByTestId("game-rematch").click();
+    await page.waitForFunction(() => document.querySelector("[data-testid=game-board]")?.dataset.status === "playing"
+      && [...document.querySelectorAll("[data-testid^=game-cell-]")].every((b) => !b.dataset.mark), null, { timeout: 10000 });
+    await page.getByTestId("game-quit").click();
+    await page.getByTestId("game-board").waitFor({ state: "detached", timeout: 5000 });
+    const left = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("radiusmeet.games.v1") || "{}")).length);
+    assert(left === 0, "ending the game must delete it and its moves");
+
+    // Two accounts on one device: A invites, B sees the card and accepts.
+    const A = await freshUser(page, { email: "ttta@t.io" });
+    const B = await freshUser(page, { email: "tttb@t.io", gender: "woman" });
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("ttta@t.io", "test1234"); });
+    const convA = await inApp(page, async ({ api, arg }) => (await api.openChat({ data: { peerId: arg, peerKind: "user" } })).conversationId, B);
+    await page.goto(`${BASE}/chats/${convA}`);
+    await page.getByTestId("game-start").waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => !document.querySelector("[data-testid=game-start]")?.disabled, null, { timeout: 10000 });
+    await page.getByTestId("game-start").click();
+    await page.getByTestId("game-waiting").waitFor({ timeout: 5000 });
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("tttb@t.io", "test1234"); });
+    const convB = await inApp(page, async ({ api, arg }) => (await api.openChat({ data: { peerId: arg, peerKind: "user" } })).conversationId, A);
+    await page.goto(`${BASE}/chats/${convB}`);
+    await page.getByTestId("game-invite").waitFor({ timeout: 15000 });
+    assert(/Expires in \d+:\d\d/.test(await page.getByTestId("game-invite").innerText()), "invite should show the 10 min countdown");
+    await page.getByTestId("game-accept").click();
+    await page.getByTestId("game-board").waitFor({ timeout: 5000 });
+    assert(/turn/.test(await page.getByTestId("game-status").innerText()) && await page.getByTestId("game-cell-4").isDisabled(), "inviter moves first; B must wait");
+    await page.screenshot({ path: path.join(OUT, "tictactoe-accept.png") });
+  },
+
   async paywall(page) {
     // Default mode: switch is OFF, text chat is free and unlimited.
     await freshUser(page, { email: "pwoff@t.io" });
