@@ -22,6 +22,9 @@ import {
   setMyStatus,
   syncRemoteEarnings,
   setPhotoShown,
+  setMainPhoto,
+  addMyPhoto,
+  deleteMyPhoto,
 } from "@/lib/local-api";
 import { photoId, type PayoutMethod } from "@/lib/local-store";
 import { SelfieCapture } from "@/components/selfie-capture";
@@ -30,6 +33,19 @@ import { LegalLinks } from "@/components/legal-page";
 import { ownerDetailsMissing } from "@/lib/legal-content";
 import { USER_STATUSES, type UserStatus } from "@/lib/presence";
 import { DeleteAccountBox } from "@/components/delete-account";
+
+/** Task 104: shrink a picked photo like setup does (square JPEG). */
+async function shrinkPhoto(file: File): Promise<string> {
+  const bmp = await createImageBitmap(file);
+  const size = 400;
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const ctx = c.getContext("2d");
+  if (!ctx) throw new Error("Could not read this photo");
+  const scale = Math.max(size / bmp.width, size / bmp.height);
+  ctx.drawImage(bmp, (size - bmp.width * scale) / 2, (size - bmp.height * scale) / 2, bmp.width * scale, bmp.height * scale);
+  return c.toDataURL("image/jpeg", 0.72);
+}
 
 /** Available / Looking to chat / Busy / Away (task 13). Shown to others in Discover and chat. */
 function StatusPicker({ current }: { current: UserStatus | null }) {
@@ -322,6 +338,25 @@ function Me() {
   const [msg, setMsg] = useState<string | null>(null);
   const p = me.data?.profile;
   const w = me.data?.wallet;
+  // Task 104: photo management on the You page.
+  const allPhotos: string[] = p ? (p.photos?.length ? p.photos : p.photo_data ? [p.photo_data] : []) : [];
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoMsg, setPhotoMsg] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  async function photoAction(fn: () => Promise<unknown>) {
+    setPhotoBusy(true);
+    setPhotoMsg(null);
+    try {
+      await fn();
+      setConfirmDel(null);
+    } catch (e) {
+      setPhotoMsg((e as Error).message);
+    } finally {
+      setPhotoBusy(false);
+      await qc.invalidateQueries({ queryKey: ["me"] });
+      void qc.invalidateQueries({ queryKey: ["discover"] });
+    }
+  }
 
   const withdraw = useMutation({
     mutationFn: () => requestWithdraw(),
@@ -337,15 +372,16 @@ function Me() {
       {p ? (
         <div className="mt-6 overflow-hidden rounded-3xl border border-border bg-surface">
           <div className="grid grid-cols-3 gap-1">
-            {(p.photos?.length ? p.photos : p.photo_data ? [p.photo_data] : []).map((src: string, i: number) => {
+            {allPhotos.map((src: string, i: number) => {
               const id = photoId(src);
               const hidden = i > 0 && !(p.shown_photos ?? []).includes(id);
               return (
+                <div key={id + i} className="flex flex-col" data-testid="me-photo-cell">
                 <button
                   type="button"
-                  key={i}
                   className="relative aspect-[3/4] w-full overflow-hidden"
                   data-testid="me-photo"
+                  data-photo-id={id}
                   data-hidden={hidden ? "1" : "0"}
                   disabled={i === 0}
                   aria-label={i === 0 ? "Main photo, always visible" : hidden ? "Hidden photo, tap to show" : "Visible photo, tap to hide"}
@@ -373,14 +409,73 @@ function Me() {
                     </span>
                   ) : null}
                 </button>
+                {i > 0 ? (
+                  confirmDel === id ? (
+                    <div className="flex gap-1 p-1" data-testid="me-photo-confirm">
+                      <button type="button" data-testid="me-photo-delete-yes" disabled={photoBusy} onClick={() => void photoAction(() => deleteMyPhoto({ data: { id } }))} className="flex-1 rounded-full border border-border px-1 py-1 text-[11px] text-primary">
+                        Delete
+                      </button>
+                      <button type="button" data-testid="me-photo-delete-no" onClick={() => setConfirmDel(null)} className="flex-1 rounded-full border border-border px-1 py-1 text-[11px]">
+                        Keep
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex gap-1 p-1">
+                      <button type="button" data-testid="me-photo-main" disabled={photoBusy} onClick={() => void photoAction(() => setMainPhoto({ data: { id } }))} className="flex-1 truncate rounded-full border border-border px-1 py-1 text-[11px]">
+                        Set as main
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="me-photo-delete"
+                        aria-label="Delete photo"
+                        disabled={photoBusy}
+                        onClick={() => {
+                          setPhotoMsg(null);
+                          if (allPhotos.length <= 3) setPhotoMsg("Keep at least 3 photos. Add a new one first.");
+                          else setConfirmDel(id);
+                        }}
+                        className="rounded-full border border-border px-2 py-1 text-[11px]"
+                      >
+                        🗑
+                      </button>
+                    </div>
+                  )
+                ) : null}
+                </div>
               );
             })}
+            {allPhotos.length > 0 && allPhotos.length < 5 ? (
+              <label
+                data-testid="me-photo-add"
+                className="flex aspect-[3/4] w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-border text-xs text-muted hover:border-gold"
+              >
+                <span className="text-2xl">+</span>
+                {photoBusy ? "Checking…" : "Add photo"}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  data-testid="me-photo-input"
+                  disabled={photoBusy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) void photoAction(async () => addMyPhoto({ data: { data: await shrinkPhoto(f) } }));
+                  }}
+                />
+              </label>
+            ) : null}
             {!p.photos?.length && !p.photo_data ? (
               <div className="col-span-3 h-56 w-full">
                 <Portrait name={p.display_name} photo={null} />
               </div>
             ) : null}
           </div>
+          {photoMsg ? (
+            <p data-testid="me-photo-msg" className="border-t border-border px-5 py-2 text-xs text-primary">
+              {photoMsg}
+            </p>
+          ) : null}
           {(p.photos?.length ?? 0) > 1 ? (
             <p className="border-t border-border px-5 py-2 text-xs text-muted">
               Tap a photo to hide or show it. Hidden photos can still be shared with one person from their chat profile.

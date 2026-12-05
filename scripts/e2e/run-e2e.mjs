@@ -953,6 +953,61 @@ const suites = {
       return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
     }, convA);
     assert(pubOff === 0, "hiding the photos again must hide them from others");
+    // Task 104: manage photos on the You page (add / Set as main / delete; min 3, max 5).
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("phb@t.io", "test1234"); });
+    await page.goto(`${BASE}/me`);
+    await tiles.first().waitFor({ timeout: 15000 });
+    const nOf = () => page.getByTestId("me-photo").count();
+    const waitN = (n) => page.waitForFunction((n) => document.querySelectorAll("[data-testid=me-photo]").length === n, n, { timeout: 15000 });
+    const pmsg = (re) => page.waitForFunction((src) => new RegExp(src).test(document.querySelector("[data-testid=me-photo-msg]")?.textContent || ""), re.source, { timeout: 15000 });
+    assert((await nOf()) === 3, "phb should start with 3 photos");
+    assert((await page.locator("[data-testid=me-photo-cell]").first().getByTestId("me-photo-delete").count()) === 0, "main photo must have no delete button");
+    await page.getByTestId("me-photo-delete").first().click();
+    await pmsg(/at least 3 photos/);
+    assert((await nOf()) === 3, "delete must be refused at 3 photos");
+    const meInput = page.getByTestId("me-photo-input");
+    await meInput.setInputFiles(await img("#ff0000"));
+    await pmsg(/adult content/);
+    assert((await nOf()) === 3, "an adult photo must not be added on the You page");
+    await meInput.setInputFiles(await img("#0000ff"));
+    await waitN(4);
+    assert((await tiles.nth(3).getAttribute("data-hidden")) === "1", "a new extra photo starts hidden");
+    await meInput.setInputFiles(await img("#22aa55"));
+    await waitN(5);
+    assert((await page.getByTestId("me-photo-add").count()) === 0, "no Add tile at 5 photos");
+    // Blue (no face) can't become main.
+    const oldMainId = await tiles.first().getAttribute("data-photo-id");
+    await page.locator("[data-testid=me-photo-cell]").nth(3).getByTestId("me-photo-main").click();
+    await pmsg(/clear photo of yourself/);
+    assert((await tiles.first().getAttribute("data-photo-id")) === oldMainId, "main must not change after a failed face check");
+    // Green becomes main; the old main becomes a hidden extra.
+    const greenId = await tiles.nth(4).getAttribute("data-photo-id");
+    await page.locator("[data-testid=me-photo-cell]").nth(4).getByTestId("me-photo-main").click();
+    await page.waitForFunction((id) => document.querySelector("[data-testid=me-photo]")?.getAttribute("data-photo-id") === id, greenId, { timeout: 15000 });
+    assert((await tiles.nth(1).getAttribute("data-photo-id")) === oldMainId && (await tiles.nth(1).getAttribute("data-hidden")) === "1", "old main should be the first extra, hidden");
+    const discMain = await inApp(page, async ({ api, store, arg }) => {
+      const mine = store.getProfile().photos[0];
+      store.localSignOut(); await store.localSignIn("pha@t.io", "test1234");
+      const d = await api.listDiscover();
+      const r = { mine, seen: d.people.find((x) => x.id === arg)?.photo ?? null };
+      store.localSignOut(); await store.localSignIn("phb@t.io", "test1234");
+      return r;
+    }, ids.B);
+    assert(discMain.seen === discMain.mine, "Discover should show the new main photo");
+    // Delete with confirm (Keep cancels), back to 4 then 3.
+    await page.goto(`${BASE}/me`);
+    await tiles.first().waitFor({ timeout: 15000 });
+    const cell = (k) => page.locator("[data-testid=me-photo-cell]").nth(k);
+    await cell(3).getByTestId("me-photo-delete").click();
+    await page.getByTestId("me-photo-delete-no").click();
+    assert((await nOf()) === 5, "Keep must cancel the delete");
+    await cell(3).getByTestId("me-photo-delete").click();
+    await page.getByTestId("me-photo-delete-yes").click();
+    await waitN(4);
+    await cell(3).getByTestId("me-photo-delete").click();
+    await page.getByTestId("me-photo-delete-yes").click();
+    await waitN(3);
+    await page.screenshot({ path: path.join(OUT, "me_photos_manage.png") });
     // Reject: a held photo is removed.
     const rej = await inApp(page, async ({ api, store, arg }) => {
       const id = store.photoId(arg.x1);

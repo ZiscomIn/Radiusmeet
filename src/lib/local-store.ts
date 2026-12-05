@@ -160,6 +160,30 @@ export function setLocalPhotoShown(id: string, shown: boolean): string[] {
   return p.shownPhotos;
 }
 
+/**
+ * Task 104: replace my photo list (Set as main / add / delete on the You page). Keeps the
+ * shown / pending ids in step; `hide` is forced hidden (old main), `pending` is held for review.
+ */
+export function setLocalMyPhotos(photos: string[], opts: { hide?: string; pending?: string } = {}): LocalProfile | null {
+  const s = read();
+  const me = s.sessionUserId;
+  const p = me ? s.profiles[me] : null;
+  if (!p) return null;
+  const oldExtras = (p.photos ?? []).slice(1).map(photoId);
+  const shown = new Set(p.shownPhotos ?? (p.extrasPublic ? oldExtras : []));
+  if (opts.hide) shown.delete(opts.hide);
+  const ids = photos.map(photoId);
+  p.photos = photos.slice(0, 5);
+  p.photoData = p.photos[0] ?? null;
+  p.shownPhotos = [...shown].filter((x) => ids.slice(1).includes(x));
+  p.extrasPublic = false;
+  const pend = new Set((p.pendingPhotos ?? []).filter((x) => ids.includes(x)));
+  if (opts.pending) pend.add(opts.pending);
+  p.pendingPhotos = [...pend];
+  write(s);
+  return p;
+}
+
 /** Task 84: allow / lock my extra photos for one person. Returns the new allow list. */
 export function setLocalExtraAccess(viewerId: string, allow: boolean): string[] {
   const s = read();

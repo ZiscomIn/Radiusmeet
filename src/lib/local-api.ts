@@ -105,6 +105,7 @@ import {
   setLocalExtraAccess,
   setLocalExtrasPublic,
   setLocalPhotoShown,
+  setLocalMyPhotos,
   isPhotoShown,
   approvedExtras,
   markLocalPhotoApproved,
@@ -2943,6 +2944,63 @@ export async function setPhotoShown(args: { data: { id: string; shown: boolean }
     await updateMyFirebaseProfile({ extrasPublic: false }).catch(() => {});
   }
   return { ok: true as const, shown };
+}
+
+/** Task 104: sync my photo list to Firestore (main photo + extras docs), same path as setup. */
+async function syncMyPhotos() {
+  if (!isFirebaseConfigured() || !getFirebaseCurrentUser()) return;
+  const local = getProfile(getSessionUserId() ?? "");
+  if (!local) return;
+  await uploadProfileToFirebase(local, Boolean(local.isAdmin)).catch((e) => console.warn("photo sync failed", e));
+}
+
+function myPhotoList(): string[] {
+  const me = getProfile(getSessionUserId() ?? "");
+  if (!me) throw new Error("Not signed in");
+  return me.photos?.length ? [...me.photos] : me.photoData ? [me.photoData] : [];
+}
+
+/** Task 104: make one of my extra photos the main one (face check); the old main becomes a hidden extra. */
+export async function setMainPhoto(args: { data: { id: string } }) {
+  const photos = myPhotoList();
+  const i = photos.findIndex((x) => photoId(x) === args.data.id);
+  if (i <= 0) throw new Error("Photo not found");
+  const { checkPhoto, NO_FACE_MESSAGE } = await import("@/lib/photo-check");
+  const v = await checkPhoto(photos[i], { needFace: true });
+  if (!v.ok) throw new Error(v.reason === "adult" ? (v.message ?? NO_FACE_MESSAGE) : NO_FACE_MESSAGE);
+  const oldMain = photos[0];
+  const next = [photos[i], oldMain, ...photos.filter((_, k) => k !== 0 && k !== i)];
+  setLocalMyPhotos(next, { hide: photoId(oldMain) });
+  await syncMyPhotos();
+  return { ok: true as const };
+}
+
+/** Task 104: add a photo from the You page (max 5; adult check, held for review when unsure). */
+export async function addMyPhoto(args: { data: { data: string } }) {
+  const photos = myPhotoList();
+  if (photos.length >= 5) throw new Error("Maximum 5 photos: 1 main photo + 4 extra.");
+  const data = String(args.data.data ?? "");
+  if (!data.startsWith("data:image/")) throw new Error("Not an image");
+  if (photos.some((x) => photoId(x) === photoId(data))) throw new Error("You already added this photo.");
+  const { checkPhoto, NO_FACE_MESSAGE } = await import("@/lib/photo-check");
+  const needFace = photos.length === 0;
+  const v = await checkPhoto(data, { needFace });
+  if (!v.ok) throw new Error(v.message ?? NO_FACE_MESSAGE);
+  setLocalMyPhotos([...photos, data], v.review ? { pending: photoId(data) } : {});
+  await syncMyPhotos();
+  return { ok: true as const, review: Boolean(v.review) };
+}
+
+/** Task 104: delete one extra photo (the main can't be deleted; at least 3 photos stay). */
+export async function deleteMyPhoto(args: { data: { id: string } }) {
+  const photos = myPhotoList();
+  const i = photos.findIndex((x) => photoId(x) === args.data.id);
+  if (i === 0) throw new Error("Your main photo can't be deleted. Set another photo as main first.");
+  if (i < 0) throw new Error("Photo not found");
+  if (photos.length <= 3) throw new Error("Keep at least 3 photos.");
+  setLocalMyPhotos(photos.filter((_, k) => k !== i));
+  await syncMyPhotos();
+  return { ok: true as const };
 }
 
 /** Task 84b: "Show my other photos" to everyone (off by default). */
