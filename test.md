@@ -5,14 +5,12 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-05 (run 35, targeted, BUG-050/051 a2091c1)
+## Last run: 2026-12-05 (run 38, targeted, Task 83 86e3ad5)
 | Area | Result | Notes |
 |---|---|---|
-| BUG-050 pack prices | PASS (code review) | billing.ts formatPackPrice: Play bridge prices map, else INR 149/349/749 for Asia/Kolkata or -IN locale, else $; no e2e asserts INR (packs hidden while paywall off) |
-| BUG-051 gifts3d wait | PASS | gifts3d alone 42s |
-| linked: payment, paymentReview, walletsync, chat | PASS | each run alone |
+| Task 83 peer profile sheet | PASS (1 bug) | demo suite opens sheet; Firestore-only peer gets no area/distance (BUG-053) |
+| linked: chat, safety, privacy, ui, demo | PASS | each run alone, 2 GB heap |
 | typecheck | PASS | tsc 0 |
-| full e2e / e2e:backend | NOT RUN | low memory, targeted only |
 
 ## Previous run: 2026-12-05 (run 34, FULL, task 77 step C vivid 3D gifts 308e541)
 | Area | Result | Notes |
@@ -220,6 +218,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
+
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -229,6 +228,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-053** (fixed 2026-12-05) `getChatPeerProfile` (src/lib/local-api.ts) falls back to the peer's public Firestore profile (area, rounded geohash ~distance, foundingMember) when no local profile; hideDistance/hideNearby still applied; no rules change.
 - [x] **BUG-052** (fixed 2026-12-05) Login/sign-up show plain messages, never raw Firebase codes (`friendlyAuthError` in local-api.ts); eye icon shows/hides the password (login.tsx). Sign-in after a reset failed because the device copy kept the old password hash: now `localAdoptPassword` (local-store.ts) stores the new one once Firebase accepts it; email trimmed + lowercased.
 - [x] **BUG-050b** (fixed 2026-12-05) Android BillingBridge.java caches Play `formattedPrice` for the 3 packs after connect and exposes `pricesJson()`; billing.ts maps it to `RadiusMeetBilling.prices` so the wallet shows real Play prices (Java not compiled here).
 - [x] **BUG-051** (fixed 2026-12-05) gifts3d popup detach waits raised 20s -> 40s (run-e2e.mjs:1081/1091).

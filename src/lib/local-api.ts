@@ -2612,10 +2612,20 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
   if (chat.peer.sample) {
     area = me?.area || null;
   } else {
-    const p = getProfile(peerId);
+    const local = getProfile(peerId);
+    // BUG-053: peer only in Firestore -> use their public cloud profile (rounded geohash, never exact).
+    const cloud =
+      !local && peerId && isFirebaseConfigured() && getFirebaseCurrentUser()
+        ? await getFirebaseProfile(peerId).catch(() => null)
+        : null;
+    const p = local
+      ? local
+      : cloud
+        ? { userId: cloud.userId, area: cloud.area, geohash: cloud.geohash ?? null, hideDistance: cloud.hideDistance, hideNearby: cloud.hideNearby }
+        : null;
     if (p) {
       area = p.area || null;
-      founding = getFounding(p.userId)?.n != null;
+      founding = local ? getFounding(p.userId)?.n != null : Boolean(cloud?.foundingMember);
       const theirHash = p.geohash && isValidGeohash(p.geohash) ? p.geohash : null;
       const centre = me ? mySearchCentre(me) : null;
       const km = theirHash && centre?.geohash ? geohashDistanceKm(centre.geohash, theirHash) : null;
