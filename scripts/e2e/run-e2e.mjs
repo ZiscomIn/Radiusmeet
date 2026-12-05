@@ -671,6 +671,52 @@ const suites = {
     assert(r.legacy.ok, "legacy plain-text account could not sign in");
     assert(!("password" in r.legacyStored) && r.legacyStored.passwordHash, "legacy account not migrated to hash");
     assert(r.legacyAgain.ok, "migrated legacy account could not sign in again");
+
+    // BUG-054: a reload (app restart) keeps the session and the profile; no sign-in, no setup.
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.local.v2"); });
+    await freshUser(page, { email: "persist@t.io" });
+    await page.goto(`${BASE}/me`);
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await page.reload();
+    await page.waitForTimeout(2500);
+    assert(!/\/(login|setup)/.test(new URL(page.url()).pathname), `BUG-054: reload lost the session (${page.url()})`);
+    assert(await inApp(page, async ({ store }) => Boolean(store.getSessionUserId())), "BUG-054: session gone after reload");
+
+    // BUG-054: signing in on a fresh device with an existing cloud profile restores it (setup skipped).
+    const rs = await inApp(page, async ({ api, store, arg }) => {
+      localStorage.removeItem("radiusmeet.local.v2");
+      await store.localSignUp("cloud@t.io", "test1234");
+      const before = store.getProfile();
+      const cloud = {
+        userId: "cloud-uid", displayName: "Cloudy", age: 30, gender: "man", seeking: "women", bio: "from cloud",
+        photoData: arg, area: "Cloudtown", lat: null, lng: null, searchRadiusKm: 40, geohash: "ttnfv2", country: "IN",
+        hobbies: ["music"], smoke: "no", drink: "weird", updatedAt: Date.now(),
+      };
+      const ok = await api.restoreProfileFromCloud("cloud-uid", "cloud@t.io", async () => cloud, async () => ({ email: "cloud@t.io", phone: "+15550000" }));
+      const again = await api.restoreProfileFromCloud("cloud-uid", "cloud@t.io", async () => ({ ...cloud, displayName: "Other" }), async () => null);
+      const none = await (async () => {
+        localStorage.removeItem("radiusmeet.local.v2");
+        await store.localSignUp("new@t.io", "test1234");
+        return api.restoreProfileFromCloud("x", "new@t.io", async () => null, async () => null);
+      })();
+      const newProfile = store.getProfile();
+      return { before, ok, again, none, newProfile };
+    }, PIXEL);
+    assert(!rs.before && rs.ok && !rs.again && !rs.none && !rs.newProfile, `BUG-054: cloud profile restore wrong: ${JSON.stringify({ ...rs, before: !!rs.before })}`);
+    const rs2 = await inApp(page, async ({ api, store, arg }) => {
+      localStorage.removeItem("radiusmeet.local.v2");
+      await store.localSignUp("cloud@t.io", "test1234");
+      await api.restoreProfileFromCloud("cloud-uid", "cloud@t.io", async () => ({
+        userId: "cloud-uid", displayName: "Cloudy", age: 30, gender: "man", seeking: "women", bio: "", photoData: arg,
+        area: "Cloudtown", lat: null, lng: null, searchRadiusKm: 40, updatedAt: 1,
+      }), async () => ({ email: "cloud@t.io", phone: "+15550000" }));
+      const me = await api.getMe();
+      return { name: me.profile?.display_name, phone: me.profile?.phone, drink: me.profile?.drink };
+    }, PIXEL);
+    assert(rs2.name === "Cloudy" && rs2.phone === "+15550000" && rs2.drink === "prefer_not", `BUG-054: restored profile wrong: ${JSON.stringify(rs2)}`);
+    await page.goto(`${BASE}/discover`);
+    await page.waitForTimeout(2500);
+    assert(!/\/(login|setup)/.test(new URL(page.url()).pathname), `BUG-054: restored account sent to ${page.url()}`);
   },
 
   async profile(page) {
@@ -978,6 +1024,12 @@ const suites = {
     await page.getByTestId("game-rematch").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=game-board]")?.dataset.status === "playing"
       && [...document.querySelectorAll("[data-testid^=game-cell-]")].every((b) => !b.dataset.mark), null, { timeout: 10000 });
+    // BUG-055: a rematch posts the free invite line again.
+    await page.waitForFunction(() => [...document.querySelectorAll("p,div,span")].filter((e) => e.childElementCount === 0 && e.textContent?.trim() === "🎮 invited you to play").length >= 2, null, { timeout: 10000 })
+      .catch(async () => {
+        const n = await inApp(page, async ({ api, arg }) => (await api.getChat({ data: { conversationId: arg } })).messages.filter((m) => m.body === "🎮 invited you to play").length, conversationId);
+        assert(n >= 2, `BUG-055: rematch should post the invite line again (${n} lines)`);
+      });
     await page.getByTestId("game-quit").click();
     await page.getByTestId("game-board").waitFor({ state: "detached", timeout: 5000 });
     const left = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("radiusmeet.games.v1") || "{}")).length);

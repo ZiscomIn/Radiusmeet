@@ -14,6 +14,9 @@
 import { initializeApp, getApps, type FirebaseApp } from "firebase/app";
 import {
   getAuth,
+  initializeAuth,
+  indexedDBLocalPersistence,
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut as fbSignOut,
@@ -70,7 +73,16 @@ export function getFirebaseApp(): FirebaseApp | null {
 export function getFirebaseAuth(): Auth | null {
   const a = getFirebaseApp();
   if (!a) return null;
-  if (!auth) auth = getAuth(a);
+  if (!auth) {
+    // BUG-054: explicit on-device persistence (IndexedDB, then localStorage) and no popup/redirect
+    // resolver, so the session survives app restarts in the Android WebView (getAuth's default
+    // resolver loads an iframe that can stall auth start-up there).
+    try {
+      auth = initializeAuth(a, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] });
+    } catch {
+      auth = getAuth(a); // already initialised (hot reload)
+    }
+  }
   return auth;
 }
 

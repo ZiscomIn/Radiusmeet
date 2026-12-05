@@ -76,6 +76,11 @@ function Thread() {
   const isMemberChat = q.data?.peerKind === "user";
   // Task 76: free tic-tac-toe in any chat.
   const ttt = useTicTacToe(q.data?.peerKind, q.data?.peerId);
+  // Task 91 / BUG-055: every invite (first, re-invite after expiry, rematch) posts the free chat line.
+  const inviteToGame = () =>
+    void ttt.invite().then(() =>
+      sendGameInviteLine({ data: { conversationId: id } }).then(() => qc.invalidateQueries({ queryKey: ["chat", id] })),
+    );
   // Real members: live Firestore listener for this chat (BUG-017).
   useEffect(() => {
     if (!isMemberChat) return;
@@ -365,8 +370,8 @@ function Thread() {
         ) : null}
       </div>
 
-      <GameInviteCard t={ttt} peer={data.peer} />
-      <GameBoard t={ttt} peer={data.peer} />
+      <GameInviteCard t={ttt} peer={data.peer} onInvite={inviteToGame} />
+      <GameBoard t={ttt} peer={data.peer} onInvite={inviteToGame} />
       {showGifts ? <PrefetchGift3D /> : null}
       {popup ? <Gift3DPopup key={popup.key} id={popup.gift} onDone={() => setPopup(null)} /> : null}
       {showGifts ? (
@@ -485,11 +490,7 @@ function Thread() {
           aria-label="Play tic-tac-toe"
           className="rounded-full border border-border px-3 text-sm"
           disabled={isBlocked || !ttt.ready || ttt.busy}
-          onClick={() =>
-            void ttt.invite().then(() =>
-              sendGameInviteLine({ data: { conversationId: id } }).then(() => qc.invalidateQueries({ queryKey: ["chat", id] })),
-            )
-          }
+          onClick={inviteToGame}
         >
           🎮
         </button>

@@ -167,6 +167,9 @@ import {
   firebaseSignIn,
   firebaseSendPasswordReset,
   getFirebaseProfile,
+  getFirebaseAuth,
+  type FirebaseProfile,
+  getFirebasePrivateInfo,
   saveFirebasePrivateInfo,
   updateMyFirebaseProfile,
   firebaseSignOut,
@@ -613,8 +616,65 @@ function normalizeArea(area: string) {
   return area.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+/**
+ * BUG-054: signed in on a new install (or after local data was cleared) with an existing
+ * cloud profile: rebuild the local profile from Firestore so setup is never asked again.
+ */
+async function restoreProfileFromFirebase() {
+  if (!isFirebaseConfigured() || !getSessionUserId()) return;
+  const a = getFirebaseAuth();
+  if (!a) return;
+  await a.authStateReady().catch(() => {});
+  const uid = a.currentUser?.uid;
+  if (!uid) return;
+  await restoreProfileFromCloud(uid, a.currentUser?.email ?? "", getFirebaseProfile, getFirebasePrivateInfo);
+}
+
+/** Core of the BUG-054 restore (fetchers injectable for e2e). True when a profile was restored. */
+export async function restoreProfileFromCloud(
+  uid: string,
+  authEmail: string,
+  fetchProfile: (uid: string) => Promise<FirebaseProfile | null>,
+  fetchPrivate: (uid: string) => Promise<{ email: string; phone: string } | null>,
+): Promise<boolean> {
+  if (!getSessionUserId() || getProfile()) return false;
+  const fp = await fetchProfile(uid).catch(() => null);
+  if (!fp || !fp.displayName) return false;
+  const priv = await fetchPrivate(uid).catch(() => null);
+  const pick = <T extends string>(v: unknown, ok: readonly T[], d: T): T => (ok.includes(v as T) ? (v as T) : d);
+  saveLocalProfile({
+    displayName: fp.displayName,
+    age: fp.age,
+    gender: fp.gender as any,
+    seeking: fp.seeking as any,
+    bio: fp.bio ?? "",
+    photoData: fp.photoData ?? null,
+    photos: fp.photoData ? [fp.photoData] : [],
+    email: priv?.email || authEmail,
+    phone: priv?.phone ?? "",
+    hobbies: fp.hobbies ?? [],
+    smoke: pick(fp.smoke, ["no", "sometimes", "yes", "prefer_not"] as const, "prefer_not"),
+    drink: pick(fp.drink, ["no", "sometimes", "yes", "prefer_not"] as const, "prefer_not"),
+    area: fp.area ?? "",
+    lat: null,
+    lng: null,
+    searchRadiusKm: fp.searchRadiusKm ?? 25,
+    geohash: fp.geohash ?? null,
+    country: fp.country ?? null,
+    hideDistance: Boolean(fp.hideDistance),
+    hideNearby: Boolean(fp.hideNearby),
+    ...(fp.status ? { status: fp.status as any } : {}),
+  });
+  privateInfoSynced = true;
+  return true;
+}
+
 export async function getMe() {
   let profile = getProfile();
+  if (!profile) {
+    await restoreProfileFromFirebase().catch((e) => console.warn("profile restore failed", e));
+    profile = getProfile();
+  }
   // Re-apply admin flag from current ADMIN_EMAILS (so new admin emails work without re-setup)
   if (profile && legacyAdmin(profile.email, profile.phone) && !profile.isAdmin) {
     profile = saveLocalProfile({ ...profile, isAdmin: true });

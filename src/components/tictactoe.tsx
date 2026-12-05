@@ -134,7 +134,7 @@ function fmt(ms: number) {
 }
 
 /** Invite / declined / expired card shown in the chat (not the board). */
-export function GameInviteCard({ t, peer }: { t: TicTacToe; peer: Peer }) {
+export function GameInviteCard({ t, peer, onInvite }: { t: TicTacToe; peer: Peer; onInvite?: () => void }) {
   const g = t.game;
   if (!g || !t.me) return null;
   const mine = g.inviter === t.me;
@@ -154,7 +154,7 @@ export function GameInviteCard({ t, peer }: { t: TicTacToe; peer: Peer }) {
     return (
       <div data-testid="game-expired" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
         🎮 The tic-tac-toe invite expired.{" "}
-        <button type="button" className="underline" onClick={() => void t.invite()}>
+        <button type="button" className="underline" onClick={() => (onInvite ? onInvite() : void t.invite())}>
           Invite again
         </button>{" "}
         <button type="button" className="underline" onClick={() => void t.close()}>
@@ -190,7 +190,7 @@ export function GameInviteCard({ t, peer }: { t: TicTacToe; peer: Peer }) {
 }
 
 /** 2D board over the chat; the bottom ~40% (messages + input) stays visible. */
-export function GameBoard({ t, peer }: { t: TicTacToe; peer: Peer }) {
+export function GameBoard({ t, peer, onInvite }: { t: TicTacToe; peer: Peer; onInvite?: () => void }) {
   const g = t.game;
   const [minimised, setMinimised] = useState(false);
   const lastStatus = useRef<string | null>(null);
@@ -274,7 +274,7 @@ export function GameBoard({ t, peer }: { t: TicTacToe; peer: Peer }) {
           </button>
         ) : (
           <div className="flex gap-2">
-            <button type="button" data-testid="game-rematch" className="rounded-full bg-primary px-4 py-1.5 text-xs text-primary-fg" onClick={() => void t.invite()}>
+            <button type="button" data-testid="game-rematch" className="rounded-full bg-primary px-4 py-1.5 text-xs text-primary-fg" onClick={() => (onInvite ? onInvite() : void t.invite())}>
               Rematch
             </button>
             <button type="button" data-testid="game-close" className="rounded-full border border-border px-4 py-1.5 text-xs" onClick={() => void t.close()}>
