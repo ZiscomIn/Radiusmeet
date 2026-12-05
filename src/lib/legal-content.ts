@@ -184,7 +184,7 @@ export const PRIVACY: LegalDoc = {
       h: "Your choices and deleting your account",
       p: [
         "You can edit your profile, photos and area any time, hide or reveal your other photos, hide your distance (women), turn sounds and vibration on or off, and block and report people.",
-        "To delete your account and data, open the You page in the app and send a request through \"Report a problem\" saying \"Delete my account\". We confirm and delete the account within 30 days (retention exceptions above). Uninstalling the app alone does not delete your account.",
+        "To delete your account and data, open the You page in the app, scroll to Settings and tap \"Delete my account\" (you confirm with your password). Your profile, photos, contact details and the data on your phone are deleted straight away; the rest (chats, tokens, selfie) is removed from our servers within 30 days. We keep only reports and bans (1 year) and purchase and payout records the law or refunds need, without your name or contact details. If you can't sign in, send \"Delete my account\" through \"Report a problem\" or follow the steps on our \"Delete your account\" web page. Uninstalling the app alone does not delete your account.",
       ],
     },
     {
@@ -235,5 +235,24 @@ export const FAIR_USE: LegalDoc = {
     grievance,
   ],
 };
+
+/** Task 100: what "Delete my account" removes and keeps (confirm screen + hosting/delete-account). */
+export const DELETE_REMOVES = [
+  "Your profile, photos, selfie and contact details (email, phone)",
+  "Your area, status and online presence",
+  "Your chats, game invites and blocks",
+  "Your tokens, earnings and rewards (unused tokens are lost)",
+  "Everything the app stored on your phone",
+];
+export const DELETE_KEEPS = [
+  "Reports and bans about safety: kept for 1 year",
+  "Purchase and payout records the law or refunds need: kept without your name or contact details",
+];
+export const DELETE_STEPS = [
+  "Open the RadiusMeet app and sign in.",
+  "Tap You (bottom bar).",
+  "Scroll to Settings at the bottom and tap \"Delete my account\" (red).",
+  "Read what is deleted, enter your password and tap \"Delete my account\" again.",
+];
 
 export const LEGAL_DOCS = { terms: TERMS, privacy: PRIVACY, "fair-use": FAIR_USE } as const;

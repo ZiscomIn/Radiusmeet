@@ -709,3 +709,27 @@ describe("task 84: locked extra photos + photo review queue", () => {
     await assertSucceeds(deleteDoc(doc(admin, "photoReviews", `${A}_p1`)));
   });
 });
+
+describe("task 100: delete my account", () => {
+  test("owner writes one deletion row and deletes own profile data; admin reads and closes it", async () => {
+    await seed(async (f) => {
+      await setDoc(doc(f, "profiles", A), { displayName: "A", gender: "man" });
+      await setDoc(doc(f, "profiles", A, "private", "info"), { email: "a@x.y", phone: "1" });
+    });
+    const row = { uid: A, at: 1, leftover: ["wallet"] };
+    await assertFails(setDoc(doc(db(B), "deletionRequests", A), row));
+    await assertFails(setDoc(doc(db(A), "deletionRequests", A), { ...row, email: "a@x.y" }));
+    await assertSucceeds(setDoc(doc(db(A), "deletionRequests", A), row));
+    await assertFails(setDoc(doc(db(A), "deletionRequests", A), { ...row, at: 2 }));
+    await assertSucceeds(getDoc(doc(db(A), "deletionRequests", A)));
+    await assertFails(getDoc(doc(db(B), "deletionRequests", A)));
+    await assertSucceeds(deleteDoc(doc(db(A), "profiles", A, "private", "info")));
+    await assertSucceeds(deleteDoc(doc(db(A), "profiles", A)));
+    await assertFails(deleteDoc(doc(db(A), "deletionRequests", A)));
+    const admin = db(C, { admin: true });
+    await assertSucceeds(getDoc(doc(admin, "deletionRequests", A)));
+    await assertSucceeds(updateDoc(doc(admin, "deletionRequests", A), { done: true, doneAt: 2 }));
+    await assertFails(updateDoc(doc(admin, "deletionRequests", A), { uid: B }));
+    await assertSucceeds(deleteDoc(doc(admin, "deletionRequests", A)));
+  });
+});

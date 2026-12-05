@@ -16,6 +16,7 @@ import {
 } from "@/lib/local-api";
 import { PAYOUT_PAYPAL_EMAIL } from "@/lib/admin";
 import { SafetyAdmin, WithdrawAdmin } from "@/components/admin-batch3";
+import { DeletionsAdmin } from "@/components/admin-deletions";
 import { defaultWordCount, loadRemoteWords, readOverrides, saveWordOverrides } from "@/lib/word-filter";
 
 export const Route = createFileRoute("/admin")({
@@ -487,6 +488,8 @@ function AdminPage() {
           </ul>
         )}
       </section>
+
+      <DeletionsAdmin />
 
       <section className="mt-8">
         <h2 className="text-lg font-medium text-gold">Top spenders</h2>

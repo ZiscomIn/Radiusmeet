@@ -352,6 +352,21 @@ type Store = {
    * checked after the limit was reached. Kept outside the profile so a profile edit can't change it.
    */
   founding?: Record<string, { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server" }>;
+  /** Task 100: accounts deleted on this device (admin "Deletions" list). */
+  deletions?: AccountDeletion[];
+};
+
+/** Task 100: one deleted account, for the admin's 30-day manual clean-up list. */
+export type AccountDeletion = {
+  id: string;
+  /** Anonymous reference (not the email): the deleted user id. */
+  userId: string;
+  at: number;
+  /** "device" = local mode; "server" = Firestore deletionRequests row. */
+  source: "device" | "server";
+  /** What the app could not delete itself (the admin removes it by hand). */
+  leftover: string[];
+  done?: boolean;
 };
 
 export type SpendKind = "text" | "unlock_text" | "unlock_gift" | "unlock_photo" | "gift" | "gift_tokens" | "call_connect" | "call_minute";
@@ -1648,6 +1663,66 @@ export function unlockMessage(messageId: number):
   write(s);
   notifySpend(cost, `unlock_${kind}`, String(messageId));
   return { ok: true };
+}
+
+/** Task 100: check the signed-in account's password on this device (local mode re-auth). */
+export async function localCheckPassword(password: string): Promise<boolean> {
+  const acc = getSessionAccount();
+  if (!acc) return false;
+  if (acc.passwordHash && acc.salt) return (await hashPassword(password, acc.salt)) === acc.passwordHash;
+  return typeof acc.password === "string" && acc.password === password;
+}
+
+const DELETED = "deleted-user";
+
+/**
+ * Task 100: delete the signed-in account from this device. Removes the account, profile, wallet,
+ * earnings, rewards, blocks, chats and messages, support thread and founding place. Kept (policy):
+ * reports/bans (reporter anonymised), spend ledger and withdraw records (anonymised, for law and
+ * refunds). Adds a row to the admin's Deletions list. Signs out.
+ */
+export function localDeleteAccount(leftover: string[] = [], source: "device" | "server" = "device"): AccountDeletion | null {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me) return null;
+  const email = Object.keys(s.accounts).find((k) => s.accounts[k]!.userId === me);
+  if (email) delete s.accounts[email];
+  delete s.profiles[me];
+  delete s.wallets[me];
+  delete s.earningsLedger[me];
+  delete s.dailyRewards[me];
+  delete s.blocks[me];
+  if (s.founding) delete s.founding[me];
+  const convIds = new Set(s.conversations.filter((c) => c.ownerId === me).map((c) => c.id));
+  s.conversations = s.conversations.filter((c) => !convIds.has(c.id));
+  s.messages = s.messages.filter((m) => !convIds.has(m.conversationId));
+  s.supportMessages = s.supportMessages.filter((m) => m.userId !== me);
+  if (email) delete s.supportTickets[email];
+  for (const r of s.reports) {
+    if (r.reporterId === me) { r.reporterName = "Deleted user"; r.reporterEmail = ""; }
+  }
+  for (const w of s.withdrawRequests) {
+    if (w.userId === me) { w.displayName = "Deleted user"; w.email = ""; w.phone = ""; delete w.payout; }
+  }
+  for (const e of s.spendLedger) {
+    if (e.spenderId === me) e.spenderId = DELETED;
+    if (e.receiverId === me) e.receiverId = DELETED;
+  }
+  const row: AccountDeletion = { id: uid(), userId: me, at: Date.now(), source, leftover };
+  s.deletions = [row, ...(s.deletions ?? [])];
+  s.sessionUserId = null;
+  write(s);
+  return row;
+}
+
+export function listAccountDeletions(): AccountDeletion[] {
+  return read().deletions ?? [];
+}
+
+export function setAccountDeletionDone(id: string, done: boolean) {
+  const s = read();
+  const r = (s.deletions ?? []).find((d) => d.id === id);
+  if (r) { r.done = done; write(s); }
 }
 
 export function clearAllLocalData() {

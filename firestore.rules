@@ -502,6 +502,19 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Task 100: "Delete my account". The user writes one row before deleting their data and
+    // Firebase Auth user; the admin reads it and removes what the client may not (within 30 days).
+    match /deletionRequests/{userId} {
+      allow create: if isMe(userId)
+        && request.resource.data.keys().hasOnly(['uid', 'at', 'leftover'])
+        && request.resource.data.uid == userId
+        && request.resource.data.at is int
+        && request.resource.data.leftover is list && request.resource.data.leftover.size() <= 20;
+      allow read: if isMe(userId) || isAdmin();
+      allow update: if isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['done', 'doneAt']);
+      allow delete: if isAdmin();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

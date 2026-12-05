@@ -27,6 +27,7 @@ import { ShareProfileBox } from "@/components/share-profile";
 import { LegalLinks } from "@/components/legal-page";
 import { ownerDetailsMissing } from "@/lib/legal-content";
 import { USER_STATUSES, type UserStatus } from "@/lib/presence";
+import { DeleteAccountBox } from "@/components/delete-account";
 
 /** Available / Looking to chat / Busy / Away (task 13). Shown to others in Discover and chat. */
 function StatusPicker({ current }: { current: UserStatus | null }) {
@@ -428,6 +429,8 @@ function Me() {
                 src/lib/legal-content.ts. Fill them in before publishing.
               </p>
             ) : null}
+
+            <DeleteAccountBox />
           </div>
         </div>
       ) : null}

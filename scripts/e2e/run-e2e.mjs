@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, photos, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, gifts3d, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, wordfilter, ui
+ * Suites: presence, photos, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, gifts3d, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, deleteaccount, legal, wordfilter, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -2431,6 +2431,54 @@ const suites = {
     assert(rules.includes("match /shareLinks/{code}") && rules.includes("shareCodeOk()"), "rules: shareLinks missing");
     const manifest = fs.readFileSync(path.resolve("android/app/src/main/AndroidManifest.xml"), "utf8");
     assert(manifest.includes('android:scheme="radiusmeet"') && manifest.includes('android:pathPrefix="/p/"'), "manifest: share link intent filters missing");
+  },
+
+  async deleteaccount(page) {
+    // Task 100: You -> Settings -> Delete my account (password confirm, local data removed, admin row).
+    const userId = await freshUser(page, { email: "deleteme@t.io", gender: "man" });
+    await inApp(page, async ({ api }) => { await api.contactSupport({ data: { body: "bye e2e" } }); });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("delete-account").click();
+    const box = page.getByTestId("delete-confirm");
+    await box.waitFor();
+    const txt = await box.innerText();
+    for (const t of ["profile, photos", "1 year", "30 days", "without your name"]) assert(txt.includes(t), `confirm screen missing: ${t}`);
+    await page.getByTestId("delete-password").fill("wrongpass");
+    await page.getByTestId("delete-confirm-btn").click();
+    await page.getByTestId("delete-error").waitFor();
+    assert(/wrong password/i.test(await page.getByTestId("delete-error").innerText()), "wrong password not refused");
+    assert(await inApp(page, async ({ store }) => store.getSessionUserId()) === userId, "wrong password signed the user out");
+    await page.getByTestId("delete-password").fill("test1234");
+    await page.getByTestId("delete-confirm-btn").click();
+    await page.waitForURL((u) => /\/login/.test(u.pathname), { timeout: 15000 });
+    const after = await inApp(page, async ({ store, arg }) => {
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2") || "{}");
+      const signIn = await store.localSignIn("deleteme@t.io", "test1234");
+      return {
+        session: store.getSessionUserId(),
+        account: Boolean(raw.accounts?.["deleteme@t.io"]),
+        profile: Boolean(raw.profiles?.[arg]),
+        wallet: Boolean(raw.wallets?.[arg]),
+        support: (raw.supportMessages ?? []).some((m) => m.userId === arg),
+        row: (raw.deletions ?? []).find((d) => d.userId === arg) ?? null,
+        signIn: signIn.ok,
+      };
+    }, userId);
+    assert(!after.session && !after.account && !after.profile && !after.wallet && !after.support, `account data left: ${JSON.stringify(after)}`);
+    assert(!after.signIn, "deleted account can still sign in");
+    assert(after.row && after.row.source === "device", "no admin Deletions row");
+    // Admin sees the row.
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    await page.goto(`${BASE}/admin`);
+    const rows = page.getByTestId("admin-deletions").getByTestId("deletion-row");
+    await rows.first().waitFor({ timeout: 15000 });
+    assert((await page.getByTestId("admin-deletions").innerText()).includes(userId), "admin Deletions list misses the user");
+    // Privacy policy mentions the in-app button; the Play web page exists.
+    await page.goto(`${BASE}/privacy`);
+    const priv = await page.getByTestId("legal-privacy").innerText();
+    for (const t of ["Delete my account", "within 30 days", "(1 year)"]) assert(priv.includes(t), `privacy page missing: ${t}`);
+    const web = fs.readFileSync(path.join(import.meta.dirname, "../../hosting/delete-account/index.html"), "utf8");
+    assert(web.includes("Delete my account") && web.includes("Report a problem"), "hosting/delete-account page incomplete");
   },
 
   async legal(page) {
