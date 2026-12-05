@@ -737,7 +737,10 @@ const suites = {
       },
       PIXEL,
     );
-    assert(/3 photos/.test(r.tooFew || ""), "profile with <3 photos should be rejected");
+    assert(r.tooFew === null, "profile with 1 main photo should be accepted (extras optional)");
+    let none = null;
+    try { await inApp(page, async ({ api }) => api.saveProfile({ data: { photos: [] } })); } catch (e) { none = String(e.message || e); }
+    assert(/main photo/i.test(none || ""), "profile with 0 photos should be rejected");
     assert(/phone/i.test(r.noPhone || ""), "profile without phone should be rejected");
     await freshUser(page, { email: "prof@t.io", gender: "man", seeking: "women" });
     const me = await inApp(page, async ({ api }) => api.getMe());
@@ -1433,6 +1436,20 @@ const suites = {
     await page.getByTestId("gift3d-pick-diamond-ring").click();
     await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
     await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
+    // BUG-058: chat opens at the newest message and scrolls to the bottom after sending.
+    await inApp(page, async ({ api, arg }) => { for (let i = 0; i < 25; i++) await api.sendMessage({ data: { conversationId: arg, body: "fill " + i } }); }, r.c);
+    await page.reload();
+    const list = page.getByTestId("chat-list");
+    await list.waitFor({ timeout: 15000 });
+    await page.waitForTimeout(800);
+    const gap = () => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    assert((await gap()) < 40, "chat should open scrolled to the newest message");
+    await list.evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+    await page.getByPlaceholder(/Message/).fill("scroll check");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("scroll check").last().waitFor({ timeout: 10000 });
+    await page.waitForTimeout(800);
+    assert((await gap()) < 40, "chat should scroll to the bottom after sending");
     await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 40000 });
     // Incoming gift from the peer (as the Firestore listener would add it) -> popup for the receiver.
     await inApp(page, async ({ store, arg }) => {
@@ -2132,6 +2149,8 @@ const suites = {
     await page.getByTestId("demo-label").first().waitFor({ timeout: 15000 });
     assert(/Demo profile/i.test(await page.getByTestId("demo-label").first().innerText()), "Discover card label wrong");
     await page.getByTestId("demo-note").waitFor({ timeout: 5000 });
+    // BUG-057: demo note mentions free 3D gifts.
+    assert(/3D gifts are free/i.test(await page.getByTestId("demo-note").first().innerText()), "demo note should say 3D gifts are free");
     await page.getByTestId("demo-only").waitFor({ timeout: 5000 });
     await page.goto(`${BASE}/chats/${r.c}`);
     await page.getByTestId("chat-demo-label").waitFor({ timeout: 15000 });

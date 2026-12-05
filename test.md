@@ -5,7 +5,16 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-05 (run 41, Task 91 coarse location + invite line 5eb1807)
+## Last run: 2026-12-05 (run 43, Task 84 photo checks f794862)
+| Area | Result | Notes |
+|---|---|---|
+| typecheck | PASS | tsc 0 |
+| e2e photos,auth,profile,discover,chat,admin | PASS | 6/6; real model rejects drawing with "Please use a clear photo of yourself" |
+| e2e:backend | PASS | 33/33 (photos suite now passes) |
+| test:rules | PASS | 63/0 |
+| demo card copy | WARN | BUG-057 |
+
+## Previous run: 2026-12-05 (run 41, Task 91 coarse location + invite line 5eb1807)
 | Area | Result | Notes |
 |---|---|---|
 | Manifest / geo | PASS | only ACCESS_COARSE_LOCATION; geo.ts enableHighAccuracy:false |
@@ -236,6 +245,8 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-058** (MEDIUM, fixed 2026-12-05) Chat now scrolls to the newest message on open, after sending, and on arrival when near the bottom (`src/routes/chats.$id.tsx`); e2e demo suite.
+- [x] **BUG-057** (LOW, fixed 2026-12-05) Demo card now says "chat and 3D gifts are free, no calls or paid gifts" (`src/routes/discover.tsx:276`); e2e demo suite.
 - [x] **BUG-056** (fixed 2026-12-05) 🎁 shown in demo chats (paywall off): free 3D gifts send + popup; classic/token gifts stay hidden and sendGift still refuses paid gifts for demo.
 - [x] **BUG-055** (fixed 2026-12-05) GameInviteCard/GameBoard take an `onInvite` callback; chats.$id.tsx passes `inviteToGame` (invite + free line) to 🎮, "Invite again" and Rematch; e2e tictactoe checks the rematch line.
 - [x] **BUG-054** (fixed 2026-12-05) firebase.ts uses `initializeAuth` with indexedDB + localStorage persistence (no popup resolver, which stalls in the Android WebView); getMe rebuilds a missing local profile from Firestore (`restoreProfileFromCloud` in local-api.ts) so setup is skipped when a cloud profile exists; e2e auth checks reload keeps session + cloud restore.

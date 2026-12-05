@@ -273,7 +273,7 @@ function Discover() {
               ) : null}
               {person.kind === "sample" ? (
                 <p data-testid="demo-note" className="mt-1 text-xs text-muted">
-                  Demo profile: not a real person. Shown while few people are nearby; chat is free, no calls or gifts.
+                  Demo profile: not a real person. Shown while few people are nearby; chat and 3D gifts are free, no calls or paid gifts.
                 </p>
               ) : (
                 <p className="mt-1 text-xs tracking-wide text-muted uppercase">Signed-in member</p>

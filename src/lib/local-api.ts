@@ -864,8 +864,8 @@ export async function saveProfile(args: {
   };
 }) {
   const d = args.data;
-  if (!d.photos || d.photos.length < 3) {
-    throw new Error("Add at least 3 photos.");
+  if (!d.photos || d.photos.length < 1) {
+    throw new Error("Add your main photo (1 photo minimum).");
   }
   if (d.photos.length > 5) {
     throw new Error("Maximum 5 photos: 1 main photo + 4 extra.");

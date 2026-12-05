@@ -186,15 +186,15 @@ function Setup() {
         Woman accounts receive 250 welcome credits after setup to chat and stay active.
       </p>
       <p className="mt-2 text-muted">
-        At least 3 photos (a clear main photo of your face + extras), email, phone, and your area. Woman accounts can earn credits from chats and video.
+        A clear main photo of your face (up to 4 extra photos optional), email, phone, and your area. Woman accounts can earn credits from chats and video.
       </p>
       <form
         className="mt-8 space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
           setError(null);
-          if (photos.length < 3) {
-            setError("Add at least 3 photos.");
+          if (photos.length < 1) {
+            setError("Add your main photo (1 photo minimum).");
             return;
           }
           if (!faceOk.includes(photoId(photos[0]))) {
@@ -282,7 +282,7 @@ function Setup() {
               </div>
             ))}
           </div>
-          <p className="mt-1 text-xs text-muted">{photos.length}/3 minimum</p>
+          <p className="mt-1 text-xs text-muted">{photos.length}/5 · 1 main photo needed, extras optional</p>
           {pending.some((id) => photos.some((x) => photoId(x) === id)) ? (
             <p className="mt-1 text-xs text-gold">Photos marked "In review" are shown to others after a quick admin check.</p>
           ) : null}

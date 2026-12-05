@@ -73,6 +73,25 @@ function Thread() {
     const last = fresh[fresh.length - 1];
     if (last) setPopup(last);
   }, [msgs]);
+  // BUG-058: scroll to the newest message on open, after I send, and on arrival when near the bottom.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const nearBottom = useRef(true);
+  const lastCount = useRef(0);
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || !msgs) return;
+    const grew = msgs.length > lastCount.current;
+    const first = lastCount.current === 0;
+    lastCount.current = msgs.length;
+    if (!grew) return;
+    const mine = msgs[msgs.length - 1]?.sender === "me";
+    if (first || mine || nearBottom.current) {
+      requestAnimationFrame(() => {
+        el.scrollTop = el.scrollHeight;
+        nearBottom.current = true;
+      });
+    }
+  }, [msgs]);
   const isMemberChat = q.data?.peerKind === "user";
   // Task 76: free tic-tac-toe in any chat.
   const ttt = useTicTacToe(q.data?.peerKind, q.data?.peerId);
@@ -297,7 +316,15 @@ function Thread() {
         </p>
       ) : null}
 
-      <div className="mt-4 min-h-0 flex-1 space-y-2 overflow-y-auto">
+      <div
+        ref={listRef}
+        data-testid="chat-list"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+        }}
+        className="mt-4 min-h-0 flex-1 space-y-2 overflow-y-auto"
+      >
         {data.messages.map((m) =>
           m.kind === "system" ? (
             <div key={m.id} className="mx-auto max-w-[95%] rounded-2xl border border-border bg-surface/80 px-3 py-2 text-center text-xs text-muted">
