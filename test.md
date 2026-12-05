@@ -5,14 +5,23 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-05 (run 43, Task 84 photo checks f794862)
+## Last run: 2026-12-05 (run 45, FULL pre-release, tasks 84b/94/92/100 at 498cf46)
 | Area | Result | Notes |
 |---|---|---|
 | typecheck | PASS | tsc 0 |
-| e2e photos,auth,profile,discover,chat,admin | PASS | 6/6; real model rejects drawing with "Please use a clear photo of yourself" |
-| e2e:backend | PASS | 33/33 (photos suite now passes) |
-| test:rules | PASS | 63/0 |
-| demo card copy | WARN | BUG-057 |
+| full e2e | FAIL | 33/34; gifts3d fails every run (BUG-060, test bug) |
+| e2e:backend | FAIL | 33/34; same gifts3d test bug |
+| test:rules | PASS | 65/0 |
+| photos 84b, sounds 94, privacy/legal 92, deleteaccount 100 | PASS | photos, chat, tictactoe, legal, deleteaccount suites; hosting privacy + delete-account pages present |
+| profile sync log "Missing or insufficient permissions" | WARN | BUG-059 |
+
+## Previous run: 2026-12-05 (run 44, BUG-057/058 + 1 main photo ae94a18)
+| Area | Result | Notes |
+|---|---|---|
+| typecheck | PASS | tsc 0 |
+| e2e auth,profile,photos,discover,chat,demo | PASS | 6/6 |
+| e2e auth,profile rerun (flake check) | PASS | 2/2, no flake reproduced |
+| demo card copy (BUG-057), chat scroll (BUG-058), 1 main photo | PASS | covered by demo, chat, photos suites |
 
 ## Previous run: 2026-12-05 (run 41, Task 91 coarse location + invite line 5eb1807)
 | Area | Result | Notes |
@@ -236,6 +245,10 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 ## Open bugs (newest first)
 
+### BUG-061 (HIGH, reported by the user 2026-12-05, regression from task 91): "User denied geolocation" on the Redmi although the user tapped Allow
+- Phone: ACCESS_COARSE_LOCATION granted=true (adb dumpsys). Likely cause: Capacitor's BridgeWebChromeClient.onGeolocationPermissionsShowPrompt asks for FINE + COARSE; FINE is no longer in the manifest (task 91), so the WebView geolocation callback returns false. Fix without re-adding FINE: grant the WebView geolocation prompt when COARSE is granted (custom WebChromeClient / MainActivity override), or use a native coarse location call; verify on the Redmi that Discover gets the approximate area.
+
+
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -245,6 +258,8 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-060** (fixed 2026-12-05) e2e gifts3d scroll step now passes `c3` instead of undefined `r.c`.
+- [x] **BUG-059** (fixed 2026-12-05) `saveProfile` sync and Firebase discover now require `getFirebaseCurrentUser()` (`src/lib/local-api.ts`).
 - [x] **BUG-058** (MEDIUM, fixed 2026-12-05) Chat now scrolls to the newest message on open, after sending, and on arrival when near the bottom (`src/routes/chats.$id.tsx`); e2e demo suite.
 - [x] **BUG-057** (LOW, fixed 2026-12-05) Demo card now says "chat and 3D gifts are free, no calls or paid gifts" (`src/routes/discover.tsx:276`); e2e demo suite.
 - [x] **BUG-056** (fixed 2026-12-05) 🎁 shown in demo chats (paywall off): free 3D gifts send + popup; classic/token gifts stay hidden and sendGift still refuses paid gifts for demo.

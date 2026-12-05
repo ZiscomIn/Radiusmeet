@@ -1479,7 +1479,7 @@ const suites = {
     await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
     await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
     // BUG-058: chat opens at the newest message and scrolls to the bottom after sending.
-    await inApp(page, async ({ api, arg }) => { for (let i = 0; i < 25; i++) await api.sendMessage({ data: { conversationId: arg, body: "fill " + i } }); }, r.c);
+    await inApp(page, async ({ api, arg }) => { for (let i = 0; i < 25; i++) await api.sendMessage({ data: { conversationId: arg, body: "fill " + i } }); }, c3);
     await page.reload();
     const list = page.getByTestId("chat-list");
     await list.waitFor({ timeout: 15000 });

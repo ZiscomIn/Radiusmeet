@@ -898,7 +898,7 @@ export async function saveProfile(args: {
     isAdmin: admin,
   });
 
-  if (isFirebaseConfigured()) {
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
     try {
       await uploadProfileToFirebase(local, admin);
     } catch (err) {
@@ -1289,7 +1289,7 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
   let live: Person[] = [];
   const hidden = hiddenPeerIdsForMe();
 
-  if (isFirebaseConfigured() && (myArea || centre.geohash || radius === "world")) {
+  if (isFirebaseConfigured() && getFirebaseCurrentUser() && (myArea || centre.geohash || radius === "world")) {
     try {
       const fbUser = getFirebaseCurrentUser();
       const rows =
