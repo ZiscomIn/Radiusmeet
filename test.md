@@ -254,6 +254,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-062** (HIGH, fixed 2026-12-05) Redmi coarse-only WebView geolocation timed out: new native CoarseLocationBridge (LocationManager NETWORK/PASSIVE last-known, else a 15 s NETWORK update; COARSE only, asked at runtime); geo.ts uses it first on Android, then navigator.geolocation. Verified on Redmi: fix in 13 ms, Discover "Around Mohali".
 - [x] **BUG-061** (HIGH, fixed 2026-12-05) "User denied geolocation" on the Redmi: MainActivity now sets a BridgeWebChromeClient whose geolocation prompt needs only ACCESS_COARSE_LOCATION (FINE not re-added). Verified on Redmi: no denied error; Android receives the fused request (but no fix arrived within 90 s, see report).
 - [x] **BUG-060** (fixed 2026-12-05) e2e gifts3d scroll step now passes `c3` instead of undefined `r.c`.
 - [x] **BUG-059** (fixed 2026-12-05) `saveProfile` sync and Firebase discover now require `getFirebaseCurrentUser()` (`src/lib/local-api.ts`).

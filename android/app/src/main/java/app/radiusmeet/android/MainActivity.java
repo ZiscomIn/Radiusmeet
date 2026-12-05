@@ -20,6 +20,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BillingBridge.class);
         // Task 46: shared profile links (app links, radiusmeet://, Play Install Referrer, share sheet).
         registerPlugin(ShareLinkBridge.class);
+        // BUG-062: native coarse location (NETWORK provider) for WebViews that never return a fix.
+        registerPlugin(CoarseLocationBridge.class);
         super.onCreate(savedInstanceState);
         // BUG-061: Capacitor's default prompt requires FINE + COARSE; we only declare COARSE (task 91).
         getBridge().getWebView().setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
@@ -41,6 +43,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == CoarseLocationBridge.PERM_REQ) {
+            CoarseLocationBridge.onPermissionResult(grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        }
         if (requestCode == COARSE_REQ && pendingGeoCallback != null) {
             boolean ok = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             pendingGeoCallback.invoke(pendingGeoOrigin, ok, false);

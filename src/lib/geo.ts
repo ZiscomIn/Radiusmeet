@@ -313,19 +313,77 @@ export function setLocationConsent(v: Exclude<LocationConsent, null>) {
  * Coarse position, rounded at once to a geohash. The exact coordinates never leave this
  * function. Low accuracy only (Android: ACCESS_COARSE_LOCATION).
  */
-export function getRoundedPosition(timeoutMs = 12000): Promise<{ geohash: string; lat: number; lng: number }> {
+type RoundedPos = { geohash: string; lat: number; lng: number };
+function roundPos(lat: number, lng: number): RoundedPos {
+  const geohash = encodeGeohash(lat, lng);
+  const c = decodeGeohash(geohash);
+  return { geohash, lat: Math.round(c.lat * 100) / 100, lng: Math.round(c.lng * 100) / 100 };
+}
+
+type GeoNative = { request(id: string): void };
+type GeoWin = Window & {
+  RadiusMeetGeoNative?: GeoNative;
+  __rmGeoResult?: (id: string, lat: number | null, lng: number | null, err: string | null) => void;
+  __rmGeoWaiters?: Map<string, (r: { lat: number | null; lng: number | null; err: string | null }) => void>;
+};
+
+/** BUG-062: Android app only. Native coarse location (NETWORK provider), COARSE permission only. */
+function nativeCoarsePosition(timeoutMs: number): Promise<RoundedPos> | null {
+  if (typeof window === "undefined") return null;
+  const w = window as GeoWin;
+  const bridge = w.RadiusMeetGeoNative;
+  if (!bridge || typeof bridge.request !== "function") return null;
+  if (!w.__rmGeoWaiters) {
+    w.__rmGeoWaiters = new Map();
+    w.__rmGeoResult = (id, lat, lng, err) => {
+      const cb = w.__rmGeoWaiters!.get(id);
+      w.__rmGeoWaiters!.delete(id);
+      cb?.({ lat, lng, err });
+    };
+  }
+  const id = `g${Date.now()}${Math.floor(Math.random() * 1e6)}`;
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => {
+      w.__rmGeoWaiters!.delete(id);
+      reject(new Error("Timeout expired"));
+    }, timeoutMs);
+    w.__rmGeoWaiters!.set(id, ({ lat, lng, err }) => {
+      clearTimeout(t);
+      if (lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng)) resolve(roundPos(lat, lng));
+      else reject(new Error(err || "Could not get location."));
+    });
+    try {
+      bridge.request(id);
+    } catch (e) {
+      clearTimeout(t);
+      w.__rmGeoWaiters!.delete(id);
+      reject(e instanceof Error ? e : new Error("Could not get location."));
+    }
+  });
+}
+
+export async function getRoundedPosition(timeoutMs = 12000): Promise<RoundedPos> {
+  // Android app: native first (permission prompt + 15 s network fix), then the WebView.
+  const native = nativeCoarsePosition(Math.max(timeoutMs, 20000));
+  if (native) {
+    try {
+      return await native;
+    } catch (e) {
+      if (e instanceof Error && /denied/i.test(e.message)) throw e;
+    }
+  }
+  return webPosition(timeoutMs);
+}
+
+function webPosition(timeoutMs: number): Promise<RoundedPos> {
   return new Promise((resolve, reject) => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       reject(new Error("Location not supported on this device."));
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const geohash = encodeGeohash(pos.coords.latitude, pos.coords.longitude);
-        const c = decodeGeohash(geohash);
-        // Only the cell centre is returned (used for the free city-name lookup).
-        resolve({ geohash, lat: Math.round(c.lat * 100) / 100, lng: Math.round(c.lng * 100) / 100 });
-      },
+      // Only the cell centre is returned (used for the free city-name lookup).
+      (pos) => resolve(roundPos(pos.coords.latitude, pos.coords.longitude)),
       (err) => reject(new Error(err.message || "Could not get location.")),
       { enableHighAccuracy: false, timeout: timeoutMs, maximumAge: 10 * 60 * 1000 },
     );
