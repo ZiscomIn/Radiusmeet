@@ -99,7 +99,23 @@ import {
   adminReviewSelfie,
   findUserIdByEmail,
   GAME_INVITE_PAYLOAD,
+  photoId,
+  publicMainPhoto,
+  localExtrasFor,
+  setLocalExtraAccess,
+  markLocalPhotoApproved,
+  listPhotoReviews,
+  adminReviewPhoto,
 } from "@/lib/local-store";
+import {
+  adminApplyPhotoReview,
+  adminListPhotoReviews,
+  fetchPeerExtras,
+  myCloudExtraIds,
+  queuePhotoReview,
+  saveMyExtras,
+  setRemoteExtraAccess,
+} from "@/lib/photo-remote";
 import { batch3Remote, type RemoteEarning } from "@/lib/batch3-remote";
 import { realCallUid } from "@/lib/webrtc";
 import type { WithdrawLine } from "@/lib/local-store";
@@ -649,7 +665,7 @@ export async function restoreProfileFromCloud(
     seeking: fp.seeking as any,
     bio: fp.bio ?? "",
     photoData: fp.photoData ?? null,
-    photos: fp.photoData ? [fp.photoData] : [],
+    photos: fp.photoData ? [fp.photoData, ...(await fetchPeerExtras(uid).catch(() => [] as string[]))] : [],
     email: priv?.email || authEmail,
     phone: priv?.phone ?? "",
     hobbies: fp.hobbies ?? [],
@@ -742,6 +758,8 @@ export async function getMe() {
       selfie_review: profile.selfieReview ?? null,
       selfie_warn_at: profile.selfieWarnAt ?? null,
       founding_member: getFounding(profile.userId)?.n ?? null,
+      pending_photos: profile.pendingPhotos ?? [],
+      extra_access_count: profile.extraAccess?.length ?? 0,
     },
     founding_welcome: foundingWelcome(),
     daily_reward: { ...getDailyRewardState(), justGranted: lastDailyReward },
@@ -832,6 +850,8 @@ export async function saveProfile(args: {
     bio: string;
     photoData: string | null;
     photos: string[];
+    /** Task 84: ids of photos the on-device check held for admin review. */
+    pendingPhotos?: string[];
     email: string;
     phone: string;
     hobbies: string[];
@@ -847,6 +867,9 @@ export async function saveProfile(args: {
   if (!d.photos || d.photos.length < 3) {
     throw new Error("Add at least 3 photos.");
   }
+  if (d.photos.length > 5) {
+    throw new Error("Maximum 5 photos: 1 main photo + 4 extra.");
+  }
   if (!d.email?.trim() || !d.phone?.trim()) {
     throw new Error("Email and phone number are required.");
   }
@@ -859,6 +882,7 @@ export async function saveProfile(args: {
     bio: d.bio,
     photoData: d.photos[0] ?? null,
     photos: d.photos,
+    pendingPhotos: d.pendingPhotos,
     email: d.email.trim(),
     phone: d.phone.trim(),
     hobbies: d.hobbies,
@@ -886,6 +910,34 @@ export async function saveProfile(args: {
 async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getProfile>>, admin: boolean) {
   const fbUser = getFirebaseCurrentUser();
   const userId = fbUser?.uid ?? local.userId;
+  // Task 84: held photos stay out of the public profile until the admin approves them.
+  const pend = new Set(local.pendingPhotos ?? []);
+  const main = local.photos[0] ?? local.photoData ?? null;
+  let mainOut: string | null = main;
+  let mainId: string | null = main ? photoId(main) : null;
+  if (main && mainId && pend.has(mainId)) {
+    const cloud = await getFirebaseProfile(userId).catch(() => null);
+    if (cloud?.photoId === mainId && cloud.photoData) markLocalPhotoApproved(local.userId, mainId);
+    else {
+      void queuePhotoReview(main, true, "review").catch(() => {});
+      mainOut = null;
+      mainId = null;
+    }
+  }
+  const extras = local.photos.slice(1, 5);
+  if (extras.length || local.photos.length) {
+    const cloudIds = extras.some((x) => pend.has(photoId(x))) ? await myCloudExtraIds().catch(() => [] as string[]) : [];
+    const okExtras: string[] = [];
+    for (const x of extras) {
+      const id = photoId(x);
+      if (!pend.has(id)) okExtras.push(x);
+      else if (cloudIds.includes(id)) {
+        markLocalPhotoApproved(local.userId, id);
+        okExtras.push(x);
+      } else void queuePhotoReview(x, false, "review").catch(() => {});
+    }
+    await saveMyExtras(okExtras).catch((e) => console.warn("extra photos sync failed", e));
+  }
   // BUG-043/044: email/phone go to the owner-only private doc; isAdmin is never written.
   await saveFirebaseProfile({
     userId,
@@ -894,7 +946,8 @@ async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getP
     gender: local.gender,
     seeking: local.seeking,
     bio: local.bio,
-    photoData: local.photoData,
+    photoData: mainOut,
+    photoId: mainId,
     area: local.area,
     lat: local.lat,
     lng: local.lng,
@@ -1300,7 +1353,7 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
       bio: p.bio,
       hue: 200,
       tagline: p.isAdmin ? "Admin" : "On this device",
-      photo: p.photoData ?? p.photos?.[0] ?? null,
+      photo: publicMainPhoto(p),
       area: p.area || myArea || "Nearby",
       distanceLabel: place.label ?? (place.km == null && !p.hideDistance ? "Same device" : null),
       distanceKm: place.km,
@@ -1530,7 +1583,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
       gender: p?.gender ?? "",
       bio: p?.bio ?? "",
       hue: 200,
-      photo: p?.photoData ?? p?.photos?.[0] ?? null,
+      photo: publicMainPhoto(p),
       sample: false,
       online: pres.online,
       status: pres.status,
@@ -2716,7 +2769,22 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
       if (!p.hideDistance && !nearHidden && km != null) distance = `~${km < 2 ? "<2" : Math.round(km)} km`;
     }
   }
+  // Task 84: extra photos only if the owner unlocked them for me; my own allow toggle for them.
+  const meId = getSessionUserId();
+  const realPeer = !chat.peer.sample && Boolean(peerId);
+  let extras: string[] = [];
+  if (realPeer) {
+    extras = getProfile(peerId)
+      ? localExtrasFor(peerId, meId)
+      : isFirebaseConfigured() && getFirebaseCurrentUser()
+        ? await fetchPeerExtras(peerId)
+        : [];
+  }
+  const myExtras = Math.max(0, (me?.photos?.length ?? 0) - 1);
   return {
+    extras,
+    canShareExtras: realPeer && myExtras > 0,
+    sharingExtras: realPeer && Boolean(me?.extraAccess?.includes(peerId)),
     name: chat.peer.name,
     age: chat.peer.age,
     bio: chat.peer.bio,
@@ -2730,4 +2798,60 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
     area,
     distance,
   };
+}
+
+// ---------- task 84: extra photos + photo review ----------
+
+/** Task 84: let the person in this chat see my extra photos (or lock them again). */
+export async function setExtraPhotosAccess(args: { data: { conversationId: string; allow: boolean } }) {
+  const conv = getConversation(args.data.conversationId) || getConversation(decodeURIComponent(args.data.conversationId));
+  const peerId = conv?.peerId;
+  if (!conv || !peerId || conv.peerKind === "sample" || isDemoConversation(conv.id)) {
+    return { ok: false as const, message: "Not available for demo profiles" };
+  }
+  const list = setLocalExtraAccess(peerId, args.data.allow);
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    try {
+      await setRemoteExtraAccess(peerId, args.data.allow);
+    } catch (e) {
+      console.warn("extra photo access sync failed", e);
+    }
+  }
+  return { ok: true as const, sharing: list.includes(peerId) };
+}
+
+/** Task 84: admin queue of photos held for review (this device + Firestore). */
+export async function getPhotoReviewQueue() {
+  const local = listPhotoReviews().map((r) => ({ key: `l:${r.userId}:${r.photoId}`, source: "local" as const, ...r }));
+  let remote: Array<{ key: string; source: "cloud"; userId: string; name: string; email: string; photoId: string; data: string; main: boolean }> = [];
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    try {
+      remote = (await adminListPhotoReviews()).map((r) => ({
+        key: `c:${r.id}`,
+        source: "cloud" as const,
+        userId: r.uid,
+        name: r.uid.slice(0, 8),
+        email: "",
+        photoId: r.photoId,
+        data: r.data,
+        main: r.main,
+      }));
+    } catch (e) {
+      console.warn("photo review queue (cloud) failed", e);
+    }
+  }
+  return [...local, ...remote.filter((r) => !local.some((l) => l.userId === r.userId && l.photoId === r.photoId))];
+}
+
+export async function adminReviewPhotoAction(args: { data: { key: string; action: "approve" | "reject" } }) {
+  const { key, action } = args.data;
+  if (key.startsWith("l:")) {
+    const [, userId, id] = key.split(":");
+    return adminReviewPhoto(userId, id, action) ? { ok: true as const } : { ok: false as const, message: "Not found" };
+  }
+  const id = key.slice(2);
+  const r = (await adminListPhotoReviews()).find((x) => x.id === id);
+  if (!r) return { ok: false as const, message: "Not found" };
+  await adminApplyPhotoReview(r, action);
+  return { ok: true as const };
 }

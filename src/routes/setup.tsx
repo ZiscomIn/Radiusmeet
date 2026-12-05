@@ -6,7 +6,10 @@ import { HOBBY_OPTIONS, type SmokeDrink } from "@/lib/economy";
 import { saveProfile, saveSelfie } from "@/lib/local-api";
 import { SelfieCapture } from "@/components/selfie-capture";
 import { getRoundedPosition, nearestCity, RADIUS_CHOICES, setLocationConsent } from "@/lib/geo";
-import { getProfile, getSessionAccount, localSignOut } from "@/lib/local-store";
+import { getProfile, getSessionAccount, localSignOut, photoId } from "@/lib/local-store";
+import { checkPhoto, NO_FACE_MESSAGE } from "@/lib/photo-check";
+
+const MAX_PHOTOS = 5; // task 84: 1 main photo + 4 extra
 
 export const Route = createFileRoute("/setup")({
   component: () => (
@@ -28,6 +31,10 @@ function Setup() {
   const [seeking, setSeeking] = useState<"women" | "men" | "everyone">("everyone");
   const [bio, setBio] = useState("");
   const [photos, setPhotos] = useState<string[]>([]);
+  // Task 84: photo ids held for admin review, and ids that passed the face check (main photo).
+  const [pending, setPending] = useState<string[]>([]);
+  const [faceOk, setFaceOk] = useState<string[]>([]);
+  const [checking, setChecking] = useState(false);
   const [email, setEmail] = useState(account?.email ?? "");
   const [phone, setPhone] = useState("");
   const [hobbies, setHobbies] = useState<string[]>([]);
@@ -54,6 +61,7 @@ function Setup() {
           bio,
           photoData: photos[0] ?? null,
           photos,
+          pendingPhotos: pending.filter((id) => photos.some((x) => photoId(x) === id)),
           email: email.trim(),
           phone: phone.trim(),
           hobbies,
@@ -76,12 +84,13 @@ function Setup() {
   });
 
   async function onPhoto(file: File) {
-    if (photos.length >= 6) {
-      setError("Maximum 6 photos.");
+    if (photos.length >= MAX_PHOTOS) {
+      setError("Maximum 5 photos: 1 main photo + 4 extra.");
       return;
     }
+    setError(null);
     const bmp = await createImageBitmap(file);
-    const size = 480;
+    const size = photos.length === 0 ? 480 : 400;
     const canvas = document.createElement("canvas");
     canvas.width = size;
     canvas.height = size;
@@ -91,7 +100,19 @@ function Setup() {
     const w = bmp.width * scale;
     const h = bmp.height * scale;
     ctx.drawImage(bmp, (size - w) / 2, (size - h) / 2, w, h);
-    setPhotos((p) => [...p, canvas.toDataURL("image/jpeg", 0.72)]);
+    const data = canvas.toDataURL("image/jpeg", 0.72);
+    const main = photos.length === 0;
+    // Task 84: on-device checks (face for the main photo, adult content for every photo).
+    setChecking(true);
+    const v = await checkPhoto(data, { needFace: main }).finally(() => setChecking(false));
+    if (!v.ok) {
+      setError(v.message ?? NO_FACE_MESSAGE);
+      return;
+    }
+    const id = photoId(data);
+    if (v.review) setPending((p) => [...p, id]);
+    if (main) setFaceOk((p) => [...p, id]);
+    setPhotos((p) => [...p, data]);
   }
 
   function toggleHobby(h: string) {
@@ -165,7 +186,7 @@ function Setup() {
         Woman accounts receive 250 welcome credits after setup to chat and stay active.
       </p>
       <p className="mt-2 text-muted">
-        At least 3 photos, email, phone, and your area. Woman accounts can earn credits from chats and video.
+        At least 3 photos (a clear main photo of your face + extras), email, phone, and your area. Woman accounts can earn credits from chats and video.
       </p>
       <form
         className="mt-8 space-y-4"
@@ -174,6 +195,23 @@ function Setup() {
           setError(null);
           if (photos.length < 3) {
             setError("Add at least 3 photos.");
+            return;
+          }
+          if (!faceOk.includes(photoId(photos[0]))) {
+            // The main photo changed (first one removed): check the new one for a face.
+            setChecking(true);
+            void checkPhoto(photos[0], { needFace: true })
+              .then((v) => {
+                if (!v.ok) {
+                  setError(`Main photo: ${v.message ?? NO_FACE_MESSAGE}`);
+                  return;
+                }
+                const id = photoId(photos[0]);
+                setFaceOk((p) => [...p, id]);
+                if (v.review) setPending((p) => (p.includes(id) ? p : [...p, id]));
+                setError("Main photo checked. Tap Save again.");
+              })
+              .finally(() => setChecking(false));
             return;
           }
           if (!email.trim() || !phone.trim()) {
@@ -192,18 +230,29 @@ function Setup() {
         }}
       >
         <div className="block">
-          <span className="mb-2 block text-sm text-muted">Photos (min 3, max 6)</span>
+          <span className="mb-2 block text-sm text-muted">Photos (min 3, max 5)</span>
+          <p className="mb-2 text-xs text-muted" data-testid="photo-rules">
+            Photo 1 is your main photo: a clear photo of your face (everyone sees it). Up to 4 extra photos of you
+            (face or full body) stay locked: only people you allow in a chat can see them.
+          </p>
           <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-border bg-surface px-4 py-6 text-center transition hover:border-gold hover:bg-gold/5">
             <span className="text-2xl">📷</span>
             <span className="text-sm font-medium text-fg">
-              {photos.length >= 6 ? "Maximum 6 photos reached" : "Tap to upload a photo"}
+              {checking
+                ? "Checking photo…"
+                : photos.length >= MAX_PHOTOS
+                  ? "Maximum 5 photos reached"
+                  : photos.length === 0
+                    ? "Tap to upload your main photo (your face)"
+                    : "Tap to upload an extra photo"}
             </span>
-            <span className="text-xs text-muted">JPG or PNG · square crop applied</span>
+            <span className="text-xs text-muted">JPG or PNG · square crop applied · checked on your phone</span>
             <input
               type="file"
               accept="image/*"
               className="sr-only"
-              disabled={photos.length >= 6}
+              data-testid="photo-input"
+              disabled={photos.length >= MAX_PHOTOS || checking}
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) void onPhoto(f);
@@ -213,8 +262,16 @@ function Setup() {
           </label>
           <div className="mt-3 flex flex-wrap gap-2">
             {photos.map((src, i) => (
-              <div key={i} className="relative">
+              <div key={i} className="relative" data-testid="setup-photo">
                 <img src={src} alt="" className="h-24 w-24 rounded-2xl object-cover" />
+                <span className="absolute bottom-1 left-1 rounded-full bg-black/60 px-1.5 text-[10px] text-white">
+                  {i === 0 ? "Main" : "🔒 Extra"}
+                </span>
+                {pending.includes(photoId(src)) ? (
+                  <span data-testid="photo-pending" className="absolute top-1 left-1 rounded-full bg-gold px-1.5 text-[10px] text-black">
+                    In review
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   className="absolute -top-1 -right-1 rounded-full bg-primary px-1.5 text-xs text-primary-fg"
@@ -226,6 +283,9 @@ function Setup() {
             ))}
           </div>
           <p className="mt-1 text-xs text-muted">{photos.length}/3 minimum</p>
+          {pending.some((id) => photos.some((x) => photoId(x) === id)) ? (
+            <p className="mt-1 text-xs text-gold">Photos marked "In review" are shown to others after a quick admin check.</p>
+          ) : null}
         </div>
 
         <label className="block">
@@ -426,7 +486,7 @@ function Setup() {
         {error ? <p className="text-sm text-primary">{error}</p> : null}
         <button
           className="w-full rounded-full bg-primary py-3 font-semibold text-primary-fg"
-          disabled={save.isPending}
+          disabled={save.isPending || checking}
         >
           {save.isPending ? "Saving…" : "Enter RadiusMeet"}
         </button>

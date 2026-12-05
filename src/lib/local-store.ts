@@ -82,7 +82,95 @@ export type LocalProfile = {
   /** Task 29: admin review: auto (approved straight away), ok, warned. */
   selfieReview?: "auto" | "ok" | "warned";
   selfieWarnAt?: number;
+  /** Task 84: ids (photoId) of my photos held for admin review (others don't see them yet). */
+  pendingPhotos?: string[];
+  /** Task 84: people I allowed to see my extra photos (photos[1..4]); locked for everyone else. */
+  extraAccess?: string[];
 };
+
+/** Task 84: short stable id of a photo (FNV-1a of the data URL). */
+export function photoId(data: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < data.length; i++) {
+    h ^= data.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36) + data.length.toString(36);
+}
+
+/** Task 84: the main photo others may see (null while it waits for admin review). */
+export function publicMainPhoto(p: Pick<LocalProfile, "photos" | "photoData" | "pendingPhotos"> | null | undefined): string | null {
+  if (!p) return null;
+  const main = p.photos?.[0] ?? p.photoData ?? null;
+  if (!main) return null;
+  return p.pendingPhotos?.includes(photoId(main)) ? null : main;
+}
+
+/** Task 84: extra photos (after the main one) that passed review. */
+export function approvedExtras(p: Pick<LocalProfile, "photos" | "pendingPhotos"> | null | undefined): string[] {
+  if (!p) return [];
+  return (p.photos ?? []).slice(1, 5).filter((x) => !p.pendingPhotos?.includes(photoId(x)));
+}
+
+/** Task 84: extra photos of `ownerId` that `viewerId` may see (owner's allow list, local mode). */
+export function localExtrasFor(ownerId: string, viewerId: string | null): string[] {
+  const p = read().profiles[ownerId];
+  if (!p || !viewerId) return [];
+  if (ownerId !== viewerId && !p.extraAccess?.includes(viewerId)) return [];
+  return approvedExtras(p);
+}
+
+/** Task 84: allow / lock my extra photos for one person. Returns the new allow list. */
+export function setLocalExtraAccess(viewerId: string, allow: boolean): string[] {
+  const s = read();
+  const me = s.sessionUserId;
+  const p = me ? s.profiles[me] : null;
+  if (!p || !viewerId || viewerId === me) return p?.extraAccess ?? [];
+  const cur = new Set(p.extraAccess ?? []);
+  if (allow) cur.add(viewerId);
+  else cur.delete(viewerId);
+  p.extraAccess = [...cur].slice(-500);
+  write(s);
+  return p.extraAccess;
+}
+
+/** Task 84: mark one of my photos approved (the cloud says the admin approved it). */
+export function markLocalPhotoApproved(userId: string, id: string) {
+  const s = read();
+  const p = s.profiles[userId];
+  if (!p?.pendingPhotos?.includes(id)) return;
+  p.pendingPhotos = p.pendingPhotos.filter((x) => x !== id);
+  write(s);
+}
+
+/** Task 84: admin queue (local mode): photos held for review. */
+export function listPhotoReviews() {
+  const out: Array<{ userId: string; name: string; email: string; photoId: string; data: string; main: boolean }> = [];
+  for (const p of Object.values(read().profiles)) {
+    for (const id of p.pendingPhotos ?? []) {
+      const i = (p.photos ?? []).findIndex((x) => photoId(x) === id);
+      if (i < 0) continue;
+      out.push({ userId: p.userId, name: p.displayName, email: p.email, photoId: id, data: p.photos[i], main: i === 0 });
+    }
+  }
+  return out;
+}
+
+/** Task 84: admin approves (others can see it) or rejects (photo removed) a held photo. */
+export function adminReviewPhoto(userId: string, id: string, action: "approve" | "reject"): boolean {
+  const s = read();
+  const p = s.profiles[userId];
+  if (!p?.pendingPhotos?.includes(id)) return false;
+  p.pendingPhotos = p.pendingPhotos.filter((x) => x !== id);
+  if (action === "reject") {
+    p.photos = (p.photos ?? []).filter((x) => photoId(x) !== id);
+    p.photoData = p.photos[0] ?? null;
+    // A rejected main photo is never shown: the next photo waits for review too.
+    if (p.photos[0] && !p.pendingPhotos.includes(photoId(p.photos[0]))) p.pendingPhotos.push(photoId(p.photos[0]));
+  }
+  write(s);
+  return true;
+}
 
 export type LocalWallet = {
   credits: number;
@@ -574,6 +662,11 @@ export function saveLocalProfile(
     selfie: s.profiles[userId]?.selfie,
     selfieReview: s.profiles[userId]?.selfieReview,
     selfieWarnAt: s.profiles[userId]?.selfieWarnAt,
+    // Task 84: held photos (only ids of photos still in the list) and the extra-photo allow list.
+    pendingPhotos: (data.pendingPhotos ?? s.profiles[userId]?.pendingPhotos ?? []).filter((id) =>
+      photos.some((x) => photoId(x) === id),
+    ),
+    extraAccess: s.profiles[userId]?.extraAccess ?? data.extraAccess ?? [],
   };
   s.profiles[userId] = profile;
   const w = ensureWallet(s, userId);

@@ -19,7 +19,7 @@ import {
   setMyStatus,
   syncRemoteEarnings,
 } from "@/lib/local-api";
-import type { PayoutMethod } from "@/lib/local-store";
+import { photoId, type PayoutMethod } from "@/lib/local-store";
 import { SelfieCapture } from "@/components/selfie-capture";
 import { ShareProfileBox } from "@/components/share-profile";
 import { LegalLinks } from "@/components/legal-page";
@@ -262,8 +262,16 @@ function Me() {
         <div className="mt-6 overflow-hidden rounded-3xl border border-border bg-surface">
           <div className="flex gap-1 overflow-x-auto">
             {(p.photos?.length ? p.photos : p.photo_data ? [p.photo_data] : []).map((src: string, i: number) => (
-              <div key={i} className="h-56 w-40 shrink-0">
+              <div key={i} className="relative h-56 w-40 shrink-0" data-testid="me-photo">
                 <Portrait name={p.display_name} photo={src} />
+                <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white">
+                  {i === 0 ? "Main · everyone" : `🔒 Extra · ${p.extra_access_count ?? 0} allowed`}
+                </span>
+                {(p.pending_photos ?? []).includes(photoId(src)) ? (
+                  <span data-testid="me-photo-pending" className="absolute top-2 left-2 rounded-full bg-gold px-2 py-0.5 text-[10px] text-black">
+                    In review
+                  </span>
+                ) : null}
               </div>
             ))}
             {!p.photos?.length && !p.photo_data ? (

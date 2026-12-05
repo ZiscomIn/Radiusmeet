@@ -101,6 +101,8 @@ export type FirebaseProfile = {
   seeking: string;
   bio: string;
   photoData: string | null;
+  /** Task 84: id of the main photo (null while it waits for admin review). */
+  photoId?: string | null;
   area: string;
   /** Task 37: always null (exact coordinates are never stored). */
   lat: number | null;

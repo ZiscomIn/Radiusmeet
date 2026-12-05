@@ -49,6 +49,11 @@ service cloud.firestore {
       // Admin may change only the admin fields on anyone's profile.
       allow update: if isAdmin() && resource != null
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(adminKeys());
+      // Task 84: the admin approves a held main photo (photoData + photoId only).
+      allow update: if isAdmin() && resource != null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photoData', 'photoId'])
+        && (request.resource.data.photoData == null
+            || (request.resource.data.photoData is string && request.resource.data.photoData.size() <= 400000));
       // Owner writes their profile, but can never make themselves admin through it.
       allow create, update: if isMe(userId)
         && ownerKeysOk()
@@ -69,6 +74,24 @@ service cloud.firestore {
         && shareCodeOk();
       allow delete: if isMe(userId) || isAdmin();
 
+      // Task 84: up to 4 extra photos, locked: only the owner, the admin and people the owner
+      // allowed (an extraAccess/{viewerUid} row) can read them.
+      match /extras/{docId} {
+        allow read: if isMe(userId) || isAdmin()
+          || (signedIn() && exists(/databases/$(database)/documents/profiles/$(userId)/extraAccess/$(request.auth.uid)));
+        allow write: if (isMe(userId) || isAdmin()) && docId == 'photos'
+          && (request.resource == null
+              || (request.resource.data.keys().hasOnly(['items', 'updatedAt'])
+                  && request.resource.data.items is list && request.resource.data.items.size() <= 4));
+      }
+      // Task 84: the owner's allow list for extra photos (one row per allowed person).
+      match /extraAccess/{viewerId} {
+        allow read: if isMe(userId) || isMe(viewerId) || isAdmin();
+        allow create: if isMe(userId) && viewerId != userId
+          && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at is int;
+        allow delete: if isMe(userId) || isAdmin();
+      }
+
       // BUG-044: owner-only contact details (email, phone); the admin may read and fix them.
       match /private/{docId} {
         allow read: if isMe(userId) || isAdmin();
@@ -82,6 +105,20 @@ service cloud.firestore {
                   && (!('updatedAt' in request.resource.data)
                       || request.resource.data.updatedAt is int || request.resource.data.updatedAt is timestamp)));
       }
+    }
+
+    // Task 84: photos held by the on-device check wait here for the admin (owner creates once,
+    // only the admin reads, approves or deletes).
+    match /photoReviews/{reviewId} {
+      allow read, delete: if isAdmin();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        && reviewId == request.auth.uid + '_' + request.resource.data.photoId
+        && request.resource.data.keys().hasOnly(['uid', 'photoId', 'main', 'data', 'reason', 'createdAt'])
+        && request.resource.data.photoId is string && request.resource.data.photoId.size() <= 40
+        && request.resource.data.main is bool
+        && request.resource.data.data is string && request.resource.data.data.size() <= 400000
+        && request.resource.data.reason is string && request.resource.data.reason.size() <= 40
+        && request.resource.data.createdAt is int;
     }
 
     // BUG-037: client-written wallet mirror (Spark, no server; interim until task 30). The owner

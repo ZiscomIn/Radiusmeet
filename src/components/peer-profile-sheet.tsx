@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
-import { badgeChip, getChatPeerProfile } from "@/lib/local-api";
+import { badgeChip, getChatPeerProfile, setExtraPhotosAccess } from "@/lib/local-api";
 import { SHARE_BASE_URL } from "@/lib/share-link";
 import { useWordFilter } from "@/lib/word-filter";
 
@@ -15,6 +15,16 @@ export function PeerProfileSheet({ conversationId, onClose }: { conversationId: 
     queryFn: () => getChatPeerProfile({ data: { conversationId } }),
   });
   const p = q.data;
+  const qc = useQueryClient();
+  // Task 84: my extra photos stay locked unless I allow this person.
+  const toggle = useMutation({
+    mutationFn: (allow: boolean) => setExtraPhotosAccess({ data: { conversationId, allow } }),
+    onSuccess: (r) => {
+      if (!r.ok) setMsg(r.message);
+      void qc.invalidateQueries({ queryKey: ["peer-profile", conversationId] });
+      void qc.invalidateQueries({ queryKey: ["me"] });
+    },
+  });
   const share = async () => {
     // Shares the app, never the person's location or contact details.
     const text = `Meet people nearby on RadiusMeet: ${SHARE_BASE_URL}`;
@@ -60,6 +70,24 @@ export function PeerProfileSheet({ conversationId, onClose }: { conversationId: 
                 </p>
               ) : null}
               {p.bio ? <p className="text-muted" data-testid="peer-profile-bio">{mask(p.bio).text}</p> : null}
+              {p.extras.length ? (
+                <div data-testid="peer-extra-photos" className="flex gap-2 overflow-x-auto pt-1">
+                  {p.extras.map((src, i) => (
+                    <img key={i} src={src} alt="" data-testid="peer-extra-photo" className="h-28 w-24 shrink-0 rounded-xl object-cover" />
+                  ))}
+                </div>
+              ) : null}
+              {p.canShareExtras ? (
+                <button
+                  type="button"
+                  data-testid="share-extras-toggle"
+                  disabled={toggle.isPending}
+                  className="rounded-full border border-border px-3 py-1.5 text-xs"
+                  onClick={() => toggle.mutate(!p.sharingExtras)}
+                >
+                  {p.sharingExtras ? "🔓 Your extra photos are visible to them · Lock" : "🔒 Let them see your extra photos"}
+                </button>
+              ) : null}
               {p.interests.length ? (
                 <div className="flex flex-wrap gap-2">
                   {p.interests.map((t) => (

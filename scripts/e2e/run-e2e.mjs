@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, gifts3d, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, wordfilter, ui
+ * Suites: presence, photos, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, gifts3d, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, wordfilter, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -742,6 +742,201 @@ const suites = {
     await freshUser(page, { email: "prof@t.io", gender: "man", seeking: "women" });
     const me = await inApp(page, async ({ api }) => api.getMe());
     assert(me.profile && me.profile.photos.length === 3, "profile not saved");
+  },
+
+  // Task 84: main photo needs a face, adult check on every photo (stubbed models here), borderline
+  // held for admin review, up to 4 extra photos locked unless the owner allows a person.
+  async photos(page) {
+    // Pure thresholds of the on-device verdict.
+    const v = await inApp(page, async () => {
+      const pc = await import("/src/lib/photo-check.ts");
+      const s = (o) => ({ porn: 0, hentai: 0, sexy: 0, drawing: 0, faceScore: 0.95, faceArea: 0.1, ...o });
+      return {
+        adult: pc.verdictFromScores(s({ porn: 0.9 }), false),
+        border: pc.verdictFromScores(s({ porn: 0.4 }), false),
+        sexy: pc.verdictFromScores(s({ sexy: 0.7 }), true),
+        noFace: pc.verdictFromScores(s({ faceScore: 0.2 }), true),
+        tiny: pc.verdictFromScores(s({ faceArea: 0.005 }), true),
+        cartoon: pc.verdictFromScores(s({ drawing: 0.8 }), true),
+        extraNoFace: pc.verdictFromScores(s({ faceScore: 0 }), false),
+        clean: pc.verdictFromScores(s({}), true),
+      };
+    });
+    assert(!v.adult.ok && v.adult.reason === "adult", "clear adult must be refused");
+    assert(v.border.ok && v.border.review && v.sexy.ok && v.sexy.review, "borderline must go to admin review");
+    assert(!v.noFace.ok && /clear photo of yourself/.test(v.noFace.message) && !v.tiny.ok && !v.cartoon.ok, "main photo without a real face must be refused");
+    assert(v.extraNoFace.ok && !v.extraNoFace.review, "extra photos don't need a face");
+    assert(v.clean.ok && !v.clean.review, "clean face photo should pass");
+
+    // Real models: a flat colour has no face -> refused, or (model can't load) let through to review.
+    const real = await inApp(page, async () => {
+      const pc = await import("/src/lib/photo-check.ts");
+      const c = document.createElement("canvas");
+      c.width = c.height = 224;
+      const x = c.getContext("2d");
+      x.fillStyle = "#3a7"; x.fillRect(0, 0, 224, 224);
+      const t0 = Date.now();
+      const r = await pc.checkPhoto(c.toDataURL("image/jpeg"), { needFace: true });
+      return { ...r, ms: Date.now() - t0 };
+    });
+    console.log("photos: real on-device check:", JSON.stringify(real));
+    assert((!real.ok && ["no-face", "drawing"].includes(real.reason)) || (real.ok && real.review && real.reason === "unavailable"),
+      "real model check on a blank image: " + JSON.stringify(real));
+
+    // Stub the models from here on: red = adult, orange = borderline, blue = no face, else ok.
+    const stub = () => {
+      window.__rmPhotoCheck = async (dataUrl, needFace) => {
+        const img = new Image();
+        img.src = dataUrl;
+        await img.decode();
+        const c = document.createElement("canvas");
+        c.width = c.height = 8;
+        const x = c.getContext("2d");
+        x.drawImage(img, 0, 0, 8, 8);
+        const [r, g, b] = x.getImageData(4, 4, 1, 1).data;
+        if (r > 200 && g < 60 && b < 60) return { ok: false, review: false, reason: "adult", message: "This photo can't be used: adult content isn't allowed." };
+        if (r > 200 && g > 100 && g < 190 && b < 60) return { ok: true, review: true, reason: "borderline" };
+        if (needFace && b > 200 && r < 60) return { ok: false, review: false, reason: "no-face", message: "Please use a clear photo of yourself" };
+        return { ok: true, review: false };
+      };
+    };
+    await page.addInitScript(stub);
+    const img = async (color) => {
+      const b64 = await page.evaluate((c) => {
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = 64;
+        const x = cv.getContext("2d");
+        x.fillStyle = c; x.fillRect(0, 0, 64, 64);
+        return cv.toDataURL("image/png").split(",")[1];
+      }, color);
+      return { name: `${color.slice(1)}.png`, mimeType: "image/png", buffer: Buffer.from(b64, "base64") };
+    };
+
+    // Setup UI: main photo checks.
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignUp("photoui@t.io", "test1234"); });
+    await page.goto(`${BASE}/setup`);
+    await page.getByTestId("photo-rules").waitFor({ timeout: 15000 });
+    const input = page.getByTestId("photo-input");
+    const errText = () => page.locator("p.text-primary").innerText().catch(() => "");
+    await input.setInputFiles(await img("#0000ff"));
+    await page.waitForFunction(() => /clear photo of yourself/.test(document.body.innerText), null, { timeout: 10000 });
+    assert(await page.getByTestId("setup-photo").count() === 0, "a main photo without a face must not be added");
+    await input.setInputFiles(await img("#ff0000"));
+    await page.waitForFunction(() => /adult content/.test(document.body.innerText), null, { timeout: 10000 });
+    assert(await page.getByTestId("setup-photo").count() === 0, "an adult photo must not be added");
+    await input.setInputFiles(await img("#22aa55"));
+    await page.getByTestId("setup-photo").first().waitFor({ timeout: 10000 });
+    await input.setInputFiles(await img("#0000ff")); // extras need no face
+    await page.waitForFunction(() => document.querySelectorAll("[data-testid=setup-photo]").length === 2, null, { timeout: 10000 });
+    await input.setInputFiles(await img("#ff8c00")); // borderline -> held
+    await page.getByTestId("photo-pending").waitFor({ timeout: 10000 });
+    await input.setInputFiles(await img("#ff0000")); // adult extra refused too
+    await page.waitForFunction(() => /adult content/.test(document.body.innerText), null, { timeout: 10000 });
+    assert(await page.getByTestId("setup-photo").count() === 3, "adult extra photo must be refused");
+    assert(/Extra/.test(await page.getByTestId("setup-photo").nth(1).innerText()), "extras should be labelled locked");
+    void errText;
+
+    // Data: owner B (woman) with main + 2 extras, one extra held for review.
+    const ids = await inApp(page, async ({ api, store, arg }) => {
+      const mk = (c) => { const cv = document.createElement("canvas"); cv.width = cv.height = 16; const x = cv.getContext("2d"); x.fillStyle = c; x.fillRect(0, 0, 16, 16); return cv.toDataURL("image/png"); };
+      const main = mk("#123456"), x1 = mk("#654321"), x2 = mk("#ff8c00");
+      const base = { age: 26, seeking: "men", bio: "", photoData: null, phone: "+1", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50 };
+      store.localSignOut();
+      await store.localSignUp("phb@t.io", "test1234");
+      await api.saveProfile({ data: { ...base, displayName: "Phb", gender: "woman", email: "phb@t.io", photos: [main, x1, x2], pendingPhotos: [store.photoId(x2)] } });
+      const B = store.getSessionUserId();
+      // C: main photo held for review.
+      store.localSignOut();
+      await store.localSignUp("phc@t.io", "test1234");
+      await api.saveProfile({ data: { ...base, displayName: "Phc", gender: "woman", email: "phc@t.io", photos: [x2, main, x1], pendingPhotos: [store.photoId(x2)] } });
+      const C = store.getSessionUserId();
+      store.localSignOut();
+      await store.localSignUp("pha@t.io", "test1234");
+      await api.saveProfile({ data: { ...base, displayName: "Pha", gender: "man", seeking: "women", email: "pha@t.io", photos: [main, main, main] } });
+      const A = store.getSessionUserId();
+      return { A, B, C, main, x1, x2 };
+    });
+    // Discover: only the main photo, and nothing while it waits for review.
+    const disc = await inApp(page, async ({ api, arg }) => {
+      const d = await api.listDiscover();
+      const b = d.people.find((p) => p.id === arg.B), c = d.people.find((p) => p.id === arg.C);
+      return { b: b?.photo, c: c?.photo, hasB: !!b, hasC: !!c, keys: b ? Object.keys(b) : [] };
+    }, ids);
+    assert(disc.hasB && disc.b === ids.main, "Discover should show B's main photo");
+    assert(!disc.keys.includes("photos") && !disc.keys.includes("extras"), "Discover must not carry extra photos");
+    assert(disc.hasC && disc.c == null, "a main photo held for review must not be shown to others");
+
+    // A opens a chat with B: extras locked.
+    const convA = await inApp(page, async ({ api, arg }) => (await api.openChat({ data: { peerId: arg, peerKind: "user" } })).conversationId, ids.B);
+    const locked = await inApp(page, async ({ api, arg }) => (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length, convA);
+    assert(locked === 0, "extra photos must be locked by default");
+    // B allows A in their chat (UI toggle in the profile sheet).
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("phb@t.io", "test1234"); });
+    const convB = await inApp(page, async ({ api, arg }) => (await api.openChat({ data: { peerId: arg, peerKind: "user" } })).conversationId, ids.A);
+    await page.goto(`${BASE}/chats/${convB}`);
+    await page.getByTestId("chat-header-profile").click();
+    const toggle = page.getByTestId("share-extras-toggle");
+    await toggle.waitFor({ timeout: 10000 });
+    assert(/Let them see/.test(await toggle.innerText()), "toggle should start locked");
+    await toggle.click();
+    await page.waitForFunction(() => /visible to them/.test(document.querySelector("[data-testid=share-extras-toggle]")?.textContent || ""), null, { timeout: 10000 });
+    // A now sees B's approved extra only (the held one stays hidden).
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("pha@t.io", "test1234"); });
+    await page.goto(`${BASE}/chats/${convA}`);
+    await page.getByTestId("chat-header-profile").click();
+    await page.getByTestId("peer-extra-photos").waitFor({ timeout: 10000 });
+    assert(await page.getByTestId("peer-extra-photo").count() === 1, "viewer should see only the approved extra photo");
+    // Admin approves the held extra and C's held main photo; queue empties.
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    await page.goto(`${BASE}/admin`);
+    const rows = page.getByTestId("photo-review-row");
+    await rows.first().waitFor({ timeout: 15000 });
+    const n0 = await rows.count();
+    assert(n0 >= 2, `admin queue should list the held photos (${n0})`);
+    for (let i = 0; i < n0; i++) {
+      await rows.first().getByTestId("photo-approve").click();
+      await page.waitForFunction((n) => document.querySelectorAll("[data-testid=photo-review-row]").length === n, n0 - i - 1, { timeout: 10000 });
+    }
+    await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("pha@t.io", "test1234"); });
+    const after = await inApp(page, async ({ api, arg }) => {
+      const d = await api.listDiscover();
+      return {
+        extras: (await api.getChatPeerProfile({ data: { conversationId: arg.convA } })).extras.length,
+        c: d.people.find((p) => p.id === arg.C)?.photo ?? null,
+      };
+    }, { ...ids, convA });
+    assert(after.extras === 2, `approved extra should now be visible (${after.extras})`);
+    assert(after.c === ids.x2, "approved main photo should be shown in Discover");
+    // B locks again -> A sees nothing; a third account never sees them.
+    await inApp(page, async ({ api, store, arg }) => {
+      store.localSignOut(); await store.localSignIn("phb@t.io", "test1234");
+      await api.setExtraPhotosAccess({ data: { conversationId: arg, allow: false } });
+    }, convB);
+    const relocked = await inApp(page, async ({ api, store, arg }) => {
+      store.localSignOut(); await store.localSignIn("pha@t.io", "test1234");
+      return (await api.getChatPeerProfile({ data: { conversationId: arg } })).extras.length;
+    }, convA);
+    assert(relocked === 0, "locking again must hide the extra photos");
+    // Reject: a held photo is removed.
+    const rej = await inApp(page, async ({ api, store, arg }) => {
+      const id = store.photoId(arg.x1);
+      store.localSignOut(); await store.localSignIn("phc@t.io", "test1234");
+      const me = store.getProfile();
+      store.saveLocalProfile({ ...me, pendingPhotos: [id] });
+      const q = await api.getPhotoReviewQueue();
+      const row = q.find((r) => r.photoId === id);
+      await api.adminReviewPhotoAction({ data: { key: row.key, action: "reject" } });
+      return { left: store.getProfile().photos.length, has: store.getProfile().photos.includes(arg.x1) };
+    }, ids);
+    assert(rej.left === 2 && !rej.has, "rejected photo should be removed");
+    // Too many photos refused.
+    const tooMany = await inApp(page, async ({ api, arg }) => {
+      try {
+        await api.saveProfile({ data: { displayName: "X", age: 25, gender: "woman", seeking: "men", bio: "", photoData: null, email: "phc@t.io", phone: "+1", hobbies: [], smoke: "no", drink: "no", area: "T", lat: null, lng: null, searchRadiusKm: 50, photos: [1, 2, 3, 4, 5, 6].map(() => arg) } });
+        return null;
+      } catch (e) { return e.message; }
+    }, ids.main);
+    assert(/Maximum 5/.test(tooMany || ""), "more than 5 photos must be refused");
   },
 
   // BUG-043/044: isAdmin never written to Firestore; email/phone only in profiles/{uid}/private/info.

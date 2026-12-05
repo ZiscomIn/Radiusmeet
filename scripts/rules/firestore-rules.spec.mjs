@@ -650,3 +650,52 @@ describe("task 76: tic-tac-toe games", () => {
     await assertFails(setDoc(g(B), invite(B)));
   });
 });
+
+describe("task 84: locked extra photos + photo review queue", () => {
+  const item = (id) => ({ id, data: "data:image/jpeg;base64,AAAA" });
+  test("extra photos: owner writes <= 4, others read only with an allow row", async () => {
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B, "extras", "photos"), { items: [item("a"), item("b")], updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "extras", "photos"), { items: [1, 2, 3, 4, 5].map((n) => item(`x${n}`)), updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "extras", "other"), { items: [], updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "profiles", B, "extras", "photos"), { items: [], updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "extras", "photos"), { items: [], secret: 1 }));
+    // Locked by default.
+    await assertFails(getDoc(doc(db(A), "profiles", B, "extras", "photos")));
+    await assertSucceeds(getDoc(doc(db(B), "profiles", B, "extras", "photos")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "profiles", B, "extras", "photos")));
+    // B allows A: A can read, C still can't.
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B, "extraAccess", A), { at: Date.now() }));
+    await assertSucceeds(getDoc(doc(db(A), "profiles", B, "extras", "photos")));
+    await assertFails(getDoc(doc(db(C), "profiles", B, "extras", "photos")));
+    // B locks again.
+    await assertSucceeds(deleteDoc(doc(db(B), "profiles", B, "extraAccess", A)));
+    await assertFails(getDoc(doc(db(A), "profiles", B, "extras", "photos")));
+  });
+  test("allow list: only the owner adds/removes, viewers can't add themselves", async () => {
+    await assertFails(setDoc(doc(db(A), "profiles", B, "extraAccess", A), { at: Date.now() }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "extraAccess", B), { at: Date.now() }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "extraAccess", A), { at: "now" }));
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B, "extraAccess", A), { at: 1 }));
+    await assertSucceeds(getDoc(doc(db(A), "profiles", B, "extraAccess", A)));
+    await assertFails(getDoc(doc(db(C), "profiles", B, "extraAccess", A)));
+    await assertFails(deleteDoc(doc(db(A), "profiles", B, "extraAccess", A)));
+  });
+  test("photo review queue: owner creates own row, only the admin reads / approves / deletes", async () => {
+    const row = { uid: A, photoId: "p1", main: true, data: "data:image/jpeg;base64,AAAA", reason: "review", createdAt: Date.now() };
+    await assertSucceeds(setDoc(doc(db(A), "photoReviews", `${A}_p1`), row));
+    await assertFails(setDoc(doc(db(A), "photoReviews", `${B}_p1`), { ...row, uid: B }));
+    await assertFails(setDoc(doc(db(A), "photoReviews", `${A}_p2`), row));
+    await assertFails(setDoc(doc(db(A), "photoReviews", `${A}_p3`), { ...row, photoId: "p3", extra: 1 }));
+    await assertFails(getDoc(doc(db(A), "photoReviews", `${A}_p1`)));
+    await assertFails(getDoc(doc(db(B), "photoReviews", `${A}_p1`)));
+    await assertFails(setDoc(doc(db(A), "photoReviews", `${A}_p1`), { ...row, reason: "ok" }));
+    const admin = db(C, { admin: true });
+    await assertSucceeds(getDoc(doc(admin, "photoReviews", `${A}_p1`)));
+    // Approve: main photo onto the profile (photoData + photoId only), extra into the extras list.
+    await assertSucceeds(updateDoc(doc(admin, "profiles", A), { photoData: row.data, photoId: "p1" }));
+    await assertFails(updateDoc(doc(admin, "profiles", A), { photoData: row.data, bio: "x" }));
+    await assertSucceeds(setDoc(doc(admin, "profiles", A, "extras", "photos"), { items: [item("p2")], updatedAt: 1 }, { merge: true }));
+    await assertFails(deleteDoc(doc(db(A), "photoReviews", `${A}_p1`)));
+    await assertSucceeds(deleteDoc(doc(admin, "photoReviews", `${A}_p1`)));
+  });
+});

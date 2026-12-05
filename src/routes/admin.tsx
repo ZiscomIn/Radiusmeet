@@ -1,4 +1,5 @@
 import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+import { PhotoReviewAdmin } from "@/components/admin-photo-review";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
@@ -264,6 +265,7 @@ function AdminPage() {
       {d && "flagged" in d ? (
         <SafetyAdmin flagged={d.flagged} selfies={d.selfieReviews} users={d.users as never[]} onNote={setNote} />
       ) : null}
+      <PhotoReviewAdmin />
 
       {/* Support inbox — threads + popup */}
       <section className="mt-8">
