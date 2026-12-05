@@ -1,10 +1,14 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
 import { GIFT_3D_IDS, Gift3DPopup, gift3dThumbUrl, type Gift3DId } from "@/components/gift-3d";
 
 // Task 77 (step A): developer demo for the 3D gift popup. Not linked from the app UI.
 // /gift-demo?gift=<id>&ms=<duration> auto-plays one gift (used by e2e screenshots).
+// Dev builds only: production builds redirect to the home page.
 export const Route = createFileRoute("/gift-demo")({
+  beforeLoad: () => {
+    if (!import.meta.env.DEV) throw redirect({ to: "/" });
+  },
   validateSearch: (s: Record<string, unknown>): { gift?: string; ms?: number } => ({
     gift: typeof s.gift === "string" ? s.gift : undefined,
     ms: s.ms === undefined ? undefined : Number(s.ms),

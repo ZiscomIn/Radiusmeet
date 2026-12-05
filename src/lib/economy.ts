@@ -169,6 +169,20 @@ export const GIFT_PRESETS = [
   { id: "star", label: "Star", emoji: "⭐", blurb: "You're a star" },
 ] as const;
 
+/**
+ * Task 77: the four 3D gifts (files in public/gifts/<id>.glb + .webp). While the chat paywall
+ * switch is OFF they are free, up to GIFT_3D_FREE_PER_DAY per user per day; with the switch ON
+ * they cost like any other gift (sendGiftCredits, women's daily free gifts apply).
+ */
+export const GIFT_3D_PRESETS = [
+  { id: "rose-bouquet", label: "Rose bouquet", emoji: "🌹" },
+  { id: "heart-balloon", label: "Heart balloon", emoji: "🎈" },
+  { id: "diamond-ring", label: "Diamond ring", emoji: "💍" },
+  { id: "royal-crown", label: "Royal crown", emoji: "👑" },
+] as const;
+export const GIFT_3D_FREE_PER_DAY = 5;
+export const isGift3DId = (id: unknown): boolean => GIFT_3D_PRESETS.some((g) => g.id === id);
+
 export const HOBBY_OPTIONS = [
   "Music",
   "Travel",

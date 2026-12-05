@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, wordfilter, ui
+ * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, gifts3d, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, wordfilter, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -1026,6 +1026,75 @@ const suites = {
     assert(!r.broke.ok && r.broke.reason === "paywall", "gift with 0 credits should hit paywall");
     assert(r.ok.ok && r.spent === r.cost, `gift should cost ${r.cost}, spent ${r.spent}`);
     assert(!r.unknown.ok, "unknown gift accepted");
+  },
+
+  // Task 77 step B: four 3D gifts in chat. Paywall OFF: free, 5 a day, clear message after;
+  // paywall ON: they cost like other gifts. Picker thumbnails, chat history entry, 3D popup.
+  async gifts3d(page) {
+    await freshUser(page, { email: "g3d@t.io", gender: "woman" });
+    const { conversationId } = await openMemberChat(page, "g3d");
+    const r = await inApp(page, async ({ api, store, economy, arg }) => {
+      const ids = economy.GIFT_3D_PRESETS.map((g) => g.id);
+      const c0 = store.getWallet().credits;
+      const sends = [];
+      for (let i = 0; i < 6; i++) sends.push(await api.sendGift({ data: { conversationId: arg, giftId: ids[i % 4] } }));
+      const chat = await api.getChat({ data: { conversationId: arg } });
+      return { ids, sends, credits: c0 - store.getWallet().credits, w: chat.wallet,
+        hist: chat.messages.filter((m) => m.kind === "gift").map((m) => m.payload) };
+    }, conversationId);
+    assert(r.ids.join() === "rose-bouquet,heart-balloon,diamond-ring,royal-crown", "the four 3D gifts");
+    assert(r.sends.slice(0, 5).every((x) => x.ok && x.free), "paywall off: first 5 3D gifts should be free");
+    assert(!r.sends[5].ok && r.sends[5].reason === "limit" && /5 free 3D gifts/.test(r.sends[5].message), "6th 3D gift should hit the daily limit with a clear message");
+    assert(r.credits === 0 && r.w.free_3d_gifts_left === 0, "3D gifts must not cost credits / left should be 0");
+    assert(r.w.free_gifts_left === (await inApp(page, async ({ economy }) => economy.ECONOMY.womanFreeGiftsPerDay)), "3D gifts must not use up the women's daily free gifts");
+    assert(r.hist.length === 5 && r.hist[0] === "rose-bouquet", "3D gifts should be in the chat history");
+
+    // Paywall ON: man with 0 credits pays, with credits it costs sendGiftCredits.
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    try {
+      await freshUser(page, { email: "g3dOn@t.io" });
+      const c2 = (await openMemberChat(page, "g3don")).conversationId;
+      const on = await inApp(page, async ({ api, store, economy, arg }) => {
+        const broke = await api.sendGift({ data: { conversationId: arg, giftId: "royal-crown" } });
+        store.addCredits(20);
+        const b = store.getWallet().credits;
+        const paid = await api.sendGift({ data: { conversationId: arg, giftId: "royal-crown" } });
+        return { broke, paid, spent: b - store.getWallet().credits, cost: economy.ECONOMY.sendGiftCredits };
+      }, c2);
+      assert(!on.broke.ok && on.broke.reason === "paywall", "paywall on: 3D gift with 0 credits should hit the paywall");
+      assert(on.paid.ok && on.spent === on.cost, `paywall on: 3D gift should cost ${on.cost}, spent ${on.spent}`);
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    }
+
+    // UI: picker with 4 thumbnails, send one, history entry + popup; incoming gift pops up.
+    await freshUser(page, { email: "g3dUi@t.io" });
+    const c3 = (await openMemberChat(page, "g3dui")).conversationId;
+    await page.goto(`${BASE}/chats/${c3}`);
+    await page.getByRole("button", { name: "🎁" }).click();
+    await page.getByTestId("gift3d-picker").waitFor({ timeout: 15000 });
+    assert((await page.locator('[data-testid^="gift3d-pick-"] img').count()) === 4, "picker should show 4 3D gift thumbnails");
+    assert(/5 of 5 free 3D gifts left today/.test(await page.getByTestId("gift3d-left").innerText()), "picker should show free gifts left");
+    await page.getByTestId("gift3d-pick-diamond-ring").click();
+    await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
+    await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
+    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 20000 });
+    // Incoming gift from the peer (as the Firestore listener would add it) -> popup for the receiver.
+    await inApp(page, async ({ store, arg }) => {
+      store.appendMessage(arg, { sender: "peer", body: "👑 Royal crown", kind: "gift", payload: "royal-crown", locked: false });
+    }, c3);
+    // Sending a text refreshes the chat (same as the live listener's invalidate).
+    await page.getByPlaceholder(/Message/).fill("thanks");
+    await page.getByPlaceholder(/Message/).press("Enter");
+    await page.locator('[data-testid="gift3d-popup"][data-gift="royal-crown"]').waitFor({ timeout: 20000 });
+    await page.screenshot({ path: path.join(OUT, "gift3d-chat.png") });
+    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 20000 });
+    assert((await page.getByTestId("gift3d-message").count()) === 2, "both gifts should be in the chat history");
+    // Reopening the chat must not replay old gifts.
+    await page.reload();
+    await page.getByTestId("gift3d-message").first().waitFor({ timeout: 15000 });
+    await page.waitForTimeout(1500);
+    assert((await page.getByTestId("gift3d-popup").count()) === 0, "old gifts must not pop up again on reopen");
   },
 
   async video(page) {

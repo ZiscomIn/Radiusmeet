@@ -1,11 +1,12 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { statusLabel } from "@/lib/presence";
 import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
-import { ECONOMY, GIFT_PRESETS } from "@/lib/economy";
+import { ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, isGift3DId } from "@/lib/economy";
+import { Gift3DPopup, gift3dThumbUrl, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
 import {
   deliverSampleReply,
@@ -51,6 +52,23 @@ function Thread() {
     queryFn: () => getSafetyState({ data: { conversationId: id } }),
   });
   const isBlocked = Boolean(safetyQ.data?.blocked);
+  // Task 77: a 3D gift that arrives (or that I send) while the chat is open pops up for ~3 s.
+  // Gifts already in the history when the chat opens don't replay.
+  const seenGifts = useRef<Set<string> | null>(null);
+  const [popup, setPopup] = useState<{ gift: Gift3DId; key: string } | null>(null);
+  const msgs = q.data?.messages;
+  useEffect(() => {
+    if (!msgs) return;
+    const giftKeys = msgs.filter((m) => m.kind === "gift" && !m.locked && isGift3DId(m.payload)).map((m) => ({ key: String(m.id), gift: m.payload as Gift3DId }));
+    if (!seenGifts.current) {
+      seenGifts.current = new Set(giftKeys.map((g) => g.key));
+      return;
+    }
+    const fresh = giftKeys.filter((g) => !seenGifts.current!.has(g.key));
+    for (const g of fresh) seenGifts.current.add(g.key);
+    const last = fresh[fresh.length - 1];
+    if (last) setPopup(last);
+  }, [msgs]);
   const isMemberChat = q.data?.peerKind === "user";
   // Real members: live Firestore listener for this chat (BUG-017).
   useEffect(() => {
@@ -109,13 +127,19 @@ function Thread() {
     },
   });
 
+  const [giftNote, setGiftNote] = useState<string | null>(null);
   const gift = useMutation({
     mutationFn: (giftId: string) => sendGift({ data: { conversationId: id, giftId } }),
     onSuccess: async (res) => {
       if (!res.ok) {
+        if (res.reason === "limit") {
+          setGiftNote(res.message ?? "No free 3D gifts left today.");
+          return;
+        }
         onFail(res);
         return;
       }
+      setGiftNote(null);
       setShowGifts(false);
       await refresh();
     },
@@ -284,6 +308,17 @@ function Thread() {
                   credits
                 </button>
               </div>
+            ) : m.kind === "gift" && isGift3DId(m.payload) ? (
+              <button
+                type="button"
+                className="flex items-center gap-2 text-left"
+                data-testid="gift3d-message"
+                data-gift={m.payload}
+                onClick={() => setPopup({ gift: m.payload as Gift3DId, key: `replay-${m.id}-${Date.now()}` })}
+              >
+                <img src={gift3dThumbUrl(m.payload as Gift3DId)} alt="" className="h-14 w-14 rounded-xl object-cover" />
+                <span className="text-base">{m.body}</span>
+              </button>
             ) : m.kind === "gift" ? (
               <p className="text-2xl">{m.body}</p>
             ) : m.sender !== "me" && mask(m.body).hidden > 0 && !revealed.has(m.id) ? (
@@ -315,8 +350,35 @@ function Thread() {
         ) : null}
       </div>
 
+      {popup ? <Gift3DPopup key={popup.key} id={popup.gift} onDone={() => setPopup(null)} /> : null}
       {showGifts ? (
-        <div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2">
+        <div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2" data-testid="gift-picker">
+          <div className="grid w-full grid-cols-4 gap-2" data-testid="gift3d-picker">
+            {GIFT_3D_PRESETS.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                data-testid={`gift3d-pick-${g.id}`}
+                className="flex flex-col items-center gap-1 rounded-2xl border border-border bg-surface p-1 text-[11px] disabled:opacity-50"
+                disabled={gift.isPending || (!data.wallet.chat_paywall && data.wallet.free_3d_gifts_left <= 0)}
+                onClick={() => gift.mutate(g.id)}
+              >
+                <img src={gift3dThumbUrl(g.id)} alt="" className="h-14 w-14 rounded-xl object-cover" loading="lazy" />
+                <span className="leading-tight">{g.label}</span>
+                <span className="text-muted">
+                  {!data.wallet.chat_paywall ? "free" : data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
+                </span>
+              </button>
+            ))}
+          </div>
+          {!data.wallet.chat_paywall ? (
+            <p className="w-full text-xs text-muted" data-testid="gift3d-left">
+              {data.wallet.free_3d_gifts_left > 0
+                ? `${data.wallet.free_3d_gifts_left} of ${data.wallet.free_3d_gifts_per_day} free 3D gifts left today`
+                : `You've sent your ${data.wallet.free_3d_gifts_per_day} free 3D gifts for today. More tomorrow!`}
+            </p>
+          ) : null}
+          {giftNote ? <p className="w-full text-xs text-gold" data-testid="gift3d-note">{giftNote}</p> : null}
           {GIFT_PRESETS.map((g) => (
             <button
               key={g.id}

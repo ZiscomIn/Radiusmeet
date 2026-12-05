@@ -12,7 +12,9 @@ import {
   badgeForSpendUsd,
   canPairGenders,
   freeMessagesPerDayFor,
+  GIFT_3D_FREE_PER_DAY,
   isChatPaywallEnabled,
+  isGift3DId,
   isWomanSide,
   tokensToUsd,
   type MessageKind,
@@ -876,7 +878,26 @@ export function freeGiftsLeftToday(): number {
   const id = s.sessionUserId;
   const p = id ? s.profiles[id] : null;
   if (!p || p.gender !== "woman" || p.isAdmin) return 0;
-  return Math.max(0, ECONOMY.womanFreeGiftsPerDay - countMySendsToday("gift"));
+  // Paywall off: free 3D gifts have their own daily count (task 77), so leave them out here.
+  const used = isChatPaywallEnabled() ? countMySendsToday("gift") : countMySendsToday("gift") - countMy3DGiftsToday();
+  return Math.max(0, ECONOMY.womanFreeGiftsPerDay - used);
+}
+
+/** Task 77: 3D gifts I sent today (all chats, demo chats excluded). */
+export function countMy3DGiftsToday(now = new Date()): number {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me) return 0;
+  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample").map((c) => c.id));
+  return s.messages.filter(
+    (m) => mine.has(m.conversationId) && m.sender === "me" && m.kind === "gift" && isGift3DId(m.payload) && sameLocalDay(m.createdAt, now),
+  ).length;
+}
+
+/** Task 77: free 3D gifts left today while the paywall is off (0 when it is on: they cost credits then). */
+export function free3DGiftsLeftToday(): number {
+  if (isChatPaywallEnabled()) return 0;
+  return Math.max(0, GIFT_3D_FREE_PER_DAY - countMy3DGiftsToday());
 }
 
 /** Whether the next peer reply should be free to read. */

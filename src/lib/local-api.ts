@@ -41,6 +41,7 @@ import {
   spendForSendText,
   freeSendsLeft,
   freeGiftsLeftToday,
+  free3DGiftsLeftToday,
   freeMessagesPerDay,
   nextPeerReplyShouldBeFree,
   canOpenNewChat,
@@ -115,6 +116,8 @@ import {
   BATCH3,
   ECONOMY,
   GIFT_PRESETS,
+  GIFT_3D_PRESETS,
+  GIFT_3D_FREE_PER_DAY,
   badgeForSpendUsd,
   isChatPaywallEnabled,
   tokensToUsd,
@@ -1475,6 +1478,8 @@ export async function getChat(args: { data: { conversationId: string } }) {
       free_reads_per_chat: ECONOMY.freeReadsPerChat,
       free_sends_per_day: freeMessagesPerDay(),
       free_gifts_left: freeGiftsLeftToday(),
+      free_3d_gifts_left: free3DGiftsLeftToday(),
+      free_3d_gifts_per_day: GIFT_3D_FREE_PER_DAY,
       free_chats_max: ECONOMY.freeChatsOnSignup,
       chat_paywall: isChatPaywallEnabled(),
       woman_reply_free: isWomanReplyFree(conv.id),
@@ -1779,16 +1784,25 @@ export function getSampleReplyTiming(peerId: string): {
 export const DEMO_NO_PAID = "This is a demo profile: chat is free, but calls and gifts are only for real members.";
 
 export async function sendGift(args: { data: { conversationId: string; giftId: string } }) {
-  const gift = GIFT_PRESETS.find((g) => g.id === args.data.giftId);
+  const gift = [...GIFT_PRESETS, ...GIFT_3D_PRESETS].find((g) => g.id === args.data.giftId);
   if (!gift) return { ok: false as const, reason: "error" as const, message: "Unknown gift" };
+  const is3D = GIFT_3D_PRESETS.some((g) => g.id === gift.id);
   if (await isConversationBlocked(args.data.conversationId)) {
     return { ok: false as const, reason: "blocked" as const };
   }
   if (isDemoConversation(args.data.conversationId)) {
     return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
   }
+  // Task 77: 3D gifts are free while the paywall is off, up to GIFT_3D_FREE_PER_DAY a day.
+  if (is3D && !isChatPaywallEnabled() && free3DGiftsLeftToday() <= 0) {
+    return {
+      ok: false as const,
+      reason: "limit" as const,
+      message: `You've sent your ${GIFT_3D_FREE_PER_DAY} free 3D gifts for today. More tomorrow!`,
+    };
+  }
   // Task 16: men always pay for (special) gifts; women get a few free ones each day.
-  const freeGift = freeGiftsLeftToday() > 0;
+  const freeGift = (is3D && !isChatPaywallEnabled()) || freeGiftsLeftToday() > 0;
   if (!freeGift) {
     const spent = spendCredits(ECONOMY.sendGiftCredits, {
       reason: "gift",
