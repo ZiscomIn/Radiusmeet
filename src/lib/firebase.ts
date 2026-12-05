@@ -119,6 +119,10 @@ export type FirebaseProfile = {
   discoverable?: boolean;
   /** Task 58: can be found by exact number/email. */
   findable?: boolean;
+  /** Task 66 step 2: strangers may see the About line (missing = yes). */
+  aboutPublic?: boolean;
+  /** Task 66 step 2: up to 3 chat goals. */
+  goals?: string[];
   hobbies?: string[];
   smoke?: string;
   drink?: string;
@@ -282,6 +286,9 @@ export async function updateMyFirebaseProfile(fields: {
   extrasPublic?: boolean;
   discoverable?: boolean;
   findable?: boolean;
+  bio?: string;
+  aboutPublic?: boolean;
+  goals?: string[];
 }): Promise<void> {
   const firestore = getFirebaseDb();
   const uid = getFirebaseCurrentUser()?.uid;

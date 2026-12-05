@@ -455,12 +455,12 @@ function Setup() {
         </div>
 
         <label className="block">
-          <span className="mb-1 block text-sm text-muted">A little about you</span>
+          <span className="mb-1 block text-sm text-muted">About (one short line, up to 140 characters)</span>
           <textarea
             value={bio}
             onChange={(e) => setBio(e.target.value)}
-            maxLength={280}
-            rows={3}
+            maxLength={140}
+            rows={2}
             className="w-full rounded-2xl border border-border bg-surface px-4 py-3"
           />
         </label>

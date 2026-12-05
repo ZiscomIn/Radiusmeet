@@ -53,7 +53,7 @@ export function PeerProfileSheet({ conversationId, onClose }: { conversationId: 
             <div className="space-y-2 px-5 pt-4">
               <p className="font-display text-2xl" data-testid="peer-profile-name">
                 {maskName(p.name)}
-                {p.age ? `, ${p.age}` : ""}
+                {p.age ? `, ${p.age}` : p.age_range ? `, ${p.age_range}` : ""}
               </p>
               <div className="flex flex-wrap gap-2 text-[11px]">
                 {p.sample ? <span className="rounded-full border border-border px-2 py-0.5">Demo profile</span> : null}
@@ -68,6 +68,13 @@ export function PeerProfileSheet({ conversationId, onClose }: { conversationId: 
                 </p>
               ) : null}
               {p.bio ? <p className="text-muted" data-testid="peer-profile-bio">{mask(p.bio).text}</p> : null}
+              {p.goals.length ? (
+                <div className="flex flex-wrap gap-1" data-testid="peer-profile-goals">
+                  {p.goals.map((g) => (
+                    <span key={g} className="rounded-full border border-border px-2 py-0.5 text-[11px]">{g}</span>
+                  ))}
+                </div>
+              ) : null}
               {p.canShareExtras ? (
                 <button
                   type="button"

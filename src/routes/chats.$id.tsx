@@ -1,3 +1,4 @@
+import { ageRange } from "@/lib/public-card";
 import { playFeedback } from "@/lib/sounds";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -261,7 +262,7 @@ function Thread() {
         <div className="min-w-0 flex-1">
           <p className="font-medium">
             {maskName(data.peer.name)}
-            {data.peer.age ? `, ${data.peer.age}` : ""}
+            {data.peer.age ? `, ${data.wallet.contact ? data.peer.age : ageRange(data.peer.age)}` : ""}
             {data.peer.sample ? (
               <span
                 data-testid="chat-demo-label"

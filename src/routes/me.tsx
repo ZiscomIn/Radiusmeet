@@ -29,6 +29,7 @@ import {
 import { photoId, type PayoutMethod } from "@/lib/local-store";
 import { SelfieCapture } from "@/components/selfie-capture";
 import { ShareProfileBox } from "@/components/share-profile";
+import { PublicCardEditor } from "@/components/meet-new-people";
 import { LegalLinks } from "@/components/legal-page";
 import { ownerDetailsMissing } from "@/lib/legal-content";
 import { USER_STATUSES, type UserStatus } from "@/lib/presence";
@@ -519,7 +520,14 @@ function Me() {
             <p className="mt-1 text-xs text-muted">
               Smoke: {sentence(p.smoke).toLowerCase()} · Drink: {sentence(p.drink).toLowerCase()}
             </p>
-            <p className="mt-2">{p.bio}</p>
+            <p className="mt-2" data-testid="me-about">{p.bio}</p>
+            <div className="mt-4 rounded-2xl border border-border p-4" data-testid="me-public-card">
+              <p className="text-sm font-medium">About and public card</p>
+              <p className="mt-1 text-xs text-muted">
+                Your contacts always see your About. New people in Meet new people see only your public card.
+              </p>
+              <PublicCardEditor />
+            </div>
 
             {!p.is_admin ? (
               <p className="mt-1 text-xs text-muted" data-testid="badge-help">
@@ -541,7 +549,8 @@ function Me() {
             <LocationBox />
             <ThemeBox />
             <SoundBox />
-            <ShareProfileBox />
+            {/* Task 66 step 2: no share link while Meet new people is OFF. */}
+            {p.discoverable ? <ShareProfileBox /> : null}
 
             {p.gender === "woman" && !p.is_admin ? (
               <EarningsBox usd={w?.eligible_usd ?? 0} tokens={w?.eligible_earnings ?? 0} lifetime={w?.earnings ?? 0} onMsg={setMsg} />

@@ -1,10 +1,11 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
 import { LeaveMeetConfirm, MeetNewPeopleFlow } from "@/components/meet-new-people";
-import { addContact, getContacts, listInbox, openContactChat, removeContact, respondContact, setFindable } from "@/lib/local-api";
+import { finishMeetInvite, noteFirstUse, shouldShowMeetInvite } from "@/lib/meet-invite";
+import { addContact, getMe, getContacts, listInbox, openContactChat, removeContact, respondContact, setFindable } from "@/lib/local-api";
 import { maskName, maskText } from "@/lib/word-filter";
 import { isChatPaywallEnabled } from "@/lib/economy";
 
@@ -28,6 +29,19 @@ function Inbox() {
   const [flow, setFlow] = useState(false);
   const [leave, setLeave] = useState(false);
   const navigate = useNavigate();
+  // Task 66 step 2: one gentle invite card after 3 days of use (only while OFF, never repeated).
+  const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
+  const uid = meQ.data?.profile?.user_id ?? "";
+  const [invite, setInvite] = useState(false);
+  useEffect(() => {
+    if (!uid || !q.data) return;
+    noteFirstUse(uid);
+    setInvite(shouldShowMeetInvite(uid, discoverable));
+  }, [uid, q.data, discoverable]);
+  const closeInvite = () => {
+    finishMeetInvite(uid);
+    setInvite(false);
+  };
   const refreshAll = async () => {
     await Promise.all(["inbox", "me", "discover", "contacts"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
   };
@@ -80,6 +94,25 @@ function Inbox() {
         {tabBtn("contacts", "Contacts")}
         {tabBtn("meet", "Meet new people")}
       </div>
+      {invite && active === "contacts" ? (
+        <div data-testid="meet-invite" className="mt-4 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
+          <div className="flex items-start gap-3">
+            <span className="text-2xl" aria-hidden>👋</span>
+            <div className="flex-1">
+              <p className="font-medium">Want to meet new people nearby?</p>
+              <p className="mt-0.5 text-xs text-muted">Optional. Your contacts don't change and you can leave any time.</p>
+              <div className="mt-2 flex gap-2">
+                <button type="button" data-testid="meet-invite-open" className="rounded-full bg-primary px-3 py-1 text-xs font-semibold text-primary-fg" onClick={() => { closeInvite(); setFlow(true); }}>
+                  Have a look
+                </button>
+                <button type="button" data-testid="meet-invite-dismiss" className="rounded-full border border-border px-3 py-1 text-xs" onClick={closeInvite}>
+                  No thanks
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {active === "contacts" ? <ContactsTab /> : discoverable ? (
         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
       ) : (

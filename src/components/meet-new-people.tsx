@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { getMe, setDiscoverable } from "@/lib/local-api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getMe, setDiscoverable, setPublicCard } from "@/lib/local-api";
+import { ABOUT_MAX, ABOUT_PRESETS, CHAT_GOALS, MAX_GOALS, ageRange, type ChatGoal } from "@/lib/public-card";
 import { Portrait } from "@/components/portrait";
 import { maskName, maskText } from "@/lib/word-filter";
 
@@ -66,31 +67,15 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
         ) : step === 3 ? (
           <>
             <h2 className="mt-1 font-display text-2xl">Your public card</h2>
-            <p className="mt-1 text-sm text-muted">Made from your profile. Change it any time on the You page.</p>
-            <div className="mt-3 flex gap-3 rounded-2xl border border-border p-3" data-testid="meet-card-preview">
-              <div className="size-20 shrink-0 overflow-hidden rounded-2xl">
-                <Portrait name={firstName || "You"} photo={p?.photo_data ?? null} />
-              </div>
-              <div className="min-w-0">
-                <p className="font-medium">
-                  {maskName(firstName || "You")}
-                  {p?.age ? `, ${p.age}` : ""}
-                </p>
-                {p?.bio ? <p className="mt-1 line-clamp-3 text-sm text-muted">{maskText(p.bio).text}</p> : null}
-                {p?.hobbies?.length ? <p className="mt-1 text-xs text-muted">{p.hobbies.slice(0, 5).join(" · ")}</p> : null}
-              </div>
-            </div>
-            <div className="mt-5 flex justify-end gap-2">
-              <button type="button" className={ghost} onClick={() => setStep(2)}>Back</button>
-              <button type="button" className={btn} data-testid="meet-next" onClick={() => setStep(4)}>Looks good</button>
-            </div>
+            <p className="mt-1 text-sm text-muted">What new people see. Change it any time on the You page.</p>
+            <PublicCardEditor saveLabel="Looks good" saveTestId="meet-next" onBack={() => setStep(2)} onSaved={() => setStep(4)} />
           </>
         ) : (
           <>
             <h2 className="mt-1 font-display text-2xl">{returning ? "Back to Meet new people?" : "Stay safe"}</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
-              <li>New people see your public card: first name, photos, age, About, hobbies and a rough distance.</li>
-              <li>They never see your phone number, email, contacts or exact location.</li>
+              <li>New people see your public card: first name, photos, age range, About (if you allow it), chat goals and a rough distance.</li>
+              <li>They never see your phone number, email, exact age, area name, contacts, last seen or exact location.</li>
               <li>Never send money or codes. Meet in public places. Report or block anyone from the ⚑ menu.</li>
             </ul>
             <div className="mt-5 flex justify-end gap-2">
@@ -132,6 +117,124 @@ export function LeaveMeetConfirm({ onClose, onLeft }: { onClose: () => void; onL
             Leave
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+type MeProfile = NonNullable<NonNullable<Awaited<ReturnType<typeof getMe>>>["profile"]>;
+
+/**
+ * Task 66 step 2: edit the About line (140 chars, presets, emoji ok, bad words refused), whether
+ * new people see it (contacts always do), and up to 3 chat goals; with a live public card preview.
+ */
+export function PublicCardEditor({
+  saveLabel = "Save",
+  saveTestId = "card-save",
+  onSaved,
+  onBack,
+}: {
+  saveLabel?: string;
+  saveTestId?: string;
+  onSaved?: () => void;
+  onBack?: () => void;
+}) {
+  const qc = useQueryClient();
+  const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
+  const p = meQ.data?.profile;
+  if (!p) return null;
+  return <PublicCardForm key={p.user_id} p={p} saveLabel={saveLabel} saveTestId={saveTestId} onBack={onBack} onSaved={() => { void qc.invalidateQueries({ queryKey: ["me"] }); onSaved?.(); }} />;
+}
+
+function PublicCardForm({ p, saveLabel, saveTestId, onSaved, onBack }: { p: MeProfile; saveLabel: string; saveTestId: string; onSaved: () => void; onBack?: () => void }) {
+  const [about, setAbout] = useState(() => Array.from(p.bio ?? "").slice(0, ABOUT_MAX).join(""));
+  const [aboutPublic, setAboutPublic] = useState<boolean>(p.about_public !== false);
+  const [goals, setGoals] = useState<ChatGoal[]>(() => (p.goals ?? []) as ChatGoal[]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const firstName = (p.display_name ?? "").trim().split(/\s+/)[0] ?? "";
+  const len = Array.from(about).length;
+
+  async function save() {
+    setBusy(true);
+    setMsg(null);
+    const r = await setPublicCard({ data: { bio: about, aboutPublic, goals } });
+    setBusy(false);
+    if (!r.ok) return setMsg(r.message);
+    setMsg("Saved.");
+    onSaved();
+  }
+
+  return (
+    <div className="mt-3 space-y-3 text-left" data-testid="public-card-editor">
+      <label className="block">
+        <span className="mb-1 flex justify-between text-sm text-muted">
+          <span>About</span>
+          <span data-testid="about-count">{len}/{ABOUT_MAX}</span>
+        </span>
+        <textarea
+          data-testid="about-input"
+          value={about}
+          rows={2}
+          onChange={(e) => setAbout(Array.from(e.target.value.replace(/\s*\n\s*/g, " ")).slice(0, ABOUT_MAX).join(""))}
+          className="w-full rounded-2xl border border-border bg-bg px-3 py-2 text-sm"
+          placeholder="A short line about you (emoji welcome)"
+        />
+      </label>
+      <div className="flex flex-wrap gap-1">
+        {ABOUT_PRESETS.map((t) => (
+          <button key={t} type="button" data-testid="about-preset" onClick={() => setAbout(t)} className="rounded-full border border-border px-2 py-1 text-[11px] text-muted">
+            {t}
+          </button>
+        ))}
+      </div>
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" data-testid="about-public" checked={aboutPublic} onChange={(e) => setAboutPublic(e.target.checked)} className="mt-1" />
+        <span>New people can see my About. <span className="text-muted">(Your contacts always see it.)</span></span>
+      </label>
+      <div>
+        <p className="text-sm text-muted">Chat goals (up to {MAX_GOALS})</p>
+        <div className="mt-1 flex flex-wrap gap-1" data-testid="goal-picker">
+          {CHAT_GOALS.map((g) => {
+            const on = goals.includes(g);
+            return (
+              <button
+                key={g}
+                type="button"
+                aria-pressed={on}
+                data-testid="goal-chip"
+                disabled={!on && goals.length >= MAX_GOALS}
+                onClick={() => setGoals((cur) => (on ? cur.filter((x) => x !== g) : [...cur, g].slice(0, MAX_GOALS)))}
+                className={`rounded-full px-3 py-1 text-xs disabled:opacity-40 ${on ? "bg-primary text-primary-fg" : "border border-border"}`}
+              >
+                {g}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div className="flex gap-3 rounded-2xl border border-border p-3" data-testid="meet-card-preview">
+        <div className="size-20 shrink-0 overflow-hidden rounded-2xl">
+          <Portrait name={firstName || "You"} photo={p.photo_data ?? null} />
+        </div>
+        <div className="min-w-0">
+          <p className="font-medium">
+            {maskName(firstName || "You")}
+            {p.age ? `, ${ageRange(p.age)}` : ""}
+          </p>
+          {aboutPublic && about ? <p className="mt-1 line-clamp-3 text-sm text-muted">{maskText(about).text}</p> : null}
+          {goals.length ? <p className="mt-1 text-xs text-gold">{goals.join(" · ")}</p> : null}
+          <p className="mt-1 text-xs text-muted">~ km away</p>
+        </div>
+      </div>
+      {msg ? <p className="text-xs text-primary" data-testid="card-msg">{msg}</p> : null}
+      <div className="flex justify-end gap-2">
+        {onBack ? (
+          <button type="button" className="rounded-full border border-border px-5 py-2 text-sm text-fg" onClick={onBack}>Back</button>
+        ) : null}
+        <button type="button" data-testid={saveTestId} disabled={busy} onClick={() => void save()} className="rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg disabled:opacity-50">
+          {saveLabel}
+        </button>
       </div>
     </div>
   );

@@ -83,6 +83,12 @@ service cloud.firestore {
         // Task 66 / 58: the two switches.
         && (!('discoverable' in request.resource.data) || request.resource.data.discoverable is bool)
         && (!('findable' in request.resource.data) || request.resource.data.findable is bool)
+        // Task 66 step 2: About line (140 chars; older profiles had up to 280), who sees it, chat goals.
+        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 600))
+        && (!('aboutPublic' in request.resource.data) || request.resource.data.aboutPublic is bool)
+        && (!('goals' in request.resource.data)
+            || (request.resource.data.goals is list && request.resource.data.goals.size() <= 3
+                && request.resource.data.goals.hasOnly(['Friendship', 'Chat & fun', 'Games', 'Dating', 'Marriage', 'Language exchange', 'Just talk'])))
         && (!('status' in request.resource.data)
             || request.resource.data.status in ['available', 'looking', 'busy', 'away'])
         // Task 50: the Founding member badge only with a founding place.
@@ -135,7 +141,9 @@ service cloud.firestore {
     // Task 84: photos held by the on-device check wait here for the admin (owner creates once,
     // only the admin reads, approves or deletes).
     match /photoReviews/{reviewId} {
-      allow read, delete: if isAdmin();
+      allow read: if isAdmin();
+      // Task 66 step 2: the owner may withdraw their own held photo (deleted it before review).
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
       allow create: if signedIn() && request.resource.data.uid == request.auth.uid
         && reviewId == request.auth.uid + '_' + request.resource.data.photoId
         && request.resource.data.keys().hasOnly(['uid', 'photoId', 'main', 'data', 'reason', 'createdAt'])

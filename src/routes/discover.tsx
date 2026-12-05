@@ -9,6 +9,7 @@ import { dismissFoundingWelcome, getMe, listDiscover, openChat, refreshMyArea, s
 import { AREA_REFRESH_MS, getLocationConsent, RADIUS_CHOICES, setLocationConsent, WIDEN_TO_KM, type RadiusChoice } from "@/lib/geo";
 import { statusLabel } from "@/lib/presence";
 import { maskName, maskText } from "@/lib/word-filter";
+import { CHAT_GOALS, type ChatGoal } from "@/lib/public-card";
 
 export const Route = createFileRoute("/discover")({
   component: () => (
@@ -29,7 +30,12 @@ function DiscoverGate() {
 function Discover() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["discover"], queryFn: () => listDiscover() });
+  // Task 66 step 2: filter by chat goals (any of the chosen ones).
+  const [goalFilter, setGoalFilter] = useState<ChatGoal[]>([]);
+  const q = useQuery({
+    queryKey: ["discover", goalFilter.join("|")],
+    queryFn: () => listDiscover(goalFilter.length ? { data: { goals: goalFilter } } : undefined),
+  });
   const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const welcome = meQ.data?.founding_welcome ?? null;
   const [i, setI] = useState(0);
@@ -236,10 +242,32 @@ function Discover() {
           No members here yet · showing demo profiles until real people join
         </p>
       ) : null}
+      <div className="mt-2 flex gap-1 overflow-x-auto pb-1" data-testid="goal-filter" aria-label="Filter by chat goal">
+        {CHAT_GOALS.map((g) => {
+          const on = goalFilter.includes(g);
+          return (
+            <button
+              key={g}
+              type="button"
+              aria-pressed={on}
+              data-testid="goal-filter-chip"
+              onClick={() => {
+                setI(0);
+                setGoalFilter((cur) => (on ? cur.filter((x) => x !== g) : [...cur, g]));
+              }}
+              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs ${on ? "bg-primary text-primary-fg" : "border border-border text-muted"}`}
+            >
+              {g}
+            </button>
+          );
+        })}
+      </div>
       {q.isPending ? <p className="mt-10 text-muted">Looking around…</p> : null}
       {!q.isPending && !person ? (
         <p className="mt-10 text-muted">
-          No one in your area yet. Check that your city or area is set in You → Edit profile.
+          {goalFilter.length
+            ? "No one with these chat goals here yet. Try another goal."
+            : "No one in your area yet. Check that your city or area is set in You → Edit profile."}
         </p>
       ) : null}
 
@@ -295,7 +323,8 @@ function Discover() {
                 ) : null}
               </div>
               <p className="font-display text-3xl">
-                {maskName(person.name)}, {person.age}
+                {maskName(person.name)}
+                {person.ageRange ? <span data-testid="discover-age">, {person.ageRange}</span> : null}
               </p>
               <p className="text-gold">{person.tagline}</p>
               {person.distanceLabel ? (
@@ -303,10 +332,12 @@ function Discover() {
                   {person.distanceLabel}
                 </p>
               ) : null}
-              {person.area ? (
-                <p data-testid="discover-city" className="text-xs text-muted">
-                  {person.area}
-                </p>
+              {person.goals.length ? (
+                <div className="mt-1 flex flex-wrap gap-1" data-testid="discover-goals">
+                  {person.goals.map((g) => (
+                    <span key={g} className="whitespace-nowrap rounded-full bg-black/40 px-2 py-0.5 text-[10px] text-white">{g}</span>
+                  ))}
+                </div>
               ) : null}
               {person.kind === "sample" ? (
                 <p data-testid="demo-note" className="mt-1 text-xs text-muted">

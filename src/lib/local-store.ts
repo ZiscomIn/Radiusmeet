@@ -99,6 +99,10 @@ export type LocalProfile = {
   findable?: boolean;
   /** Task 66: the "Enter Meet new people" intro was finished once (not repeated on return). */
   meetIntroDone?: boolean;
+  /** Task 66 step 2: strangers may see my About line (missing = yes; contacts always see it). */
+  aboutPublic?: boolean;
+  /** Task 66 step 2: up to 3 chat goals on my public card. */
+  goals?: string[];
 };
 
 /** Task 66: is this person in Meet new people? (missing field = old account = on) */
@@ -785,6 +789,8 @@ export function saveLocalProfile(
     ...keepField("discoverable", data.discoverable, s.profiles[userId]?.discoverable),
     ...keepField("findable", data.findable, s.profiles[userId]?.findable),
     ...keepField("meetIntroDone", data.meetIntroDone, s.profiles[userId]?.meetIntroDone),
+    ...keepField("aboutPublic", data.aboutPublic, s.profiles[userId]?.aboutPublic),
+    ...keepField("goals", data.goals, s.profiles[userId]?.goals),
   };
   s.profiles[userId] = profile;
   const w = ensureWallet(s, userId);
@@ -802,9 +808,9 @@ export function saveLocalProfile(
   return profile;
 }
 
-function keepField<K extends string>(k: K, v: boolean | undefined, old: boolean | undefined): Partial<Record<K, boolean>> {
+function keepField<K extends string, T>(k: K, v: T | undefined, old: T | undefined): Partial<Record<K, T>> {
   const out = v !== undefined ? v : old;
-  return out === undefined ? {} : ({ [k]: out } as Partial<Record<K, boolean>>);
+  return out === undefined ? {} : ({ [k]: out } as Partial<Record<K, T>>);
 }
 
 export function getWallet(userId?: string): LocalWallet {
@@ -2534,6 +2540,18 @@ export function setLocalDiscoverable(on: boolean) {
 }
 export function setLocalFindable(on: boolean) {
   return setMyFlag("findable", on);
+}
+/** Task 66 step 2: my About line, whether strangers see it, and my chat goals. */
+export function setLocalPublicCard(v: { bio: string; aboutPublic: boolean; goals: string[] }): LocalProfile | null {
+  const s = read();
+  const me = s.sessionUserId;
+  const p = me ? s.profiles[me] : null;
+  if (!p) return null;
+  p.bio = v.bio;
+  p.aboutPublic = v.aboutPublic;
+  p.goals = v.goals;
+  write(s);
+  return { ...p };
 }
 export function setLocalMeetIntroDone() {
   return setMyFlag("meetIntroDone", true);

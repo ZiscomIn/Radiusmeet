@@ -127,16 +127,20 @@ import {
   setLocalDiscoverable,
   setLocalFindable,
   setLocalMeetIntroDone,
+  setLocalPublicCard,
   CONTACT_REQUESTS_PER_DAY,
   type ContactLink,
 } from "@/lib/local-store";
 import { lookupIdFor, remoteContacts } from "@/lib/contacts-remote";
+import { hasBadWords } from "@/lib/word-filter";
+import { ageRange, cleanAbout, cleanGoals, CHAT_GOALS, type ChatGoal } from "@/lib/public-card";
 import {
   adminApplyPhotoReview,
   adminListPhotoReviews,
   fetchPeerExtras,
   myCloudExtraIds,
   queuePhotoReview,
+  removeMyPhotoReview,
   saveMyExtras,
   setRemoteExtraAccess,
 } from "@/lib/photo-remote";
@@ -708,6 +712,8 @@ export async function restoreProfileFromCloud(
     // Task 66: a cloud profile without the field is an old account (stays in Meet new people).
     discoverable: fp.discoverable !== false,
     findable: fp.findable === true,
+    aboutPublic: fp.aboutPublic !== false,
+    goals: cleanGoals(fp.goals),
   });
   privateInfoSynced = true;
   return true;
@@ -797,6 +803,9 @@ export async function getMe() {
       discoverable: isDiscoverableProfile(profile),
       findable: profile.findable === true,
       meet_intro_done: Boolean(profile.meetIntroDone),
+      about_public: profile.aboutPublic !== false,
+      goals: cleanGoals(profile.goals),
+      age_range: ageRange(profile.age),
       shown_photos: (profile.photos ?? []).slice(1).filter((x) => isPhotoShown(profile, x)).map(photoId),
     },
     founding_welcome: foundingWelcome(),
@@ -920,7 +929,7 @@ export async function saveProfile(args: {
     age: d.age,
     gender: d.gender,
     seeking: d.seeking,
-    bio: d.bio,
+    bio: cleanAbout(d.bio),
     photoData: d.photos[0] ?? null,
     photos: d.photos,
     pendingPhotos: d.pendingPhotos,
@@ -1002,6 +1011,8 @@ async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getP
     extrasPublic: Boolean(local.extrasPublic),
     discoverable: isDiscoverableProfile(local),
     findable: local.findable === true,
+    aboutPublic: local.aboutPublic !== false,
+    goals: cleanGoals(local.goals),
     hobbies: local.hobbies,
     smoke: local.smoke,
     drink: local.drink,
@@ -1238,7 +1249,7 @@ export async function refreshMyArea(): Promise<{ ok: boolean; message?: string }
   }
 }
 
-export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) {
+export async function listDiscover(args?: { data?: { radius?: RadiusChoice; goals?: string[] } }) {
   const empty = {
     people: [],
     area: "",
@@ -1327,6 +1338,9 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     demo: boolean;
     /** Task 50: one of the first members. */
     founding: boolean;
+    /** Task 66 step 2: public card: age range (never the exact age shown) and up to 3 chat goals. */
+    ageRange: string;
+    goals: ChatGoal[];
   };
 
   // --- Live Firebase users (real people) ---
@@ -1365,7 +1379,10 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
           name: p.displayName,
           age: p.age,
           gender: p.gender,
-          bio: p.bio,
+          // Task 66 step 2: About only if the owner allows strangers to see it.
+          bio: (p as { aboutPublic?: boolean }).aboutPublic === false ? "" : p.bio,
+          ageRange: ageRange(p.age),
+          goals: cleanGoals((p as { goals?: unknown }).goals),
           hue: 0,
           tagline: "On RadiusMeet",
           photo: p.photoData,
@@ -1400,7 +1417,9 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
       name: p.displayName,
       age: p.age,
       gender: p.gender,
-      bio: p.bio,
+      bio: p.aboutPublic === false ? "" : p.bio,
+      ageRange: ageRange(p.age),
+      goals: cleanGoals(p.goals),
       hue: 200,
       tagline: p.isAdmin ? "Admin" : "On this device",
       photo: publicMainPhoto(p),
@@ -1448,6 +1467,8 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
       age: s.age,
       gender: s.gender,
       bio: s.bio,
+      ageRange: ageRange(s.age),
+      goals: demoGoals(s.id),
       hue: s.hue,
       tagline: s.tagline,
       photo: null,
@@ -1465,7 +1486,11 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
   const byActivity = (a: Person, b: Person) => rank(b) - rank(a) || b.lastActiveAt - a.lastActiveAt;
   const onlineMembers = members.filter((p) => p.online).sort(byActivity);
   const offlineMembers = members.filter((p) => !p.online).sort(byActivity);
-  const people = [...onlineMembers, ...offlineMembers, ...samples];
+  // Task 66 step 2: Discover can filter by chat goals (any of the chosen ones).
+  const wantGoals = cleanGoals(args?.data?.goals);
+  const people = [...onlineMembers, ...offlineMembers, ...samples].filter(
+    (p) => !wantGoals.length || p.goals.some((g) => wantGoals.includes(g)),
+  );
 
   return {
     people,
@@ -1484,6 +1509,26 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     country: myCountry,
     hidden: false as const,
   };
+}
+
+/** Task 66 step 2: stable chat goals for demo profiles (so the goal filter has something to show). */
+function demoGoals(id: string): ChatGoal[] {
+  const h = id.split("").reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 100003, 11);
+  const n = 1 + (h % 3);
+  return cleanGoals(Array.from({ length: n }, (_, k) => CHAT_GOALS[(h + k * 3) % CHAT_GOALS.length]));
+}
+
+/** Task 66 step 2: save my About line (140 chars, bad words refused), who sees it, and my chat goals. */
+export async function setPublicCard(args: { data: { bio: string; aboutPublic: boolean; goals: string[] } }) {
+  const bio = cleanAbout(args.data.bio);
+  if (hasBadWords(bio)) return { ok: false as const, message: "Please remove the rude words from your About line." };
+  const goals = cleanGoals(args.data.goals);
+  const p = setLocalPublicCard({ bio, aboutPublic: Boolean(args.data.aboutPublic), goals });
+  if (!p) return { ok: false as const, message: "Not signed in" };
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    await updateMyFirebaseProfile({ bio, aboutPublic: p.aboutPublic !== false, goals }).catch((e) => console.warn("public card sync failed", e));
+  }
+  return { ok: true as const, bio, aboutPublic: p.aboutPublic !== false, goals };
 }
 
 export async function openChat(args: {
@@ -2859,8 +2904,14 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
   let area: string | null = null;
   let distance: string | null = null;
   let founding = false;
+  // Task 66 step 2: contacts see the full card; strangers see the public card (age range, About
+  // only if allowed, chat goals, ~distance; no area name).
+  const isContact = Boolean(conv && conv.peerKind === "user" && isContactConversation(conv.id));
+  let aboutPublic = true;
+  let goals: ChatGoal[] = [];
   if (chat.peer.sample) {
     area = me?.area || null;
+    goals = demoGoals(peerId);
   } else {
     const local = getProfile(peerId);
     // BUG-053: peer only in Firestore -> use their public cloud profile (rounded geohash, never exact).
@@ -2873,6 +2924,8 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
       : cloud
         ? { userId: cloud.userId, area: cloud.area, geohash: cloud.geohash ?? null, hideDistance: cloud.hideDistance, hideNearby: cloud.hideNearby }
         : null;
+    aboutPublic = local ? local.aboutPublic !== false : cloud?.aboutPublic !== false;
+    goals = cleanGoals(local ? local.goals : cloud?.goals);
     if (p) {
       area = p.area || null;
       founding = local ? getFounding(p.userId)?.n != null : Boolean(cloud?.foundingMember);
@@ -2900,8 +2953,11 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
     canShareExtras: realPeer && myExtras > 0,
     sharingExtras: realPeer && Boolean(me?.extraAccess?.includes(peerId)),
     name: chat.peer.name,
-    age: chat.peer.age,
-    bio: chat.peer.bio,
+    age: isContact ? chat.peer.age : null,
+    age_range: ageRange(chat.peer.age),
+    contact: isContact,
+    goals,
+    bio: isContact || aboutPublic ? chat.peer.bio : "",
     photo: chat.peer.photo,
     hue: chat.peer.hue,
     sample: chat.peer.sample,
@@ -2909,7 +2965,7 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
     star: Boolean(chat.peer.star),
     founding,
     interests: [] as string[],
-    area,
+    area: isContact ? area : null,
     distance,
   };
 }
@@ -2998,7 +3054,12 @@ export async function deleteMyPhoto(args: { data: { id: string } }) {
   if (i === 0) throw new Error("Your main photo can't be deleted. Set another photo as main first.");
   if (i < 0) throw new Error("Photo not found");
   if (photos.length <= 3) throw new Error("Keep at least 3 photos.");
+  // Task 66 step 2: dropping it from my list also drops it from the local review queue
+  // (pendingPhotos keeps only ids still in the list); the cloud queue row is deleted below.
   setLocalMyPhotos(photos.filter((_, k) => k !== i));
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    await removeMyPhotoReview(args.data.id).catch((e) => console.warn("photo review removal failed", e));
+  }
   await syncMyPhotos();
   return { ok: true as const };
 }

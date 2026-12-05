@@ -702,7 +702,7 @@ describe("task 84: locked extra photos + photo review queue", () => {
     await assertFails(getDoc(doc(db(C), "profiles", B, "extraAccess", A)));
     await assertFails(deleteDoc(doc(db(A), "profiles", B, "extraAccess", A)));
   });
-  test("photo review queue: owner creates own row, only the admin reads / approves / deletes", async () => {
+  test("photo review queue: owner creates own row, only the admin reads / approves; admin or owner deletes", async () => {
     const row = { uid: A, photoId: "p1", main: true, data: "data:image/jpeg;base64,AAAA", reason: "review", createdAt: Date.now() };
     await assertSucceeds(setDoc(doc(db(A), "photoReviews", `${A}_p1`), row));
     await assertFails(setDoc(doc(db(A), "photoReviews", `${B}_p1`), { ...row, uid: B }));
@@ -717,8 +717,22 @@ describe("task 84: locked extra photos + photo review queue", () => {
     await assertSucceeds(updateDoc(doc(admin, "profiles", A), { photoData: row.data, photoId: "p1" }));
     await assertFails(updateDoc(doc(admin, "profiles", A), { photoData: row.data, bio: "x" }));
     await assertSucceeds(setDoc(doc(admin, "profiles", A, "extras", "photos"), { items: [item("p2")], updatedAt: 1 }, { merge: true }));
-    await assertFails(deleteDoc(doc(db(A), "photoReviews", `${A}_p1`)));
+    await assertFails(deleteDoc(doc(db(B), "photoReviews", `${A}_p1`)));
     await assertSucceeds(deleteDoc(doc(admin, "photoReviews", `${A}_p1`)));
+    // Task 66 step 2: the owner deletes a photo still in review -> their queue row goes too.
+    await assertSucceeds(setDoc(doc(db(A), "photoReviews", `${A}_p1`), row));
+    await assertFails(deleteDoc(doc(db(B), "photoReviews", `${A}_p1`)));
+    await assertSucceeds(deleteDoc(doc(db(A), "photoReviews", `${A}_p1`)));
+  });
+  test("task 66 step 2: About line, aboutPublic and up to 3 known chat goals", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { bio: "Hi 👋", aboutPublic: false, goals: ["Friendship", "Games", "Just talk"] }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { goals: ["Friendship", "Games", "Just talk", "Dating"] }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { goals: ["Hookups"] }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { goals: "Dating" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { aboutPublic: "yes" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { bio: "x".repeat(601) }));
+    await assertFails(updateDoc(doc(db(B), "profiles", A), { goals: ["Dating"] }));
   });
 });
 

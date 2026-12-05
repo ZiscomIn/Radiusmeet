@@ -1020,6 +1020,21 @@ const suites = {
       return { left: store.getProfile().photos.length, has: store.getProfile().photos.includes(arg.x1) };
     }, ids);
     assert(rej.left === 2 && !rej.has, "rejected photo should be removed");
+    // Task 66 step 2: deleting a photo that is still in review also drops it from the admin queue.
+    const delQ = await inApp(page, async ({ api, store, arg }) => {
+      const r0 = await store.localSignUp("phd@t.io", "test1234");
+      if (!r0.ok) await store.localSignIn("phd@t.io", "test1234");
+      const photos = ["#a", "#b", "#c", "#d"].map((t) => arg.main + t);
+      const extra = photos[3];
+      const me = { displayName: "Phd", age: 26, gender: "woman", seeking: "men", bio: "", photoData: null, photos, email: "phd@t.io", phone: "+1", hobbies: [], smoke: "no", drink: "no", area: "T", lat: null, lng: null, searchRadiusKm: 50 };
+      store.saveLocalProfile({ ...me, pendingPhotos: [store.photoId(extra)] });
+      const id = store.photoId(extra);
+      const before = (await api.getPhotoReviewQueue()).some((x) => x.photoId === id);
+      await api.deleteMyPhoto({ data: { id } });
+      const after = (await api.getPhotoReviewQueue()).some((x) => x.photoId === id);
+      return { before, after, n: store.getProfile().photos.length };
+    }, ids);
+    assert(delQ.before && !delQ.after && delQ.n === 3, `deleted held photo must leave the review queue: ${JSON.stringify(delQ)}`);
     // Too many photos refused.
     const tooMany = await inApp(page, async ({ api, arg }) => {
       try {
@@ -2982,6 +2997,23 @@ const suites = {
     assert(!/Meet\n|Meet$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Meet tab while Contacts-only");
     const body = await page.locator("body").innerText();
     assert(!/stranger/i.test(body), "no \"strangers\" wording");
+    // Task 66 step 2: no share link on the You page while OFF.
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("me-public-card").waitFor({ timeout: 15000 });
+    assert(await page.getByTestId("share-profile").count() === 0, "share link hidden while Meet new people is OFF");
+    // One gentle invite card after 3 days of use (only while OFF), dismissed = never again.
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("chats-tab-contacts").waitFor();
+    await page.waitForTimeout(500);
+    assert(await page.getByTestId("meet-invite").count() === 0, "no invite card before 3 days");
+    await page.evaluate((uid) => localStorage.setItem(`rm.firstUse.${uid}`, String(Date.now() - 4 * 86400000)), r.N);
+    await page.reload();
+    await page.getByTestId("meet-invite").waitFor({ timeout: 15000 });
+    await page.getByTestId("meet-invite-dismiss").click();
+    await page.reload();
+    await page.getByTestId("chats-tab-contacts").waitFor();
+    await page.waitForTimeout(800);
+    assert(await page.getByTestId("meet-invite").count() === 0, "invite card is not repeated after dismiss");
     await page.getByTestId("chats-tab-meet").click();
     await page.getByTestId("meet-card").waitFor();
     assert(await page.getByTestId("paused-chats").count() === 1, "old stranger chats listed as paused");
@@ -2993,8 +3025,25 @@ const suites = {
     await page.getByTestId("meet-rules").check();
     await page.getByTestId("meet-next").click();
     await page.getByTestId("meet-card-preview").waitFor();
-    assert(/Newbie/.test(await page.getByTestId("meet-card-preview").innerText()), "public card built from the profile");
+    const prev = await page.getByTestId("meet-card-preview").innerText();
+    assert(/Newbie/.test(prev), "public card built from the profile");
+    assert(/30–34/.test(prev) && !/30(?!–)/.test(prev), `public card shows an age range, never the exact age: ${prev}`);
+    // About: 140 chars max, bad words refused, presets; up to 3 goals; About hidden from new people.
+    await page.getByTestId("about-input").fill("x".repeat(200));
+    assert((await page.getByTestId("about-input").inputValue()).length === 140, "About is capped at 140 characters");
+    await page.getByTestId("about-input").fill("hello fucker");
     await page.getByTestId("meet-next").click();
+    await page.getByTestId("card-msg").waitFor();
+    assert(/rude/i.test(await page.getByTestId("card-msg").innerText()), "bad words refused in About");
+    await page.getByTestId("about-preset").first().click();
+    const chips = page.getByTestId("goal-chip");
+    for (const k of [0, 2, 3]) await chips.nth(k).click();
+    assert(await chips.nth(4).isDisabled(), "only 3 chat goals");
+    await page.getByTestId("about-public").uncheck();
+    await page.getByTestId("meet-next").click();
+    await page.getByTestId("meet-turn-on").waitFor();
+    const card = await inApp(page, async ({ api }) => (await api.getMe()).profile);
+    assert(card.goals.join("|") === "Friendship|Games|Dating" && card.about_public === false && /👋/.test(card.bio), `public card saved: ${JSON.stringify({ g: card.goals, a: card.about_public, b: card.bio })}`);
     await page.screenshot({ path: path.join(OUT, "meet-flow-safety.png") });
     await page.getByTestId("meet-turn-on").click();
     await page.waitForURL(/\/discover/, { timeout: 15000 });
@@ -3009,6 +3058,26 @@ const suites = {
       return out;
     }, r);
     assert(on.me === true && on.send && on.wSeesN, `on: chat works and others see me: ${JSON.stringify(on)}`);
+    // What W (a stranger) sees of N: age range, goals, no About (not allowed), no exact age; goal filter.
+    const seen = await inApp(page, async ({ api, store, arg }) => {
+      await store.localSignIn("disW@t.io", "test1234");
+      const n = (await api.listDiscover()).people.find((p) => p.id === arg.N);
+      const games = (await api.listDiscover({ data: { goals: ["Games"] } })).people;
+      const marriage = (await api.listDiscover({ data: { goals: ["Marriage"] } })).people;
+      const peer = await api.getChatPeerProfile({ data: { conversationId: (await api.openChat({ data: { peerId: arg.N, peerKind: "user" } })).conversationId } });
+      await store.localSignIn("disN@t.io", "test1234");
+      return {
+        n: n && { ageRange: n.ageRange, bio: n.bio, goals: n.goals },
+        gamesHasN: games.some((p) => p.id === arg.N), gamesOk: games.every((p) => p.goals.includes("Games")),
+        marriageHasN: marriage.some((p) => p.id === arg.N),
+        peer: peer && { age: peer.age, range: peer.age_range, bio: peer.bio, area: peer.area, goals: peer.goals },
+      };
+    }, r);
+    assert(seen.n?.ageRange === "30–34" && seen.n.bio === "" && seen.n.goals.length === 3, `stranger's Discover card: ${JSON.stringify(seen.n)}`);
+    assert(seen.gamesHasN && seen.gamesOk && !seen.marriageHasN, `goal filter: ${JSON.stringify(seen)}`);
+    assert(seen.peer && seen.peer.age == null && seen.peer.range === "30–34" && seen.peer.bio === "" && !seen.peer.area && seen.peer.goals.length === 3, `stranger's chat profile: ${JSON.stringify(seen.peer)}`);
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("goal-filter").waitFor({ timeout: 15000 });
 
     // Leave from the Chats menu, then come back (one step on return).
     await page.goto(`${BASE}/chats`);

@@ -68,6 +68,15 @@ export async function queuePhotoReview(data: string, main: boolean, reason: stri
   });
 }
 
+/** Task 66 step 2: I deleted a photo that was still waiting: drop it from the admin queue too. */
+export async function removeMyPhotoReview(id: string) {
+  const c = ctx();
+  if (!c || !id) return;
+  await deleteDoc(doc(c.db, "photoReviews", `${c.me}_${id}`)).catch(() => {
+    /* not queued */
+  });
+}
+
 /** Extra photos of `uid` I may see (empty when locked for me). */
 export async function fetchPeerExtras(uid: string): Promise<string[]> {
   const c = ctx();
