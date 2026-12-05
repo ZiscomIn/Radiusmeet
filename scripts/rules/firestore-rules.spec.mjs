@@ -12,7 +12,8 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel, deleteField, serverTimestamp } from "firebase/firestore";
+import { doc, getDoc, getDocs, query, where, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel, deleteField, serverTimestamp } from "firebase/firestore";
+import { createHash } from "node:crypto";
 
 // Denied writes are expected in these tests; keep the output readable.
 setLogLevel("silent");
@@ -742,5 +743,140 @@ describe("task 100: delete my account", () => {
     await assertSucceeds(updateDoc(doc(admin, "deletionRequests", A), { done: true, doneAt: 2 }));
     await assertFails(updateDoc(doc(admin, "deletionRequests", A), { uid: B }));
     await assertSucceeds(deleteDoc(doc(admin, "deletionRequests", A)));
+  });
+});
+
+// ---------- Task 58 step 1 + 66: contacts and the "Meet new people" switch ----------
+const sha = (t) => createHash("sha256").update(t).digest("hex");
+const dayNow = () => Math.floor(Date.now() / 86400000);
+const linkId = (a, b) => [a, b].sort().join("_");
+function requestBatch(fdb, me, to, via, { quota = 1, day = dayNow(), extra = {}, skipQuota = false } = {}) {
+  const b = writeBatch(fdb);
+  if (!skipQuota) b.set(doc(fdb, "contactQuota", me), { day, count: quota });
+  b.set(doc(fdb, "contactLinks", linkId(me, to)), {
+    members: [me, to].sort(), from: me, to, fromName: me, via, status: "pending", createdAt: 1, updatedAt: 1, ...extra,
+  });
+  return b.commit();
+}
+const acceptedLink = (a, b) => seed((f) => setDoc(doc(f, "contactLinks", linkId(a, b)), {
+  members: [a, b].sort(), from: a, to: b, fromName: a, via: "p_x", status: "accepted", createdAt: 1, updatedAt: 1,
+}));
+const off = (uid) => seed((f) => updateDoc(doc(f, "profiles", uid), { discoverable: false }));
+
+describe("task 66: Meet new people switch (discoverable)", () => {
+  test("off = profile unreadable for strangers; owner, admin and contacts still read it; old docs stay readable", async () => {
+    await assertSucceeds(getDoc(doc(db(A), "profiles", B))); // no field = old account = on
+    await off(B);
+    await assertFails(getDoc(doc(db(A), "profiles", B)));
+    await assertSucceeds(getDoc(doc(db(B), "profiles", B)));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "profiles", B)));
+    await acceptedLink(D, B);
+    await assertSucceeds(getDoc(doc(db(D), "profiles", B)));
+    await assertSucceeds(getDoc(doc(db(A), "profiles", "nobody"))); // missing doc: plain "not found"
+  });
+  test("Discover lists must ask for discoverable == true", async () => {
+    await seed((f) => updateDoc(doc(f, "profiles", B), { discoverable: true }));
+    await assertSucceeds(getDocs(query(collection(db(A), "profiles"), where("discoverable", "==", true))));
+    await assertFails(getDocs(collection(db(A), "profiles")));
+    await assertFails(getDocs(query(collection(db(A), "profiles"), where("country", "==", "IN"))));
+  });
+  test("owner sets the switches (bool only)", async () => {
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { discoverable: false, findable: true }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { discoverable: "yes" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { findable: 1 }));
+  });
+  test("off = stranger chats frozen: no messages, calls or games; on again works", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await off(B);
+    await assertFails(sendBatch(db(A), A, B, { id: "m2" }));
+    await assertFails(sendBatch(db(B), B, A, { id: "m3" }));
+    await assertFails(setDoc(doc(db(A), "calls", "c1"), { callerUid: A, calleeUid: B, kind: "audio", status: "ringing" }));
+    const players = [A, B].sort();
+    await assertFails(setDoc(doc(db(A), "games", players.join("_")), {
+      players, inviter: A, status: "invited", invitedAt: Date.now(), board: ["", "", "", "", "", "", "", "", ""], cell: -1,
+      turn: A, winner: null, moves: 0, presence: {}, updatedAt: 1,
+    }));
+    await assertSucceeds(updateDoc(doc(db(B), "conversations", CONV), { [`unread.${B}`]: 0 })); // mark read still ok
+    await seed((f) => updateDoc(doc(f, "profiles", B), { discoverable: true }));
+    await assertSucceeds(sendBatch(db(A), A, B, { id: "m4" }));
+  });
+  test("off = extra photos hidden from strangers, not from contacts", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", B, "extras", "public"), { items: [], updatedAt: 1 }));
+    await assertSucceeds(getDoc(doc(db(A), "profiles", B, "extras", "public")));
+    await off(B);
+    await assertFails(getDoc(doc(db(A), "profiles", B, "extras", "public")));
+    await acceptedLink(A, B);
+    await assertSucceeds(getDoc(doc(db(A), "profiles", B, "extras", "public")));
+  });
+});
+
+describe("task 58: contacts", () => {
+  test("lookup ids: own uid only, email id must be my sign-in email, get but never list", async () => {
+    const p = "p_" + sha("15550100000");
+    await assertSucceeds(setDoc(doc(db(B), "contactLookup", p), { uid: B, createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "contactLookup", "p_" + sha("1")), { uid: B, createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "contactLookup", "p_bad"), { uid: A, createdAt: 1 }));
+    const e = "e_" + sha("b@t.io");
+    await assertSucceeds(setDoc(doc(db(B, { email: "B@t.io" }), "contactLookup", e), { uid: B, createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A, { email: "a@t.io" }), "contactLookup", "e_" + sha("d@t.io")), { uid: A, createdAt: 1 }));
+    await assertSucceeds(getDoc(doc(db(A), "contactLookup", p)));
+    await assertFails(getDoc(doc(db(null), "contactLookup", p)));
+    await assertFails(getDocs(collection(db(A), "contactLookup")));
+    await assertFails(setDoc(doc(db(B), "contactLookup", p), { uid: B, createdAt: 2 }));
+    await assertFails(deleteDoc(doc(db(A), "contactLookup", p)));
+    await assertSucceeds(deleteDoc(doc(db(B), "contactLookup", p)));
+  });
+  test("request -> accept: only findable people, with a quota bump; only the invited person accepts", async () => {
+    const via = "p_" + sha("15550100000");
+    // D isn't findable yet: no lookup row.
+    await assertFails(requestBatch(db(A), A, D, via));
+    await seed((f) => setDoc(doc(f, "contactLookup", via), { uid: D, createdAt: 1 }));
+    await assertFails(requestBatch(db(A), A, B, via)); // lookup points at D, not B
+    await assertFails(requestBatch(db(A), A, D, via, { skipQuota: true }));
+    await assertFails(requestBatch(db(A), A, D, via, { extra: { status: "accepted" } }));
+    await assertFails(requestBatch(db(A), A, D, via, { day: dayNow() - 1 }));
+    await assertSucceeds(requestBatch(db(A), A, D, via));
+    const ref = (u) => doc(db(u), "contactLinks", linkId(A, D));
+    await assertSucceeds(getDoc(ref(D)));
+    await assertFails(getDoc(ref(B)));
+    await assertFails(updateDoc(ref(A), { status: "accepted", updatedAt: 2 }));
+    await assertFails(updateDoc(ref(B), { status: "accepted", updatedAt: 2 }));
+    await assertFails(updateDoc(ref(D), { status: "accepted", from: D, updatedAt: 2 }));
+    await assertSucceeds(updateDoc(ref(D), { status: "accepted", toName: "D", updatedAt: 2 }));
+    await assertFails(updateDoc(ref(D), { status: "declined", updatedAt: 3 }));
+    await assertSucceeds(getDocs(query(collection(db(A), "contactLinks"), where("members", "array-contains", A))));
+    await assertSucceeds(deleteDoc(ref(A)));
+  });
+  test("max 20 searches a day", async () => {
+    const via = "p_" + sha("1555");
+    await seed(async (f) => {
+      await setDoc(doc(f, "contactLookup", via), { uid: D, createdAt: 1 });
+      await setDoc(doc(f, "contactQuota", A), { day: dayNow(), count: 19 });
+    });
+    await assertFails(setDoc(doc(db(A), "contactQuota", A), { day: dayNow(), count: 5 }));
+    await assertSucceeds(requestBatch(db(A), A, D, via, { quota: 20 }));
+    await assertFails(setDoc(doc(db(A), "contactQuota", A), { day: dayNow(), count: 21 }));
+    await assertSucceeds(setDoc(doc(db(C), "contactQuota", C), { day: dayNow(), count: 1 }));
+    await assertFails(setDoc(doc(db(C), "contactQuota", A), { day: dayNow() + 1, count: 1 }));
+  });
+  test("contacts chat and call free with any gender, even with Meet new people off; nothing spent or earned", async () => {
+    await assertFails(sendBatch(db(A), A, C)); // two men, strangers
+    await acceptedLink(A, C);
+    await off(A);
+    await off(C);
+    await assertSucceeds(sendBatch(db(A), A, C));
+    await assertSucceeds(sendBatch(db(C), C, A, { id: "m2" }));
+    await assertSucceeds(setDoc(doc(db(A), "calls", "c1"), { callerUid: A, calleeUid: C, kind: "video", status: "ringing" }));
+    await acceptedLink(A, B);
+    await assertFails(addDoc(collection(db(A), "spendLedger"), { spenderUid: A, receiverUid: B, kind: "text", tokens: 1, share: 0, createdAt: 1 }));
+    await assertSucceeds(addDoc(collection(db(A), "spendLedger"), { spenderUid: A, receiverUid: D, kind: "text", tokens: 1, share: 0, createdAt: 1 }));
+  });
+  test("blocked people can't send requests", async () => {
+    const via = "p_" + sha("1777");
+    await seed(async (f) => {
+      await setDoc(doc(f, "contactLookup", via), { uid: D, createdAt: 1 });
+      await setDoc(doc(f, "blocks", D, "blocked", A), { by: D });
+    });
+    await assertFails(requestBatch(db(A), A, D, via));
   });
 });

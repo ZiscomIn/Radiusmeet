@@ -16,6 +16,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const isAdmin = Boolean(me.data?.profile?.is_admin);
+  // Task 66: no "Meet" tab until the user enters Meet new people (Contacts-only by default).
+  const tabs = me.data?.profile?.discoverable === false ? TABS.filter((t) => t.to !== "/discover") : TABS;
 
   function onSignOut() {
     void signOutAll();
@@ -51,8 +53,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </header>
       <div className="flex-1 pb-28">{children}</div>
       <nav className="fixed inset-x-0 bottom-0 z-20 mx-auto max-w-lg border-t border-border bg-surface/95 px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <ul className="grid grid-cols-4">
-          {TABS.map((tab) => {
+        <ul className={cn("grid", tabs.length === 4 ? "grid-cols-4" : "grid-cols-3")} data-testid="bottom-tabs">
+          {tabs.map((tab) => {
             const active = pathname === tab.to || pathname.startsWith(`${tab.to}/`);
             const Icon = tab.icon;
             return (

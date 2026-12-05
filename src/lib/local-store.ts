@@ -90,7 +90,21 @@ export type LocalProfile = {
   extrasPublic?: boolean;
   /** Task 99b: ids of extra photos the owner made visible to everyone (others stay hidden). */
   shownPhotos?: string[];
+  /**
+   * Task 66: "Meet new people" (Discover) on/off. Missing = an account from before the switch,
+   * which already used Discover, so it stays ON (migration). New accounts are created with false.
+   */
+  discoverable?: boolean;
+  /** Task 58/66: "People who have my number/email can find me" (off by default). */
+  findable?: boolean;
+  /** Task 66: the "Enter Meet new people" intro was finished once (not repeated on return). */
+  meetIntroDone?: boolean;
 };
+
+/** Task 66: is this person in Meet new people? (missing field = old account = on) */
+export function isDiscoverableProfile(p: Pick<LocalProfile, "discoverable"> | null | undefined): boolean {
+  return Boolean(p) && p!.discoverable !== false;
+}
 
 /** Task 84: short stable id of a photo (FNV-1a of the data URL). */
 export function photoId(data: string): string {
@@ -378,7 +392,31 @@ type Store = {
   founding?: Record<string, { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server" }>;
   /** Task 100: accounts deleted on this device (admin "Deletions" list). */
   deletions?: AccountDeletion[];
+  /** Task 58: contact requests / contacts (same-device accounts + a cache of Firestore rows). */
+  contactLinks?: ContactLink[];
+  /** Task 58: contact searches per user per day (max CONTACT_REQUESTS_PER_DAY). */
+  contactQuota?: Record<string, { day: number; count: number }>;
 };
+
+/** Task 58: a contact request between two people; "accepted" = contacts (free chat, any gender). */
+export type ContactLink = {
+  /** The two user ids sorted and joined with "_" (same id as the Firestore doc). */
+  id: string;
+  members: [string, string];
+  from: string;
+  to: string;
+  fromName: string;
+  toName?: string;
+  status: "pending" | "accepted" | "declined";
+  createdAt: number;
+  /** Came from Firestore (another phone). */
+  remote?: boolean;
+  /** Local account that cached this Firestore row (its members are Firebase uids). */
+  owner?: string;
+  /** What I typed (email / number), shown only to me in "Requests sent". Never uploaded. */
+  toLabel?: string;
+};
+export const CONTACT_REQUESTS_PER_DAY = 20;
 
 /** Task 100: one deleted account, for the admin's 30-day manual clean-up list. */
 export type AccountDeletion = {
@@ -720,6 +758,9 @@ export function saveLocalProfile(
     ),
     extraAccess: s.profiles[userId]?.extraAccess ?? data.extraAccess ?? [],
     extrasPublic: data.extrasPublic ?? s.profiles[userId]?.extrasPublic ?? false,
+    ...keepField("discoverable", data.discoverable, s.profiles[userId]?.discoverable),
+    ...keepField("findable", data.findable, s.profiles[userId]?.findable),
+    ...keepField("meetIntroDone", data.meetIntroDone, s.profiles[userId]?.meetIntroDone),
   };
   s.profiles[userId] = profile;
   const w = ensureWallet(s, userId);
@@ -735,6 +776,11 @@ export function saveLocalProfile(
   s.wallets[userId] = w;
   write(s);
   return profile;
+}
+
+function keepField<K extends string>(k: K, v: boolean | undefined, old: boolean | undefined): Partial<Record<K, boolean>> {
+  const out = v !== undefined ? v : old;
+  return out === undefined ? {} : ({ [k]: out } as Partial<Record<K, boolean>>);
 }
 
 export function getWallet(userId?: string): LocalWallet {
@@ -962,6 +1008,8 @@ export function spendCredits(
   if (w.credits < amount) return { ok: false, reason: "paywall", wallet: { ...w } };
   // Task 50: never spend credits on a demo profile (the API refuses these first; this is the backstop).
   if (meta?.conversationId && isDemoConv(s, meta.conversationId)) return { ok: false, reason: "paywall", wallet: { ...w } };
+  // Task 58: contact chats are always free (the API skips charges; this is the backstop).
+  if (meta?.conversationId && isContactConv(s, meta.conversationId)) return { ok: true, wallet: { ...w } };
   w.credits -= amount;
   w.creditsSpent = (w.creditsSpent || 0) + amount;
   s.wallets[id] = w;
@@ -1007,7 +1055,7 @@ export function countMySendsToday(kind: MessageKind = "text", now = new Date()):
   const me = s.sessionUserId;
   if (!me) return 0;
   // Demo chats are free and don't use up the daily free messages (task 50).
-  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample").map((c) => c.id));
+  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isContactConv(s, c.id)).map((c) => c.id));
   return s.messages.filter(
     (m) => mine.has(m.conversationId) && m.sender === "me" && (m.kind ?? "text") === kind && sameLocalDay(m.createdAt, now),
   ).length;
@@ -1050,7 +1098,7 @@ export function countMy3DGiftsToday(now = new Date()): number {
   const s = read();
   const me = s.sessionUserId;
   if (!me) return 0;
-  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample").map((c) => c.id));
+  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isContactConv(s, c.id)).map((c) => c.id));
   return s.messages.filter(
     (m) => mine.has(m.conversationId) && m.sender === "me" && m.kind === "gift" && isGift3DId(m.payload) && sameLocalDay(m.createdAt, now),
   ).length;
@@ -1071,6 +1119,7 @@ export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
   const w = ensureWallet(s, id);
   if (w.hasPlan || s.profiles[id]?.isAdmin) return true;
   if (isDemoConv(s, conversationId)) return true;
+  if (isContactConv(s, conversationId)) return true;
   if (womanReplyIsFree(s, id, conversationId)) return true;
   return countPeerTexts(conversationId) < ECONOMY.freeReadsPerChat;
 }
@@ -1090,6 +1139,8 @@ export function spendForSendText(conversationId: string):
   if (s.profiles[id]?.isAdmin) return { ok: true, freeLeft: 9999 };
   // Task 50: texting a demo profile is always free and doesn't count.
   if (isDemoConv(s, conversationId)) return { ok: true, freeLeft: freeSendsLeft() };
+  // Task 58: contact chats are free, always, and don't use up the daily free messages.
+  if (isContactConv(s, conversationId)) return { ok: true, freeLeft: 9999 };
   // Task 22: a woman never pays to reply to a man who is chatting with her.
   if (womanReplyIsFree(s, id, conversationId)) return { ok: true, freeLeft: 9999 };
 
@@ -1122,7 +1173,7 @@ export function canOpenNewChat():
   if (!id) return { ok: false, reason: "chat_limit" };
   const w = ensureWallet(s, id);
   if (w.hasPlan || s.profiles[id]?.isAdmin) return { ok: true };
-  if (s.conversations.filter((c) => c.ownerId === id && c.peerKind !== "sample").length >= ECONOMY.freeChatsOnSignup) {
+  if (s.conversations.filter((c) => c.ownerId === id && c.peerKind !== "sample" && !isContactConv(s, c.id)).length >= ECONOMY.freeChatsOnSignup) {
     return { ok: false, reason: "chat_limit" };
   }
   return { ok: true };
@@ -1611,7 +1662,7 @@ export function mergeRemoteMessages(
     const me = s.sessionUserId!;
     const paid = ensureWallet(s, me).hasPlan || Boolean(s.profiles[me]?.isAdmin);
     const locked =
-      !r.mine && r.kind === "text" && r.payload !== GAME_INVITE_PAYLOAD && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
+      !isContactConv(s, conversationId) && !r.mine && r.kind === "text" && r.payload !== GAME_INVITE_PAYLOAD && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
     s.messages.push({
       id: s.messageSeq++,
       conversationId,
@@ -1652,7 +1703,7 @@ export function unlockMessage(messageId: number):
   if (!msg) return { ok: false, reason: "not_found" };
   if (!msg.locked) return { ok: true };
   // Task 50: nothing in a demo chat is ever paid for.
-  if (isDemoConv(s, msg.conversationId)) {
+  if (isDemoConv(s, msg.conversationId) || isContactConv(s, msg.conversationId)) {
     msg.locked = false;
     write(s);
     return { ok: true };
@@ -1871,7 +1922,8 @@ export function setLedgerListener(fn: LedgerListener | null) {
  */
 function recordSpend(s: Store, spenderId: string, conversationId: string, kind: SpendKind, tokens: number) {
   const conv = s.conversations.find((c) => c.id === conversationId);
-  if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin) return;
+  // Task 58: nothing is ever spent or earned in a contact chat.
+  if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin || isContactConv(s, conversationId)) return;
   const receiver = conv.peerKind === "user" ? s.profiles[conv.peerId] : undefined;
   const spender = s.profiles[spenderId];
   const earns =
@@ -2312,4 +2364,153 @@ export function markFoundingWelcomeSeen() {
   if (!f) return;
   f.welcomeSeen = true;
   write(s);
+}
+
+// ---------- Task 58 / 66: contacts + "Meet new people" switch ----------
+
+export function contactPairId(a: string, b: string): string {
+  return [a, b].sort().join("_");
+}
+
+function linkOf(s: Store, owner: string, peer: string): ContactLink | null {
+  return (
+    (s.contactLinks ?? []).find(
+      (x) => x.members.includes(peer) && peer !== owner && (x.members.includes(owner) || x.owner === owner),
+    ) ?? null
+  );
+}
+function acceptedLink(s: Store, owner: string, peer: string): ContactLink | null {
+  const l = linkOf(s, owner, peer);
+  return l && l.status === "accepted" ? l : null;
+}
+
+function isContactConv(s: Store, conversationId: string): boolean {
+  const c = s.conversations.find((x) => x.id === conversationId);
+  if (!c || c.peerKind !== "user" || !c.ownerId) return false;
+  return Boolean(acceptedLink(s, c.ownerId, c.peerId));
+}
+
+/** Task 58: chat with a contact (free, any gender, never paid or earned). */
+export function isContactConversation(conversationId: string): boolean {
+  return isContactConv(read(), conversationId);
+}
+
+/** Task 58: is this person my contact (both accepted)? */
+export function isContactWith(peerId: string): boolean {
+  const s = read();
+  return Boolean(s.sessionUserId && acceptedLink(s, s.sessionUserId, peerId));
+}
+
+export function listMyContactLinks(): ContactLink[] {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me) return [];
+  return (s.contactLinks ?? []).filter((l) => l.members.includes(me) || l.owner === me).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function getContactLink(id: string): ContactLink | null {
+  return (read().contactLinks ?? []).find((l) => l.id === id) ?? null;
+}
+
+/** Insert / replace a contact link (local request, or a row from Firestore). */
+export function putContactLink(link: ContactLink) {
+  const s = read();
+  if (link.remote && !link.owner && s.sessionUserId) link = { ...link, owner: s.sessionUserId };
+  const list = (s.contactLinks ??= []);
+  const i = list.findIndex((l) => l.id === link.id);
+  if (i >= 0) list[i] = link;
+  else list.push(link);
+  write(s);
+}
+
+export function removeContactLinkLocal(id: string) {
+  const s = read();
+  s.contactLinks = (s.contactLinks ?? []).filter((l) => l.id !== id);
+  write(s);
+}
+
+/** Drop cached Firestore rows that no longer exist (keeps same-device ones). */
+export function pruneRemoteContactLinks(keepIds: Set<string>) {
+  const s = read();
+  const me = s.sessionUserId;
+  const before = (s.contactLinks ?? []).length;
+  s.contactLinks = (s.contactLinks ?? []).filter((l) => !l.remote || !me || l.owner !== me || keepIds.has(l.id));
+  if (s.contactLinks.length !== before) write(s);
+}
+
+export function utcDay(now = Date.now()): number {
+  return Math.floor(now / 86_400_000);
+}
+
+/** Contact searches left today for the signed-in user. */
+export function contactSearchesLeft(now = Date.now()): number {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me) return 0;
+  const q = s.contactQuota?.[me];
+  const used = q && q.day === utcDay(now) ? q.count : 0;
+  return Math.max(0, CONTACT_REQUESTS_PER_DAY - used);
+}
+
+/** Use one contact search (false = the daily limit is reached). */
+export function useContactSearch(now = Date.now()): boolean {
+  const s = read();
+  const me = s.sessionUserId;
+  if (!me) return false;
+  const day = utcDay(now);
+  const q = (s.contactQuota ??= {})[me];
+  const used = q && q.day === day ? q.count : 0;
+  if (used >= CONTACT_REQUESTS_PER_DAY) return false;
+  s.contactQuota[me] = { day, count: used + 1 };
+  write(s);
+  return true;
+}
+
+export function normalizeEmail(v: string): string {
+  return v.trim().toLowerCase();
+}
+/** Phone numbers match on their digits only ("+1 (555) 010-0000" == "15550100000"). */
+export function normalizePhone(v: string): string {
+  return v.replace(/\D/g, "");
+}
+export function contactQueryKind(q: string): "email" | "phone" | null {
+  const t = q.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) return "email";
+  const d = normalizePhone(t);
+  if (/^[+\d\s().-]+$/.test(t) && d.length >= 7 && d.length <= 15) return "phone";
+  return null;
+}
+
+/** Same-device account with this exact email / phone that allows being found (never me). */
+export function findLocalByContact(q: string): LocalProfile | null {
+  const s = read();
+  const me = s.sessionUserId;
+  const kind = contactQueryKind(q);
+  if (!kind) return null;
+  const want = kind === "email" ? normalizeEmail(q) : normalizePhone(q);
+  for (const p of Object.values(s.profiles)) {
+    if (!p || p.userId === me || p.findable !== true || p.banned) continue;
+    const have = kind === "email" ? normalizeEmail(p.email || "") : normalizePhone(p.phone || "");
+    if (have && have === want) return p;
+  }
+  return null;
+}
+
+function setMyFlag(k: "discoverable" | "findable" | "meetIntroDone", on: boolean): LocalProfile | null {
+  const s = read();
+  const me = s.sessionUserId;
+  const p = me ? s.profiles[me] : null;
+  if (!p) return null;
+  p[k] = on;
+  write(s);
+  return { ...p };
+}
+export function setLocalDiscoverable(on: boolean) {
+  return setMyFlag("discoverable", on);
+}
+export function setLocalFindable(on: boolean) {
+  return setMyFlag("findable", on);
+}
+export function setLocalMeetIntroDone() {
+  return setMyFlag("meetIntroDone", true);
 }

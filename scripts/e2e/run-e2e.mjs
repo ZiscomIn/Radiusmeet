@@ -9,7 +9,7 @@
  *   node scripts/e2e/run-e2e.mjs --only chat,payment
  *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
  *
- * Suites: presence, photos, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, gifts3d, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, deleteaccount, legal, wordfilter, ui
+ * Suites: contacts, discoverable, presence, photos, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, gifts3d, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, deleteaccount, legal, wordfilter, ui
  * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
  *
  * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
@@ -846,16 +846,16 @@ const suites = {
       const base = { age: 26, seeking: "men", bio: "", photoData: null, phone: "+1", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50 };
       store.localSignOut();
       await store.localSignUp("phb@t.io", "test1234");
-      await api.saveProfile({ data: { ...base, displayName: "Phb", gender: "woman", email: "phb@t.io", photos: [main, x1, x2], pendingPhotos: [store.photoId(x2)] } });
+      await api.saveProfile({ data: { ...base, displayName: "Phb", gender: "woman", email: "phb@t.io", photos: [main, x1, x2], pendingPhotos: [store.photoId(x2)] } }); await api.setDiscoverable({ data: { on: true } }); // task 66: new accounts start Contacts-only
       const B = store.getSessionUserId();
       // C: main photo held for review.
       store.localSignOut();
       await store.localSignUp("phc@t.io", "test1234");
-      await api.saveProfile({ data: { ...base, displayName: "Phc", gender: "woman", email: "phc@t.io", photos: [x2, main, x1], pendingPhotos: [store.photoId(x2)] } });
+      await api.saveProfile({ data: { ...base, displayName: "Phc", gender: "woman", email: "phc@t.io", photos: [x2, main, x1], pendingPhotos: [store.photoId(x2)] } }); await api.setDiscoverable({ data: { on: true } }); // task 66: new accounts start Contacts-only
       const C = store.getSessionUserId();
       store.localSignOut();
       await store.localSignUp("pha@t.io", "test1234");
-      await api.saveProfile({ data: { ...base, displayName: "Pha", gender: "man", seeking: "women", email: "pha@t.io", photos: [main, main, main] } });
+      await api.saveProfile({ data: { ...base, displayName: "Pha", gender: "man", seeking: "women", email: "pha@t.io", photos: [main, main, main] } }); await api.setDiscoverable({ data: { on: true } }); // task 66: new accounts start Contacts-only
       const A = store.getSessionUserId();
       return { A, B, C, main, x1, x2 };
     });
@@ -2767,6 +2767,216 @@ const suites = {
     const imgs = await page.evaluate(async () => Promise.all(["bronze", "silver", "gold", "diamond", "star", "founding"].map(async (k) => (await fetch(`/badges/${k}.webp`)).ok)));
     assert(imgs.every(Boolean), `badge WebP files missing: ${imgs}`);
     assert(ctx.errors.length === 0, `console errors: ${ctx.errors.join(" | ")} ${bad.join(" | ")}`);
+  },
+
+  // Task 58 step 1: contacts by exact email / phone (findable switch, off by default), request ->
+  // accept / decline, max 20 searches a day, free contact chat (any gender, no credits, no earnings).
+  async contacts(page) {
+    const A = await freshUser(page, { email: "conA@t.io", gender: "woman" });
+    const B = await freshUser(page, { email: "conB@t.io", gender: "woman" });
+    const C = await freshUser(page, { email: "conC@t.io", gender: "man" });
+    const r = await inApp(page, async ({ api, store, economy, arg }) => {
+      const out = {};
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      raw.profiles[arg.A].phone = "+1 (555) 010-1111";
+      raw.profiles[arg.B].phone = "+15550102222";
+      raw.profiles[arg.C].phone = "+15550103333";
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      const as = (email) => store.localSignIn(email, "test1234");
+      await as("conB@t.io");
+      out.notFindable = await api.addContact({ data: { query: "conA@t.io" } });
+      out.badQuery = await api.addContact({ data: { query: "hello" } });
+      await as("conA@t.io");
+      out.defaultFindable = (await api.getContacts()).findable;
+      await api.setFindable({ data: { on: true } });
+      await as("conB@t.io");
+      out.sent = await api.addContact({ data: { query: "  CONA@t.io " } });
+      out.dup = await api.addContact({ data: { query: "conA@t.io" } });
+      out.bOutgoing = (await api.getContacts()).outgoing.length;
+      out.contactBeforeAccept = store.isContactWith(arg.A);
+      await as("conA@t.io");
+      const ca = await api.getContacts();
+      out.incoming = ca.incoming.map((x) => x.name);
+      out.accept = await api.respondContact({ data: { id: ca.incoming[0].id, accept: true } });
+      out.contacts = (await api.getContacts()).contacts.map((x) => x.peerId);
+      // Woman <-> woman: contacts chat with any gender; free even with the paywall on and Meet new people off.
+      await api.setDiscoverable({ data: { on: false } });
+      const open = await api.openContactChat({ data: { peerId: arg.B } });
+      const c = open.conversationId;
+      out.open = open.ok;
+      localStorage.setItem("radiusmeet.chatPaywall", "1");
+      const before = store.getWallet();
+      out.sends = [];
+      for (let i = 0; i < economy.ECONOMY.freeMessagesPerDayWomen + 5; i++) out.sends.push((await api.sendMessage({ data: { conversationId: c, body: "hi " + i } })).ok);
+      out.gift = await api.sendGift({ data: { conversationId: c, giftId: economy.GIFT_PRESETS[0].id } });
+      out.video = await api.startVideo({ data: { conversationId: c } });
+      out.tick = await api.tickVideoMinute(c);
+      out.usedToday = store.countMySendsToday("text");
+      const chat = await api.getChat({ data: { conversationId: c } });
+      out.chatContact = chat.wallet.contact;
+      out.chatPaywall = chat.wallet.chat_paywall;
+      localStorage.removeItem("radiusmeet.chatPaywall");
+      const after = store.getWallet();
+      out.spent = before.credits - after.credits;
+      out.ledger = store.listSpendLedger().filter((e) => e.conversationId === c).length;
+      out.inboxContact = (await api.listInbox()).conversations.find((x) => x.id === c)?.contact;
+      await api.setDiscoverable({ data: { on: true } });
+      // C asks A by phone, written another way; A declines.
+      await as("conC@t.io");
+      out.byPhone = await api.addContact({ data: { query: "15550101111" } });
+      await as("conA@t.io");
+      const inc = (await api.getContacts()).incoming;
+      out.cIncoming = inc.length;
+      out.decline = await api.respondContact({ data: { id: inc[0].id, accept: false } });
+      out.cIsContact = store.isContactWith(arg.C);
+      await as("conC@t.io");
+      out.cOutgoing = (await api.getContacts()).outgoing.map((x) => x.status);
+      out.cOpen = await api.openContactChat({ data: { peerId: arg.A } });
+      // 20 searches a day (C used 1): 19 more, then refused.
+      out.quota = [];
+      for (let i = 0; i < 22; i++) out.quota.push((await api.addContact({ data: { query: `nobody${i}@t.io` } })).reason);
+      out.left = (await api.getContacts()).searchesLeft;
+      // Switch off again: nobody finds A.
+      await as("conA@t.io");
+      await api.setFindable({ data: { on: false } });
+      out.hiddenAgain = store.findLocalByContact("conA@t.io") === null;
+      return out;
+    }, { A, B, C });
+    assert(!r.notFindable.ok && r.notFindable.reason === "not_found", "people with the switch off must not be found");
+    assert(!r.badQuery.ok && r.badQuery.reason === "invalid", "only an exact email / phone may be searched");
+    assert(r.defaultFindable === false, "\"can find me\" must be off by default");
+    assert(r.sent.ok, `request should be sent: ${JSON.stringify(r.sent)}`);
+    assert(!r.dup.ok && r.dup.reason === "exists", "a second request should be refused");
+    assert(r.bOutgoing === 1 && r.contactBeforeAccept === false, "pending request is not a contact yet");
+    assert(r.incoming.length === 1 && r.incoming[0] === "conB", `A should see B's request: ${r.incoming}`);
+    assert(r.accept.ok && r.contacts.includes(B), "accepted request should make them contacts");
+    assert(r.open && r.chatContact === true && r.chatPaywall === false && r.inboxContact === true, "contact chat should be marked free");
+    assert(r.sends.every(Boolean) && r.usedToday === 0, "contact chat: unlimited free messages, not counted in the daily free ones");
+    assert(r.gift.ok && r.video.ok && r.video.creditsCharged === 0 && r.tick.ok && r.tick.creditsCharged === 0, `gifts / calls with a contact are free: ${JSON.stringify([r.gift, r.video, r.tick])}`);
+    assert(r.spent === 0 && r.ledger === 0, `no credits spent or earned in a contact chat (spent ${r.spent}, ledger ${r.ledger})`);
+    assert(r.byPhone.ok && r.cIncoming === 1, "search by phone digits should work");
+    assert(r.decline.ok && r.cIsContact === false && !r.cOpen.ok, "declined request: not contacts");
+    assert(r.cOutgoing.length === 1, "sender keeps the request in Requests sent");
+    assert(r.quota.slice(0, 19).every((x) => x === "not_found") && r.quota[19] === "limit" && r.quota[21] === "limit" && r.left === 0, `20 searches a day: ${r.quota}`);
+    assert(r.hiddenAgain, "switch off should hide again");
+
+    // UI: B's Contacts tab lists A; the chat shows it's a free contact chat; searching shows a message.
+    await inApp(page, async ({ store }) => store.localSignIn("conB@t.io", "test1234"));
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("chats-tab-contacts").click();
+    await page.getByTestId("contact-row").first().waitFor({ timeout: 15000 });
+    await page.getByTestId("contact-query").fill("nobody@t.io");
+    await page.getByTestId("contact-add").click();
+    await page.getByTestId("contact-msg").waitFor({ timeout: 10000 });
+    assert(/No one found/.test(await page.getByTestId("contact-msg").innerText()), "not-found message expected");
+    assert(await page.getByTestId("findable-switch").isChecked() === false, "B's switch is off by default");
+    await page.getByTestId("contact-row").first().click();
+    await page.waitForURL(/\/chats\/[^/]+$/, { timeout: 10000 });
+    await page.getByTestId("chat-contact-label").waitFor({ timeout: 10000 });
+    assert(await page.getByTestId("contact-chat-note").count() === 1, "contact chat note expected");
+    await page.screenshot({ path: path.join(OUT, "contacts-chat.png") });
+  },
+
+  // Task 66: "Meet new people" switch. Old accounts stay on; new accounts start Contacts-only
+  // (no Discover tab, hidden from others, stranger + demo chats paused); the enter flow turns it on.
+  async discoverable(page) {
+    const W = await freshUser(page, { email: "disW@t.io", gender: "woman" });
+    const r = await inApp(page, async ({ api, store, arg }) => {
+      const out = {};
+      out.oldOn = (await api.getMe()).profile.discoverable === true && store.getProfile().discoverable === true;
+      // W opens a demo chat while on (used below).
+      const peer = api.DUMMY_PROFILES.find((p) => p.gender === "man");
+      out.demoConv = (await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } })).conversationId;
+      store.localSignOut();
+      await store.localSignUp("disN@t.io", "test1234");
+      await api.saveProfile({ data: { displayName: "Newbie", age: 30, gender: "man", seeking: "women", bio: "Hi", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disN@t.io", phone: "+15550109999", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50 } });
+      out.N = store.getSessionUserId();
+      const me = (await api.getMe()).profile;
+      out.newOff = me.discoverable === false && me.findable === false;
+      const d = await api.listDiscover();
+      out.newDiscover = { hidden: d.hidden, n: d.people.length };
+      const oc = await api.openChat({ data: { peerId: arg.W, peerKind: "user" } });
+      out.conv = oc.conversationId;
+      out.sendOff = await api.sendMessage({ data: { conversationId: oc.conversationId, body: "hi" } });
+      out.safety = await api.getSafetyState({ data: { conversationId: oc.conversationId } });
+      out.callOff = await api.startAudio({ data: { conversationId: oc.conversationId } });
+      await store.localSignIn("disW@t.io", "test1234");
+      out.wSeesN = (await api.listDiscover()).people.some((p) => p.id === out.N);
+      return out;
+    }, { W, px: PIXEL });
+    assert(r.oldOn, "an account from before the switch must stay in Meet new people");
+    assert(r.newOff, "a new account must start Contacts-only with \"can find me\" off");
+    assert(r.newDiscover.hidden === true && r.newDiscover.n === 0, "Discover (and demo profiles) hidden while off");
+    assert(!r.sendOff.ok && r.sendOff.reason === "paused" && r.safety.paused === true, `stranger chat must be paused while off: ${JSON.stringify(r.sendOff)}`);
+    assert(!r.callOff.ok && r.callOff.reason === "paused", "no calls while off");
+    assert(!r.wSeesN, "others must not see a Contacts-only account in Discover");
+
+    // UI as the new account: no Meet tab, /discover goes to Chats, enter flow turns it on.
+    await inApp(page, async ({ store }) => store.localSignIn("disN@t.io", "test1234"));
+    await page.goto(`${BASE}/discover`);
+    await page.waitForURL(/\/chats/, { timeout: 15000 });
+    await page.getByTestId("bottom-tabs").waitFor();
+    assert(!/Meet\n|Meet$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Meet tab while Contacts-only");
+    const body = await page.locator("body").innerText();
+    assert(!/stranger/i.test(body), "no \"strangers\" wording");
+    await page.getByTestId("chats-tab-meet").click();
+    await page.getByTestId("meet-card").waitFor();
+    assert(await page.getByTestId("paused-chats").count() === 1, "old stranger chats listed as paused");
+    await page.getByTestId("meet-enter").click();
+    await page.getByTestId("meet-flow").waitFor();
+    await page.getByTestId("meet-next").click();
+    assert(await page.getByTestId("meet-next").isDisabled(), "18+ and rules must be ticked first");
+    await page.getByTestId("meet-adult").check();
+    await page.getByTestId("meet-rules").check();
+    await page.getByTestId("meet-next").click();
+    await page.getByTestId("meet-card-preview").waitFor();
+    assert(/Newbie/.test(await page.getByTestId("meet-card-preview").innerText()), "public card built from the profile");
+    await page.getByTestId("meet-next").click();
+    await page.screenshot({ path: path.join(OUT, "meet-flow-safety.png") });
+    await page.getByTestId("meet-turn-on").click();
+    await page.waitForURL(/\/discover/, { timeout: 15000 });
+    await page.getByTestId("bottom-tabs").waitFor();
+    await page.waitForFunction(() => /Meet/.test(document.querySelector("[data-testid=bottom-tabs]")?.textContent ?? ""), null, { timeout: 10000 });
+    const on = await inApp(page, async ({ api, store, arg }) => {
+      const out = { me: (await api.getMe()).profile.discoverable };
+      out.send = (await api.sendMessage({ data: { conversationId: arg.conv, body: "hello" } })).ok;
+      await store.localSignIn("disW@t.io", "test1234");
+      out.wSeesN = (await api.listDiscover()).people.some((p) => p.id === arg.N);
+      await store.localSignIn("disN@t.io", "test1234");
+      return out;
+    }, r);
+    assert(on.me === true && on.send && on.wSeesN, `on: chat works and others see me: ${JSON.stringify(on)}`);
+
+    // Leave from the Chats menu, then come back (one step on return).
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("chats-menu").click();
+    await page.getByTestId("menu-leave-meet").click();
+    await page.getByTestId("meet-leave-confirm").click();
+    await page.waitForFunction(() => !document.querySelector("[data-testid=meet-leave]"), null, { timeout: 10000 });
+    const left = await inApp(page, async ({ api, store, arg }) => {
+      const out = { me: (await api.getMe()).profile.discoverable };
+      out.send = (await api.sendMessage({ data: { conversationId: arg.conv, body: "again" } })).reason;
+      await store.localSignIn("disW@t.io", "test1234");
+      out.wSeesN = (await api.listDiscover()).people.some((p) => p.id === arg.N);
+      // W is still on but N left: W's side is paused too; demo chats need W to be on (she is).
+      const wConv = (await api.openChat({ data: { peerId: arg.N, peerKind: "user" } })).conversationId;
+      out.wSend = (await api.sendMessage({ data: { conversationId: wConv, body: "x" } })).reason;
+      await api.setDiscoverable({ data: { on: false } });
+      out.demoSend = (await api.sendMessage({ data: { conversationId: arg.demoConv, body: "x" } })).reason;
+      await api.setDiscoverable({ data: { on: true } });
+      await store.localSignIn("disN@t.io", "test1234");
+      return out;
+    }, r);
+    assert(left.me === false && left.send === "paused" && !left.wSeesN, `leave: hidden + paused: ${JSON.stringify(left)}`);
+    assert(left.wSend === "paused", "the other side of a paused chat can't send either");
+    assert(left.demoSend === "paused", "demo profiles only inside Meet new people");
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("chats-menu").click();
+    await page.getByTestId("menu-enter-meet").click();
+    await page.getByTestId("meet-flow").waitFor();
+    assert(await page.getByTestId("meet-step").count() === 0, "intro is not repeated on return");
+    await page.getByTestId("meet-turn-on").click();
+    await page.waitForURL(/\/discover/, { timeout: 15000 });
   },
 
   async ui(page, ctx) {

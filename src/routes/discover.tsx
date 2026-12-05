@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { AppGate } from "@/components/app-gate";
@@ -13,10 +13,18 @@ import { maskName, maskText } from "@/lib/word-filter";
 export const Route = createFileRoute("/discover")({
   component: () => (
     <AppGate>
-      <Discover />
+      <DiscoverGate />
     </AppGate>
   ),
 });
+
+/** Task 66: Contacts-only accounts have no Discover; they enter Meet new people from Chats. */
+function DiscoverGate() {
+  const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
+  if (meQ.isPending) return null;
+  if (meQ.data?.profile && meQ.data.profile.discoverable === false) return <Navigate to="/chats" />;
+  return <Discover />;
+}
 
 function Discover() {
   const navigate = useNavigate();

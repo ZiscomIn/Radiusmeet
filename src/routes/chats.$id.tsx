@@ -56,7 +56,9 @@ function Thread() {
     queryKey: ["safety", id],
     queryFn: () => getSafetyState({ data: { conversationId: id } }),
   });
-  const isBlocked = Boolean(safetyQ.data?.blocked);
+  // Task 66: a paused chat (Meet new people off, not contacts) works like a block: no sending.
+  const isPaused = Boolean(safetyQ.data?.paused);
+  const isBlocked = Boolean(safetyQ.data?.blocked) || isPaused;
   // Task 77: a 3D gift that arrives (or that I send) while the chat is open pops up for ~3 s.
   // Gifts already in the history when the chat opens don't replay.
   const seenGifts = useRef<Set<string> | null>(null);
@@ -120,6 +122,10 @@ function Thread() {
   const onFail = (res: { reason?: string }) => {
     if (res.reason === "blocked") {
       setBlockedNote(true);
+      void qc.invalidateQueries({ queryKey: ["safety", id] });
+      return;
+    }
+    if (res.reason === "paused") {
       void qc.invalidateQueries({ queryKey: ["safety", id] });
       return;
     }
@@ -264,6 +270,14 @@ function Thread() {
                 Demo profile
               </span>
             ) : null}
+            {data.wallet.contact ? (
+              <span
+                data-testid="chat-contact-label"
+                className="ml-2 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg"
+              >
+                Contact · free
+              </span>
+            ) : null}
           </p>
           <p className="text-xs text-muted" data-testid="peer-presence">
             {data.peer.sample
@@ -301,7 +315,11 @@ function Thread() {
         )}
       </div>
 
-      {isBlocked || blockedNote ? (
+      {isPaused && !safetyQ.data?.blocked ? (
+        <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="paused-banner">
+          This chat is paused because Meet new people is off for one of you. Contacts can always chat for free.
+        </p>
+      ) : isBlocked || blockedNote ? (
         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="blocked-banner">
           {safetyQ.data?.blockedByMe
             ? `You blocked ${data.peer.name}. Unblock from the ⚑ menu to message, call or send gifts.`
@@ -455,7 +473,7 @@ function Thread() {
               </button>
             ))}
           </div>
-          {!data.wallet.chat_paywall ? (
+          {!data.wallet.chat_paywall && !data.wallet.contact ? (
             <p className="w-full text-xs text-muted" data-testid="gift3d-left">
               {data.wallet.free_3d_gifts_left > 0
                 ? `${data.wallet.free_3d_gifts_left} of ${data.wallet.free_3d_gifts_per_day} free 3D gifts left today`
@@ -592,7 +610,11 @@ function Thread() {
           Send
         </button>
       </form>
-      {data.wallet.demo ? (
+      {data.wallet.contact ? (
+        <p data-testid="contact-chat-note" className="pb-2 text-[10px] text-muted">
+          Contact chat: messages, gifts and calls are always free.
+        </p>
+      ) : data.wallet.demo ? (
         <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
           Demo profile: chatting and 3D gifts are free. Calls are only for real members.
         </p>

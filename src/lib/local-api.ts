@@ -110,7 +110,26 @@ import {
   markLocalPhotoApproved,
   listPhotoReviews,
   adminReviewPhoto,
+  isDiscoverableProfile,
+  isContactConversation,
+  isContactWith,
+  listMyContactLinks,
+  getContactLink,
+  putContactLink,
+  removeContactLinkLocal,
+  pruneRemoteContactLinks,
+  contactSearchesLeft,
+  useContactSearch,
+  contactQueryKind,
+  contactPairId,
+  findLocalByContact,
+  setLocalDiscoverable,
+  setLocalFindable,
+  setLocalMeetIntroDone,
+  CONTACT_REQUESTS_PER_DAY,
+  type ContactLink,
 } from "@/lib/local-store";
+import { lookupIdFor, remoteContacts } from "@/lib/contacts-remote";
 import {
   adminApplyPhotoReview,
   adminListPhotoReviews,
@@ -685,6 +704,9 @@ export async function restoreProfileFromCloud(
     hideNearby: Boolean(fp.hideNearby),
     extrasPublic: Boolean(fp.extrasPublic),
     ...(fp.status ? { status: fp.status as any } : {}),
+    // Task 66: a cloud profile without the field is an old account (stays in Meet new people).
+    discoverable: fp.discoverable !== false,
+    findable: fp.findable === true,
   });
   privateInfoSynced = true;
   return true;
@@ -716,6 +738,11 @@ export async function getMe() {
   if (profile) {
     await pullWallet();
     profile = getProfile();
+  }
+  // Task 66 migration: accounts from before the switch already used Discover, so they stay ON.
+  if (profile && profile.discoverable === undefined) {
+    profile = setLocalDiscoverable(true) ?? profile;
+    if (getFirebaseCurrentUser()) void updateMyFirebaseProfile({ discoverable: true }).catch(() => undefined);
   }
   if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
   const daily = profile && !profile.banned && !isBackendConfigured() ? claimDailyReward() : null;
@@ -766,6 +793,9 @@ export async function getMe() {
       pending_photos: profile.pendingPhotos ?? [],
       extra_access_count: profile.extraAccess?.length ?? 0,
       extras_public: Boolean(profile.extrasPublic),
+      discoverable: isDiscoverableProfile(profile),
+      findable: profile.findable === true,
+      meet_intro_done: Boolean(profile.meetIntroDone),
       shown_photos: (profile.photos ?? []).slice(1).filter((x) => isPhotoShown(profile, x)).map(photoId),
     },
     founding_welcome: foundingWelcome(),
@@ -881,7 +911,10 @@ export async function saveProfile(args: {
     throw new Error("Email and phone number are required.");
   }
   const admin = isBackendConfigured() || getFirebaseCurrentUser() ? Boolean(getProfile()?.isAdmin) : legacyAdmin(d.email, d.phone);
+  // Task 66: a NEW account starts Contacts-only (not in Meet new people, can't be found by number/email).
+  const isNew = !getProfile();
   const local = saveLocalProfile({
+    ...(isNew ? { discoverable: false, findable: false } : {}),
     displayName: d.displayName,
     age: d.age,
     gender: d.gender,
@@ -905,6 +938,8 @@ export async function saveProfile(args: {
   if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
     try {
       await uploadProfileToFirebase(local, admin);
+      // Task 58: keep my lookup ids in step with a changed email / phone.
+      if (local.findable) await publishFindable(true).catch(() => undefined);
     } catch (err) {
       console.warn("Firebase profile sync failed (local profile still saved):", err);
     }
@@ -964,6 +999,8 @@ async function uploadProfileToFirebase(local: NonNullable<ReturnType<typeof getP
     hideDistance: Boolean(local.hideDistance),
     hideNearby: Boolean(local.hideNearby),
     extrasPublic: Boolean(local.extrasPublic),
+    discoverable: isDiscoverableProfile(local),
+    findable: local.findable === true,
     hobbies: local.hobbies,
     smoke: local.smoke,
     drink: local.drink,
@@ -1218,6 +1255,8 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
   const meOrNull = getProfile();
   if (!meOrNull) return empty;
   const me = meOrNull;
+  // Task 66: Contacts-only accounts have no Discover at all (demo profiles included).
+  if (!isDiscoverableProfile(me)) return { ...empty, hidden: true as const };
 
   const canWorldwide = canUseWorldwide();
   // Task 49: the first search starts wide ("My country") while few users exist; default 20 km.
@@ -1313,6 +1352,7 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
       for (const p of rows) {
         if (!p.userId || myIds.has(p.userId)) continue;
         if (!genderMatches(p.gender) || hidden.has(p.userId) || (p as { banned?: boolean }).banned) continue;
+        if ((p as { discoverable?: boolean }).discoverable === false) continue;
         const place = placeOf(p);
         if (!place) continue;
         live.push({
@@ -1346,6 +1386,7 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
   const localOthers: Person[] = [];
   for (const p of listOtherLocalProfiles()) {
     if (!genderMatches(p.gender) || hidden.has(p.userId) || p.banned) continue;
+    if (!isDiscoverableProfile(p)) continue;
     if (live.some((l) => l.id === p.userId)) continue;
     const place = placeOf(p);
     if (!place) continue;
@@ -1439,6 +1480,7 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice } }) 
     // Few people nearby: offer "Widen to 50 km?".
     suggestWiden: typeof radius === "number" && radius < WIDEN_TO_KM && members.length < FEW_PEOPLE,
     country: myCountry,
+    hidden: false as const,
   };
 }
 
@@ -1474,6 +1516,8 @@ async function peerGender(peerId: string, peerKind: "sample" | "user"): Promise<
   return null;
 }
 async function peerPairAllowed(peerId: string, peerKind: "sample" | "user") {
+  // Task 58: contacts chat with anyone (any gender).
+  if (peerKind === "user" && isContactWith(peerId)) return true;
   return canPairWith(await peerGender(peerId, peerKind));
 }
 
@@ -1488,6 +1532,7 @@ export async function listInbox() {
     ),
   );
   return {
+    discoverable: isDiscoverableProfile(profile),
     conversations: convs.map((c) => {
       let peerName = "Chat";
       let peerAge: number | null = null;
@@ -1507,8 +1552,10 @@ export async function listInbox() {
         peerAge = p?.age ?? null;
         peerOnline = presence.get(c.peerId)?.online ?? false;
       }
+      const contact = c.peerKind === "user" && isContactConversation(c.id);
       return {
         id: c.id,
+        contact,
         peer_id: c.peerId,
         peer_kind: c.peerKind,
         peer_name: peerName,
@@ -1516,9 +1563,9 @@ export async function listInbox() {
         peer_online: peerOnline,
         peer_demo: c.peerKind === "sample",
         // Paywall on: teaser only if user has no plan — classic coin-app pattern
-        last_body: paywallTeaser && c.lastBody ? "New message — unlock to read" : c.lastBody,
+        last_body: paywallTeaser && !contact && c.lastBody ? "New message — unlock to read" : c.lastBody,
         last_at: c.lastAt,
-        locked_preview: paywallTeaser && Boolean(c.lastBody),
+        locked_preview: paywallTeaser && !contact && Boolean(c.lastBody),
         unread: c.unread ?? 0,
       };
     }),
@@ -1606,6 +1653,8 @@ export async function getChat(args: { data: { conversationId: string } }) {
   }
 
   const wallet = getWallet();
+  // Task 58: contact chat: free always (no credits, no paywall, no earnings).
+  const contact = conv.peerKind === "user" && isContactConversation(conv.id);
   const messages = getMessages(conv.id).map((m) => {
     const locked = m.sender === "peer" && m.locked;
     return {
@@ -1641,16 +1690,18 @@ export async function getChat(args: { data: { conversationId: string } }) {
       free_reads_per_chat: ECONOMY.freeReadsPerChat,
       free_sends_per_day: freeMessagesPerDay(),
       free_gifts_left: freeGiftsLeftToday(),
-      free_3d_gifts_left: free3DGiftsLeftToday(),
+      free_3d_gifts_left: contact ? 9999 : free3DGiftsLeftToday(),
       free_3d_gifts_per_day: GIFT_3D_FREE_PER_DAY,
       free_chats_max: ECONOMY.freeChatsOnSignup,
-      chat_paywall: isChatPaywallEnabled(),
+      chat_paywall: isChatPaywallEnabled() && !contact,
+      contact,
       woman_reply_free: isWomanReplyFree(conv.id),
       // Task 50: demo profile chats are free; gifts and calls are off.
       demo: conv.peerKind === "sample",
       // Task 23: men can send some of their tokens to the woman they chat with (real members only).
       // BUG-018: hidden until the server (task 30) can credit a receiver on another phone.
       can_gift_tokens:
+        !contact &&
         conv.peerKind === "user" &&
         getProfile()?.gender !== "woman" &&
         !isBackendConfigured() &&
@@ -1682,11 +1733,41 @@ async function isConversationBlocked(conversationId: string): Promise<boolean> {
   return remoteIsBlockedEitherWay(conv.peerId).catch(() => false);
 }
 
+export const PAUSED_MESSAGE = "This chat is paused: Meet new people is off. Contacts can always chat.";
+
+/**
+ * Task 66: a chat with someone who is not my contact needs BOTH of us in Meet new people.
+ * Otherwise it is frozen (no messages, gifts, calls or games). Contacts are never paused.
+ */
+async function isConversationPaused(conversationId: string): Promise<boolean> {
+  const conv = getConversation(conversationId);
+  if (!conv) return false;
+  if (conv.peerKind === "user" && isContactConversation(conv.id)) return false;
+  if (!isDiscoverableProfile(getProfile())) return true;
+  if (conv.peerKind !== "user") return false;
+  const local = getProfile(conv.peerId);
+  if (local) return !isDiscoverableProfile(local);
+  if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+    // The rules hide the profile of someone who left Meet new people: unreadable = paused.
+    try {
+      const fp = await getFirebaseProfile(conv.peerId);
+      return Boolean(fp && (fp as { discoverable?: boolean }).discoverable === false);
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function getSafetyState(args: { data: { conversationId: string } }) {
   const conv = getConversation(args.data.conversationId);
-  if (!conv) return { blockedByMe: false, blocked: false };
+  if (!conv) return { blockedByMe: false, blocked: false, paused: false };
   const blockedByMe = listBlockedPeers().includes(conv.peerId);
-  return { blockedByMe, blocked: blockedByMe || (await isConversationBlocked(conv.id)) };
+  return {
+    blockedByMe,
+    blocked: blockedByMe || (await isConversationBlocked(conv.id)),
+    paused: await isConversationPaused(conv.id),
+  };
 }
 
 export async function blockPeer(args: { data: { conversationId: string; blocked: boolean } }) {
@@ -1809,6 +1890,9 @@ export async function sendMessage(args: { data: { conversationId: string; body: 
   if (await isConversationBlocked(args.data.conversationId)) {
     return { ok: false as const, reason: "blocked" as const };
   }
+  if (await isConversationPaused(args.data.conversationId)) {
+    return { ok: false as const, reason: "paused" as const, message: PAUSED_MESSAGE };
+  }
   const spend = spendForSendText(args.data.conversationId);
   if (!spend.ok) return { ok: false as const, reason: "paywall" as const };
 
@@ -1845,6 +1929,7 @@ export async function sendMessage(args: { data: { conversationId: string; body: 
 /** Task 91: free chat line when a tic-tac-toe invite is sent (no credits, no free-message count, never locked). */
 export async function sendGameInviteLine(args: { data: { conversationId: string } }) {
   if (await isConversationBlocked(args.data.conversationId)) return { ok: false as const };
+  if (await isConversationPaused(args.data.conversationId)) return { ok: false as const };
   const body = "🎮 invited you to play";
   let remoteId: string | null = null;
   try {
@@ -1974,12 +2059,17 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
   if (await isConversationBlocked(args.data.conversationId)) {
     return { ok: false as const, reason: "blocked" as const };
   }
+  if (await isConversationPaused(args.data.conversationId)) {
+    return { ok: false as const, reason: "paused" as const, message: PAUSED_MESSAGE };
+  }
+  // Task 58: contact chats: every gift is free (no credits, no daily limit, no earnings).
+  const contact = isContactConversation(args.data.conversationId);
   // BUG-056: demo chats can get free 3D gifts (paywall off); nothing paid.
   if (isDemoConversation(args.data.conversationId) && (!is3D || isChatPaywallEnabled())) {
     return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
   }
   // Task 77: 3D gifts are free while the paywall is off, up to GIFT_3D_FREE_PER_DAY a day.
-  if (is3D && !isChatPaywallEnabled() && free3DGiftsLeftToday() <= 0) {
+  if (!contact && is3D && !isChatPaywallEnabled() && free3DGiftsLeftToday() <= 0) {
     return {
       ok: false as const,
       reason: "limit" as const,
@@ -1987,7 +2077,7 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
     };
   }
   // Task 16: men always pay for (special) gifts; women get a few free ones each day.
-  const freeGift = (is3D && !isChatPaywallEnabled()) || freeGiftsLeftToday() > 0;
+  const freeGift = contact || (is3D && !isChatPaywallEnabled()) || freeGiftsLeftToday() > 0;
   if (!freeGift) {
     const spent = spendCredits(ECONOMY.sendGiftCredits, {
       reason: "gift",
@@ -2036,6 +2126,9 @@ export async function sendGiftTokens(args: { data: { conversationId: string; tok
     return { ok: false as const, reason: "error" as const, message: "Pick an amount" };
   }
   if (await isConversationBlocked(args.data.conversationId)) return { ok: false as const, reason: "blocked" as const };
+  if (isContactConversation(args.data.conversationId) || (await isConversationPaused(args.data.conversationId))) {
+    return { ok: false as const, reason: "error" as const, message: "Gift tokens are not available in this chat." };
+  }
   if (isBackendConfigured()) {
     return { ok: false as const, reason: "error" as const, message: "Gift tokens are not available yet." };
   }
@@ -2137,8 +2230,13 @@ async function startCall(kind: CallKind, conversationId: string) {
   if (isDemoConversation(conversationId)) {
     return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
   }
+  if (await isConversationPaused(conversationId)) {
+    return { ok: false as const, reason: "paused" as const, message: PAUSED_MESSAGE };
+  }
   const callRef = `${conversationId}:${Date.now()}`;
-  if (me?.isAdmin) {
+  // Task 58: calls with a contact are free.
+  const contactCall = isContactConversation(conversationId);
+  if (me?.isAdmin || contactCall) {
     setPendingFee(conversationId, { fee: 0, ref: callRef });
     return {
       ok: true as const,
@@ -2149,7 +2247,7 @@ async function startCall(kind: CallKind, conversationId: string) {
       creditsCharged: 0,
       practice: true as const,
       ringSeconds: 8,
-      message: "Admin — free call.",
+      message: contactCall ? "Contact call: free." : "Admin — free call.",
     };
   }
 
@@ -2196,7 +2294,7 @@ function tickCallMinute(kind: CallKind, conversationId?: string) {
     return { ok: false as const, reason: "demo" as const, credits: getWallet().credits };
   }
   const me = getProfile();
-  if (me?.isAdmin) {
+  if (me?.isAdmin || (conversationId && isContactConversation(conversationId))) {
     return { ok: true as const, creatorShareCredits: 0, creditsCharged: 0 };
   }
   const cost = callRates(kind).perMinute;
@@ -2889,4 +2987,198 @@ export async function adminReviewPhotoAction(args: { data: { key: string; action
   if (!r) return { ok: false as const, message: "Not found" };
   await adminApplyPhotoReview(r, action);
   return { ok: true as const };
+}
+
+// ---------- Task 58 step 1 + 66: contacts and the "Meet new people" switch ----------
+
+async function contactsUid(): Promise<string | null> {
+  if (!isFirebaseConfigured() || !getFirebaseCurrentUser()) return null;
+  return remoteContacts().myUid().catch(() => null);
+}
+
+/** Pull my contact rows from Firestore into the local cache (no-op without Firebase). */
+export async function syncContactsFromRemote() {
+  const me = await contactsUid();
+  if (!me) return;
+  const rows = await remoteContacts().list(me).catch((e) => {
+    console.warn("contacts sync failed", e);
+    return null;
+  });
+  if (!rows) return;
+  for (const r of rows) putContactLink({ ...r, ...(getContactLink(r.id)?.toLabel ? { toLabel: getContactLink(r.id)!.toLabel } : {}) });
+  pruneRemoteContactLinks(new Set(rows.map((r) => r.id)));
+}
+
+function otherOf(l: ContactLink, me: Set<string>) {
+  return me.has(l.members[0]) ? l.members[1] : l.members[0];
+}
+function nameFor(l: ContactLink, me: Set<string>): string {
+  const peer = otherOf(l, me);
+  const local = getProfile(peer)?.displayName;
+  if (local) return local;
+  return me.has(l.from) ? (l.toName ?? "Contact") : l.fromName;
+}
+
+export async function getContacts() {
+  await syncContactsFromRemote();
+  const me = getProfile();
+  const remoteMe = await contactsUid();
+  const meId = new Set([me?.userId, remoteMe].filter(Boolean) as string[]);
+  const links = listMyContactLinks();
+  const convs = listConversations();
+  return {
+    discoverable: isDiscoverableProfile(me),
+    findable: me?.findable === true,
+    searchesLeft: contactSearchesLeft(),
+    perDay: CONTACT_REQUESTS_PER_DAY,
+    contacts: links
+      .filter((l) => l.status === "accepted")
+      .map((l) => {
+        const peerId = otherOf(l, meId);
+        const conv = convs.find((c) => c.peerKind === "user" && c.peerId === peerId);
+        return { id: l.id, peerId, name: nameFor(l, meId), conversationId: conv?.id ?? null, lastBody: conv?.lastBody ?? "", unread: conv?.unread ?? 0 };
+      }),
+    incoming: links.filter((l) => l.status === "pending" && meId.has(l.to)).map((l) => ({ id: l.id, name: l.fromName })),
+    outgoing: links
+      .filter((l) => meId.has(l.from) && l.status !== "accepted")
+      .map((l) => ({ id: l.id, status: l.status, label: l.toLabel ?? "Contact request" })),
+  };
+}
+
+const NOT_FOUND =
+  "No one found. Check the number or email: they also need \"People who have my number/email can find me\" turned on.";
+
+/** Send a contact request to the person with this exact email or phone number. */
+export async function addContact(args: { data: { query: string } }) {
+  const q = args.data.query.trim();
+  const kind = contactQueryKind(q);
+  if (!kind) return { ok: false as const, reason: "invalid" as const, message: "Enter an exact email address or phone number." };
+  const me = getProfile();
+  if (!me) return { ok: false as const, reason: "invalid" as const, message: "Finish your profile first." };
+  if (contactSearchesLeft() <= 0) {
+    return { ok: false as const, reason: "limit" as const, message: `You can look for ${CONTACT_REQUESTS_PER_DAY} people a day. Try again tomorrow.` };
+  }
+  const remoteMe = await contactsUid();
+  let peerId: string | null = null;
+  let via: string | null = null;
+  const local = findLocalByContact(q);
+  if (local) peerId = local.userId;
+  else if (remoteMe) {
+    via = await lookupIdFor(kind, q);
+    const uid = await remoteContacts().lookup(via);
+    if (uid && uid !== remoteMe) peerId = uid;
+  }
+  const meIds = new Set([me.userId, remoteMe].filter(Boolean));
+  if (!peerId || meIds.has(peerId) || isBlockedEitherWay(peerId)) {
+    useContactSearch();
+    if (remoteMe) await remoteContacts().useSearch(remoteMe).catch(() => undefined);
+    return { ok: false as const, reason: "not_found" as const, message: NOT_FOUND };
+  }
+  const myId = local ? me.userId : (remoteMe ?? me.userId);
+  const id = contactPairId(myId, peerId);
+  const existing = getContactLink(id);
+  if (existing?.status === "declined" && existing.from === myId) {
+    return { ok: false as const, reason: "exists" as const, message: "Request already sent." };
+  }
+  if (existing?.status === "accepted") return { ok: false as const, reason: "exists" as const, message: "You're already contacts." };
+  if (existing?.status === "pending" && existing.from === myId) {
+    return { ok: false as const, reason: "exists" as const, message: "Request already sent." };
+  }
+  if (existing?.status === "declined" && existing.to === myId) {
+    // I declined them before and now add them: start a fresh request.
+    await removeContact({ data: { id } });
+  }
+  if (existing?.status === "pending" && existing.to === myId) {
+    // They asked me first: adding them back accepts.
+    return respondContact({ data: { id, accept: true } });
+  }
+  if (!local && remoteMe && via) {
+    try {
+      await remoteContacts().request(remoteMe, peerId, me.displayName, via);
+    } catch (e) {
+      if (e instanceof Error && e.message === "CONTACT_LIMIT") {
+        return { ok: false as const, reason: "limit" as const, message: `You can look for ${CONTACT_REQUESTS_PER_DAY} people a day. Try again tomorrow.` };
+      }
+      console.warn("contact request failed", e);
+      return { ok: false as const, reason: "error" as const, message: "Couldn't send the request. Check your connection and try again." };
+    }
+  }
+  useContactSearch();
+  putContactLink({
+    id,
+    members: [myId, peerId].sort() as [string, string],
+    from: myId,
+    to: peerId,
+    fromName: me.displayName,
+    status: "pending",
+    createdAt: Date.now(),
+    ...(!local ? { remote: true } : {}),
+    toLabel: q,
+  });
+  return { ok: true as const, message: "Request sent. You'll be contacts when they accept." };
+}
+
+/** Accept or decline a contact request sent to me. */
+export async function respondContact(args: { data: { id: string; accept: boolean } }) {
+  const l = getContactLink(args.data.id);
+  const me = getProfile();
+  if (!l || !me || l.status !== "pending") return { ok: false as const, reason: "not_found" as const, message: "Request not found." };
+  const remoteMe = await contactsUid();
+  if (l.to !== me.userId && l.to !== remoteMe) return { ok: false as const, reason: "not_found" as const, message: "Request not found." };
+  if (l.remote && remoteMe) {
+    try {
+      await remoteContacts().respond(remoteMe, l.id, args.data.accept, me.displayName);
+    } catch (e) {
+      console.warn("contact respond failed", e);
+      return { ok: false as const, reason: "error" as const, message: "Couldn't update the request. Try again." };
+    }
+  }
+  putContactLink({ ...l, status: args.data.accept ? "accepted" : "declined", ...(args.data.accept ? { toName: me.displayName } : {}) });
+  return { ok: true as const, message: args.data.accept ? "You're now contacts. Chat is free." : "Request declined." };
+}
+
+/** Remove a contact, or cancel / clear a request. */
+export async function removeContact(args: { data: { id: string } }) {
+  const l = getContactLink(args.data.id);
+  if (!l) return { ok: true as const };
+  if (l.remote && (await contactsUid())) await remoteContacts().remove(l.id).catch((e) => console.warn("contact remove failed", e));
+  removeContactLinkLocal(l.id);
+  return { ok: true as const };
+}
+
+/** Open (or create) the free chat with a contact. */
+export async function openContactChat(args: { data: { peerId: string } }) {
+  if (!isContactWith(args.data.peerId)) return { ok: false as const, reason: "not_contact" as const };
+  const conversationId = openLocalChat(args.data.peerId, "user", { bypassLimit: true });
+  return { ok: true as const, conversationId };
+}
+
+async function publishFindable(on: boolean) {
+  const me = getProfile();
+  const remoteMe = await contactsUid();
+  if (!me || !remoteMe) return;
+  const ids: string[] = [];
+  if (contactQueryKind(me.email || "") === "email") ids.push(await lookupIdFor("email", me.email));
+  if (contactQueryKind(me.phone || "") === "phone") ids.push(await lookupIdFor("phone", me.phone));
+  await remoteContacts().setFindable(remoteMe, ids, on);
+  await updateMyFirebaseProfile({ findable: on }).catch(() => undefined);
+}
+
+/** "People who have my number/email can find me" (off by default). */
+export async function setFindable(args: { data: { on: boolean } }) {
+  const p = setLocalFindable(args.data.on);
+  if (!p) return { ok: false as const };
+  await publishFindable(args.data.on).catch((e) => console.warn("findable sync failed", e));
+  return { ok: true as const, findable: args.data.on };
+}
+
+/** Task 66: enter (true) or leave (false) Meet new people. Off = fully hidden from strangers. */
+export async function setDiscoverable(args: { data: { on: boolean } }) {
+  const p = setLocalDiscoverable(args.data.on);
+  if (!p) return { ok: false as const };
+  if (args.data.on) setLocalMeetIntroDone();
+  if (getFirebaseCurrentUser()) {
+    await updateMyFirebaseProfile({ discoverable: args.data.on }).catch((e) => console.warn("discoverable sync failed", e));
+  }
+  return { ok: true as const, discoverable: args.data.on };
 }

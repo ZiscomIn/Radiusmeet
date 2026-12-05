@@ -115,6 +115,10 @@ export type FirebaseProfile = {
   hideNearby?: boolean;
   /** Task 84b: extra photos shown to everyone (hidden by default). */
   extrasPublic?: boolean;
+  /** Task 66: in Meet new people (missing = old account = on). */
+  discoverable?: boolean;
+  /** Task 58: can be found by exact number/email. */
+  findable?: boolean;
   hobbies?: string[];
   smoke?: string;
   drink?: string;
@@ -276,6 +280,8 @@ export async function updateMyFirebaseProfile(fields: {
   hideDistance?: boolean;
   hideNearby?: boolean;
   extrasPublic?: boolean;
+  discoverable?: boolean;
+  findable?: boolean;
 }): Promise<void> {
   const firestore = getFirebaseDb();
   const uid = getFirebaseCurrentUser()?.uid;
@@ -345,7 +351,8 @@ export async function listFirebaseProfilesNearby(opts: {
   const firestore = getFirebaseDb();
   if (!firestore) return [];
 
-  const q = query(collection(firestore, PROFILES), limit(opts.limitCount ?? 80));
+  // Task 66: only people in Meet new people (the rules refuse any other list query).
+  const q = query(collection(firestore, PROFILES), where("discoverable", "==", true), limit(opts.limitCount ?? 80));
   const snap = await getDocs(q);
   const areaKey = opts.area.trim().toLowerCase();
 
@@ -379,10 +386,10 @@ export async function listFirebaseProfilesByScope(
   const col = collection(firestore, PROFILES);
   const queries =
     scope.kind === "near"
-      ? scope.prefixes.map((p) => query(col, where("geohash", ">=", p), where("geohash", "<", p + "~"), limit(limitEach)))
+      ? scope.prefixes.map((p) => query(col, where("discoverable", "==", true), where("geohash", ">=", p), where("geohash", "<", p + "~"), limit(limitEach)))
       : scope.kind === "country"
-        ? [query(col, where("country", "==", scope.country), limit(100))]
-        : [query(col, orderBy("lastActiveAt", "desc"), limit(100))];
+        ? [query(col, where("discoverable", "==", true), where("country", "==", scope.country), limit(100))]
+        : [query(col, where("discoverable", "==", true), orderBy("lastActiveAt", "desc"), limit(100))];
   const snaps = await Promise.all(queries.map((q) => getDocs(q)));
   const seen = new Map<string, FirebaseProfile>();
   for (const snap of snaps) snap.forEach((d) => {
