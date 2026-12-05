@@ -7,7 +7,10 @@ import {
   PMREMGenerator,
   Scene,
   SRGBColorSpace,
-  ACESFilmicToneMapping,
+  NeutralToneMapping,
+  DirectionalLight,
+  Mesh,
+  type MeshStandardMaterial,
   Vector3,
   WebGLRenderer,
   type Object3D,
@@ -34,11 +37,16 @@ export default function Gift3DScene({ url, durationMs, onError, onReady }: { url
       return;
     }
     const size = el.clientWidth || 288;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Software WebGL (no GPU): render at 1x so the page stays responsive.
+    const gl = renderer.getContext();
+    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+    const soft = /swiftshader|llvmpipe|software/i.test(String(dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ""));
+    renderer.setPixelRatio(soft ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(size, size);
     renderer.outputColorSpace = SRGBColorSpace;
-    renderer.toneMapping = ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    // Neutral keeps the hues and saturation of the graded textures (ACES washed them out).
+    renderer.toneMapping = NeutralToneMapping;
+    renderer.toneMappingExposure = 1.15;
     renderer.domElement.dataset.testid = "gift3d-canvas";
     el.appendChild(renderer.domElement);
 
@@ -46,6 +54,14 @@ export default function Gift3DScene({ url, durationMs, onError, onReady }: { url
     const pmrem = new PMREMGenerator(renderer);
     const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = env;
+    // key + warm rim + moving sparkle light: crisp highlights on metal, petals and gems
+    // (skipped on software WebGL, where every light costs a lot of CPU)
+    const glint = new DirectionalLight(0xffffff, 1.4);
+    if (!soft) {
+      const key = new DirectionalLight(0xffffff, 2.2); key.position.set(2, 3, 3); scene.add(key);
+      const rim = new DirectionalLight(0xffe2b0, 1.6); rim.position.set(-3, 1.5, -2); scene.add(rim);
+      scene.add(glint);
+    }
     const camera = new PerspectiveCamera(30, 1, 0.01, 50);
     const pivot = new Group();
     scene.add(pivot);
@@ -63,6 +79,14 @@ export default function Gift3DScene({ url, durationMs, onError, onReady }: { url
       (gltf) => {
         if (disposed) return;
         model = gltf.scene;
+        model.traverse((o) => {
+          if (!(o as Mesh).isMesh) return;
+          const mats = ([] as MeshStandardMaterial[]).concat((o as Mesh).material as MeshStandardMaterial);
+          for (const m of mats) {
+            if ("envMapIntensity" in m) m.envMapIntensity = 1.6;
+            if (soft && "clearcoat" in m) (m as unknown as { clearcoat: number }).clearcoat = 0;
+          }
+        });
         // Centre on the pivot and frame it (assets are normalised, but be safe).
         const box = new Box3().setFromObject(model);
         const c = box.getCenter(new Vector3());
@@ -89,8 +113,9 @@ export default function Gift3DScene({ url, durationMs, onError, onReady }: { url
         const k = 1.70158;
         const pop = 1 + (k + 1) * Math.pow(p - 1, 3) + k * Math.pow(p - 1, 2);
         pivot.scale.setScalar(reduced ? 1 : Math.max(0.01, pop));
-        // faces the camera at the middle of the show
-        pivot.rotation.y = reduced ? 0 : (t - durationMs / 2000) * 0.9;
+        // slow turntable: one full turn every ~8 s, facing the camera at the middle of the show
+        pivot.rotation.y = reduced ? 0 : (t - durationMs / 2000) * 0.8;
+        glint.position.set(Math.sin(t * 1.7) * 3, 2, Math.cos(t * 1.7) * 3);
         pivot.position.y = reduced ? 0 : Math.sin(t * 2.2) * 0.03;
       }
       renderer.render(scene, camera);

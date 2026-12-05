@@ -52,7 +52,7 @@ try {
   page.on("pageerror", (e) => errors.push(String(e)));
   const scripts = [];
   page.on("request", (r) => { if (r.resourceType() === "script") scripts.push(r.url()); });
-  await page.goto(`${base}/gift-demo?ms=6000`, { waitUntil: "networkidle", timeout: 120_000 });
+  await page.goto(`${base}/gift-demo?ms=30000`, { waitUntil: "networkidle", timeout: 120_000 });
   await page.getByTestId("gift-demo-rose-bouquet").waitFor({ timeout: 60_000 });
   ok(!scripts.some((u) => /gift-3d-scene|\/three[/@.]|three\.module/.test(u)), "three.js not loaded before a gift is shown");
 
@@ -60,7 +60,10 @@ try {
   // fallback (thumbnail shown instead: correct behaviour, but then no canvas to check).
   await page.getByTestId("gift-demo-royal-crown").click();
   await page.getByTestId("gift3d-popup").waitFor({ timeout: 10_000 });
-  await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 30_000 }).catch(() => {});
+  // Cold start (chunk compiling): the thumbnail may show first, but the 3D model must still replace it.
+  const coldLoaded = await page.waitForFunction(() => document.querySelector("[data-testid=gift3d-host]")?.getAttribute("data-loaded") === "1", null, { timeout: 25_000 }).then(() => true, () => false);
+  ok(coldLoaded, "cold first popup still switches from thumbnail to the 3D model");
+  await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 60_000 }).catch(() => {});
   ok(await page.getByTestId("gift3d-popup").count() === 0, "warm-up popup closed");
 
   for (const id of GIFTS) {
@@ -70,6 +73,22 @@ try {
     ok(loaded, `${id}: model loaded in popup`);
     const op = await page.evaluate(() => { const e = document.querySelector("[data-testid=gift3d-popup]"); return e ? Number(getComputedStyle(e).opacity) : 0; });
     ok(op > 0.5, `${id}: popup visible mid-show (opacity ${op}, t=${Date.now()-t0}ms, n=${await page.locator("[data-testid=gift3d-popup]").count()})`);
+    // turntable + vivid colours, sampled right after load (swiftshader renders only a few fps)
+    const snap = () => page.evaluate(() => {
+      const c = document.querySelector("[data-testid=gift3d-canvas]");
+      if (!c) return null;
+      const t = document.createElement("canvas"); t.width = 32; t.height = 32;
+      const g = t.getContext("2d"); g.drawImage(c, 0, 0, 32, 32);
+      const d = g.getImageData(0, 0, 32, 32).data; let sat = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200) { const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]); sat += mx ? (mx - mn) / mx : 0; n++; }
+      return { px: Array.from(d).join(","), sat: n ? sat / n : 0 };
+    });
+    const s1 = await snap(); await page.waitForTimeout(1200); const s2 = await snap();
+    let diff = 0;
+    if (s1 && s2) { const a = s1.px.split(","), b = s2.px.split(","); for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]); }
+    ok(diff > 1000, `${id}: model turns on a turntable (pixel diff ${diff})`);
+    const sat = Math.max(s1?.sat ?? 0, s2?.sat ?? 0); // first sample may still be mid pop-in
+    ok(sat > 0.3, `${id}: rendered colours are vivid (mean saturation ${sat.toFixed(2)})`);
     let lit = 0;
     for (let tries = 0; tries < 8 && lit <= 200; tries++) {
     await page.waitForTimeout(500);
@@ -84,8 +103,9 @@ try {
     });
     }
     ok(lit > 200, `${id}: canvas has drawn pixels (${lit}/4096)`);
+    ok(!(await page.getByTestId("gift3d-fallback").isVisible().catch(() => false)), `${id}: thumbnail hidden once the 3D model shows`);
     await page.screenshot({ path: path.join(shots, `gift3d-${id}.png`) });
-    const gone = await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 9_000 }).then(() => true, () => false);
+    const gone = await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 60_000 }).then(() => true, () => false);
     ok(gone, `${id}: popup closes after its duration`);
   }
   ok(scripts.some((u) => /gift-3d-scene/.test(u)), "viewer chunk loaded lazily on demand");

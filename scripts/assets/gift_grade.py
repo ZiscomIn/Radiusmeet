@@ -27,32 +27,32 @@ GIFT, SRC, PHOTO, OUT, COMPARE, THUMB, CROP = argv[:7]
 # boosts: per-hue-range tweaks (sat multiplier, val multiplier, hue shift in degrees)
 GIFTS = {
     'rose-bouquet': dict(
-        rot_z=0, sat=1.0, contrast=1.06, gamma=1.0,
+        rot_z=0, sat=1.12, contrast=1.1, gamma=1.0, coat=1.0, coat_rough=0.08,
         boosts=[
-            dict(h=(330, 25), smin=0.45, sat=1.0, val=0.92, shift=-13),  # petals: deeper crimson-pink
+            dict(h=(330, 25), smin=0.45, sat=1.15, val=0.97, shift=-13),  # petals: deeper crimson-pink
             dict(h=(30, 65), smin=0.3, sat=0.75, val=0.95, shift=-7),     # bow: softer, warmer gold
         ],
-        metal=[dict(h=(28, 65), smin=0.3, vmin=0.3, metallic=0.9, rough=0.32)],
-        base_rough=0.5, gems=None,
+        metal=[dict(h=(28, 65), smin=0.3, vmin=0.3, metallic=1.0, rough=0.2)],
+        base_rough=0.28, gems=None,
     ),
     'heart-balloon': dict(
-        rot_z=0, sat=1.0, contrast=1.06, gamma=1.0,
-        boosts=[dict(h=(315, 25), smin=0.3, sat=0.95, val=0.84, shift=0)],  # raspberry-crimson, less magenta
-        metal=[], base_rough=0.42, gems=None,
+        rot_z=0, sat=1.1, contrast=1.08, gamma=1.0, coat=1.0, coat_rough=0.06,
+        boosts=[dict(h=(315, 25), smin=0.3, sat=1.12, val=0.92, shift=0)],  # raspberry-crimson, less magenta
+        metal=[], base_rough=0.22, gems=None,
     ),
     'diamond-ring': dict(
-        rot_z=-55, sat=1.1, contrast=1.08, gamma=1.0,  # 3/4 view like the photo
+        rot_z=-55, sat=1.2, contrast=1.1, gamma=1.0,  # 3/4 view like the photo
         boosts=[],
-        metal=[dict(h=(340, 50), smin=0.15, vmin=0.2, metallic=1.0, rough=0.22)],
-        base_rough=0.3,
-        gems=dict(smax=0.12, vmin=0.7, rough=0.04, emit=0.35),
+        metal=[dict(h=(340, 50), smin=0.15, vmin=0.2, metallic=1.0, rough=0.12)],
+        base_rough=0.2,
+        gems=dict(smax=0.12, vmin=0.7, rough=0.0, emit=0.9),
     ),
     'royal-crown': dict(
-        rot_z=0, sat=1.1, contrast=1.1, gamma=1.0, min_island=0.004,
-        boosts=[dict(h=(30, 60), smin=0.3, sat=1.0, val=1.05)],
-        metal=[dict(h=(20, 65), smin=0.25, vmin=0.15, metallic=1.0, rough=0.25)],
-        base_rough=0.35,
-        gems=dict(smax=0.12, vmin=0.72, rough=0.04, emit=0.4),
+        rot_z=0, sat=1.2, contrast=1.15, gamma=1.0, min_island=0.012,
+        boosts=[dict(h=(30, 60), smin=0.3, sat=1.15, val=1.08)],
+        metal=[dict(h=(20, 65), smin=0.25, vmin=0.15, metallic=1.0, rough=0.14)],
+        base_rough=0.2,
+        gems=dict(smax=0.12, vmin=0.72, rough=0.0, emit=0.9),
     ),
 }
 C = GIFTS[GIFT]
@@ -246,6 +246,9 @@ if C['gems']:
     emn = nt.nodes.new('ShaderNodeTexImage'); emn.image = em
     nt.links.new(emn.outputs['Color'], bsdf.inputs['Emission Color'])
     bsdf.inputs['Emission Strength'].default_value = 1.0
+if C.get('coat'):  # glossy lacquer layer (exported as KHR_materials_clearcoat)
+    bsdf.inputs['Coat Weight'].default_value = C['coat']
+    bsdf.inputs['Coat Roughness'].default_value = C['coat_rough']
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', use_selection=True,

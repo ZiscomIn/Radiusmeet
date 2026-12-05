@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useState } from "react";
-import { GIFT_3D_IDS, Gift3DPopup, gift3dThumbUrl, type Gift3DId } from "@/components/gift-3d";
+import { GIFT_3D_IDS, Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 
 // Task 77 (step A): developer demo for the 3D gift popup. Not linked from the app UI.
 // /gift-demo?gift=<id>&ms=<duration> auto-plays one gift (used by e2e screenshots).
@@ -20,11 +20,11 @@ function GiftDemo() {
   const search = Route.useSearch();
   const initial = (GIFT_3D_IDS as readonly string[]).includes(search.gift ?? "") ? (search.gift as Gift3DId) : null;
   const [playing, setPlaying] = useState<{ id: Gift3DId; n: number } | null>(initial ? { id: initial, n: 0 } : null);
-  const ms = search.ms && search.ms > 0 ? search.ms : 3000;
+  const ms = search.ms && search.ms > 0 ? search.ms : 6000;
   return (
     <main className="mx-auto flex min-h-dvh max-w-md flex-col gap-4 p-5">
       <h1 className="text-xl font-semibold">3D gift demo</h1>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-3" onPointerEnter={() => prefetchGift3D()}>
         {GIFT_3D_IDS.map((id) => (
           <button
             key={id}

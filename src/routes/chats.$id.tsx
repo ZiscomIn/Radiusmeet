@@ -6,7 +6,7 @@ import { statusLabel } from "@/lib/presence";
 import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
 import { ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, isGift3DId } from "@/lib/economy";
-import { Gift3DPopup, gift3dThumbUrl, type Gift3DId } from "@/components/gift-3d";
+import { Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
 import {
   deliverSampleReply,
@@ -350,6 +350,7 @@ function Thread() {
         ) : null}
       </div>
 
+      {showGifts ? <PrefetchGift3D /> : null}
       {popup ? <Gift3DPopup key={popup.key} id={popup.gift} onDone={() => setPopup(null)} /> : null}
       {showGifts ? (
         <div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2" data-testid="gift-picker">
@@ -496,4 +497,10 @@ function Thread() {
       )}
     </div>
   );
+}
+
+/** Warms the 3D viewer chunk + models once the gift picker is opened. */
+function PrefetchGift3D() {
+  useEffect(() => prefetchGift3D(), []);
+  return null;
 }
