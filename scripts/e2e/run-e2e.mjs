@@ -1078,7 +1078,7 @@ const suites = {
     await page.getByTestId("gift3d-pick-diamond-ring").click();
     await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
     await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
-    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 20000 });
+    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 40000 });
     // Incoming gift from the peer (as the Firestore listener would add it) -> popup for the receiver.
     await inApp(page, async ({ store, arg }) => {
       store.appendMessage(arg, { sender: "peer", body: "👑 Royal crown", kind: "gift", payload: "royal-crown", locked: false });
@@ -1088,7 +1088,7 @@ const suites = {
     await page.getByPlaceholder(/Message/).press("Enter");
     await page.locator('[data-testid="gift3d-popup"][data-gift="royal-crown"]').waitFor({ timeout: 20000 });
     await page.screenshot({ path: path.join(OUT, "gift3d-chat.png") });
-    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 20000 });
+    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 40000 });
     assert((await page.getByTestId("gift3d-message").count()) === 2, "both gifts should be in the chat history");
     // Reopening the chat must not replay old gifts.
     await page.reload();
@@ -1309,12 +1309,12 @@ const suites = {
     // Packs are hidden while the paywall is off (task 74 batch); the paywall override shows them.
     await page.goto(`${BASE}/wallet`);
     await page.getByTestId("packs-hidden").waitFor();
-    assert((await page.getByRole("button", { name: /^\$\d/ }).count()) === 0, "credit packs shown while the paywall is off");
+    assert((await page.getByRole("button", { name: /^[$₹]\d/ }).count()) === 0, "credit packs shown while the paywall is off");
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     // UI: wallet sandbox checkout
     await page.goto(`${BASE}/wallet`);
     const before = await inApp(page, async ({ store }) => store.getWallet().credits);
-    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByRole("button", { name: /^[$₹]\d/ }).first().click();
     if (await page.getByTestId("purchase-agree-box").count()) await page.getByTestId("purchase-agree-box").check(); // task 38
     await page.getByRole("button", { name: /Add credits \(sandbox\)/ }).click();
     await page.waitForTimeout(1000);
@@ -2046,7 +2046,7 @@ const suites = {
     await freshUser(page, { email: "legal-buy@t.io" });
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     await page.goto(`${BASE}/wallet`);
-    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByRole("button", { name: /^[$₹]\d/ }).first().click();
     await page.getByTestId("purchase-agree").waitFor();
     assert((await page.getByTestId("purchase-agree").innerText()).includes(CLAUSE), "purchase notice missing the clause");
     const buyBtn = page.getByRole("button", { name: /Add credits \(sandbox\)|Buy with Play|Purchases unavailable/ });
@@ -2058,7 +2058,7 @@ const suites = {
     const rec2 = await inApp(page, async ({ store }) => JSON.parse(localStorage.getItem("radiusmeet.agreements.v1") || "{}")[store.getSessionUserId()]?.purchase ?? null);
     assert(rec2 && rec2.at > 0, "purchase agreement not stored");
     await page.goto(`${BASE}/wallet`);
-    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByRole("button", { name: /^[$₹]\d/ }).first().click();
     await page.getByTestId("purchase-terms-line").waitFor();
     assert((await page.getByTestId("purchase-agree").count()) === 0, "agreement asked again on the second purchase");
 

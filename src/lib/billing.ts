@@ -204,6 +204,38 @@ export async function purchasePack(packId: PackId): Promise<PurchaseResult> {
   };
 }
 
+/** BUG-050: Play-set prices in India (rupees); keep in sync with Play Console. */
+const INR_PRICES: Record<PackId, number> = { starter: 149, plus: 349, night: 749 };
+
+/** Best guess that the user is in India (timezone or locale), used only for the price fallback. */
+export function isIndiaRegion(): boolean {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    if (/^Asia\/(Kolkata|Calcutta)$/.test(tz)) return true;
+    const langs = typeof navigator !== "undefined" ? navigator.languages ?? [navigator.language] : [];
+    return langs.some((l) => /-IN$/i.test(l || ""));
+  } catch {
+    return false;
+  }
+}
+
+/** Localized price string from the native Play bridge (ProductDetails formattedPrice), if it exposes one. */
+function playFormattedPrice(pack: CreditPack): string | null {
+  if (typeof window === "undefined") return null;
+  const b = (window as unknown as { RadiusMeetBilling?: { prices?: Record<string, string> | (() => Record<string, string>) } }).RadiusMeetBilling;
+  const raw = b?.prices;
+  try {
+    const map = typeof raw === "function" ? raw() : raw;
+    const v = map?.[pack.playProductId];
+    return typeof v === "string" && v.trim() ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 export function formatPackPrice(pack: CreditPack): string {
+  const play = playFormattedPrice(pack);
+  if (play) return play;
+  if (isIndiaRegion()) return `₹${INR_PRICES[pack.id]}`;
   return `$${(pack.cents / 100).toFixed(2)}`;
 }

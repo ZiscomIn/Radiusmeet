@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
-import { isNativeApp, isNativePlayBillingAvailable, PURCHASES_UNAVAILABLE } from "@/lib/billing";
+import { formatPackPrice, isNativeApp, isNativePlayBillingAvailable, PURCHASES_UNAVAILABLE } from "@/lib/billing";
 import { PACKS, getMe, getSessionUserId, purchaseCredits } from "@/lib/local-api";
 import { BATCH3, ECONOMY, isChatPaywallEnabled } from "@/lib/economy";
 import { isBackendConfigured } from "@/lib/backend";
@@ -127,7 +127,7 @@ function Wallet() {
               }}
               className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
             >
-              ${(p.cents / 100).toFixed(2)}
+              {formatPackPrice(p)}
             </button>
           </li>
         ))}
@@ -155,7 +155,7 @@ function Wallet() {
               RadiusMeet · {open.name}
             </p>
             <p className="text-sm text-muted">
-              ${(open.cents / 100).toFixed(2)} for {open.credits} credits
+              {formatPackPrice(open)} for {open.credits} credits
             </p>
             <p className="mt-2 text-xs text-muted">Product ID: {open.playProductId}</p>
             <p className="mt-3 text-xs text-muted">
