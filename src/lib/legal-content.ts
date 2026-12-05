@@ -3,7 +3,8 @@
  * One source for the in-app pages (/terms, /privacy, /fair-use) and the static copies in
  * hosting/ (scripts/legal-pages.mjs). Keep this file free of imports so the script can load it.
  *
- * OWNER: replace every "[OWNER TO FILL: ...]" value in OWNER_DETAILS before publishing, then run
+ * Task 74 (user 2026-12-04): grievance officer = "Grievance Officer, RadiusMeet"; no email, no phone;
+ * complaints only through the in-app \"Report a problem\" form (You page). After any change run
  * `npm run legal:pages` to refresh hosting/terms, hosting/privacy and hosting/fair-use.
  * Changing the meaning of the Terms? Bump TERMS_VERSION: everyone is asked to agree again.
  */
@@ -11,10 +12,8 @@
 export const TERMS_VERSION = "2026-12-04";
 
 export const OWNER_DETAILS = {
-  grievanceName: "[OWNER TO FILL: grievance officer full name]",
-  grievanceEmail: "[OWNER TO FILL: grievance email address]",
-  grievanceAddress: "[OWNER TO FILL: postal address in India]",
-  city: "[OWNER TO FILL: your city]",
+  grievanceName: "Grievance Officer, RadiusMeet",
+  contact: 'the in-app "Report a problem" form (You page)',
 } as const;
 
 /** True while any owner detail is still a placeholder (shown as a warning to the admin). */
@@ -44,8 +43,8 @@ const grievance: LegalSection = {
   h: "Grievance officer",
   p: [
     "Under the Information Technology (Intermediary Guidelines and Digital Media Ethics Code) Rules, 2021, you can contact our grievance officer about any complaint, including content or accounts you want removed:",
-    `Name: ${g.grievanceName}. Email: ${g.grievanceEmail}. Address: ${g.grievanceAddress}.`,
-    "We acknowledge a complaint within 24 hours and resolve it within 15 days. You can also use Support or Report inside the app.",
+    `${g.grievanceName}. Contact: ${g.contact} only. We don't take complaints by email or phone.`,
+    "We acknowledge a complaint within 24 hours and resolve it within 15 days. You can also report a person or message from the chat.",
   ],
 };
 
@@ -93,8 +92,8 @@ export const TERMS: LegalDoc = {
     {
       h: "Disputes",
       p: [
-        "These terms are governed by the laws of India. Please contact Support or the grievance officer first. A dispute that can't be settled that way goes to arbitration under the Arbitration and Conciliation Act, 1996, with one arbitrator, in English, seated in " +
-          `${g.city}. Subject to that, the courts of ${g.city} have jurisdiction.`,
+        "These terms are governed by the laws of India. Please use the in-app \"Report a problem\" form first. A dispute that can't be settled that way goes to arbitration under the Arbitration and Conciliation Act, 1996, with one arbitrator, in English, seated in India. " +
+          "Subject to that, the courts of India have jurisdiction.",
       ],
     },
     grievance,
@@ -140,7 +139,7 @@ export const PRIVACY: LegalDoc = {
     {
       h: "Your choices",
       p: [
-        "You can edit your profile and area any time, hide your distance (women), block and report people, and ask us to delete your account and data through Support or the grievance officer. Some records (payments, reports, bans, agreements) may be kept as long as the law requires or to prevent abuse.",
+        "You can edit your profile and area any time, hide your distance (women), block and report people, and ask us to delete your account and data through the in-app \"Report a problem\" form. Some records (payments, reports, bans, agreements) may be kept as long as the law requires or to prevent abuse.",
       ],
     },
     grievance,

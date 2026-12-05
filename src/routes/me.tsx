@@ -200,8 +200,8 @@ function SupportBox() {
   });
   return (
     <div className="mt-4 rounded-2xl border border-border bg-bg p-3">
-      <p className="text-sm font-medium">Contact support</p>
-      <p className="text-xs text-muted">You get an instant answer for common questions; a person replies within 7 days.</p>
+      <p className="text-sm font-medium" data-testid="report-problem">Report a problem</p>
+      <p className="text-xs text-muted">Questions, complaints and grievances (including content or accounts you want removed). You get an instant answer for common questions; a person replies within 7 days.</p>
       {thread.data?.length ? (
         <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto" data-testid="support-thread">
           {thread.data.map((m) => (

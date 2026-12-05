@@ -4,7 +4,7 @@ import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { isNativeApp, isNativePlayBillingAvailable, PURCHASES_UNAVAILABLE } from "@/lib/billing";
 import { PACKS, getMe, getSessionUserId, purchaseCredits } from "@/lib/local-api";
-import { BATCH3, ECONOMY } from "@/lib/economy";
+import { BATCH3, ECONOMY, isChatPaywallEnabled } from "@/lib/economy";
 import { isBackendConfigured } from "@/lib/backend";
 import { hasAgreed, recordAgreement } from "@/lib/legal";
 import { AGREEMENT_CLAUSE } from "@/lib/legal-content";
@@ -30,6 +30,8 @@ function friendlyPurchaseError(res: { reason?: string; message?: string }): stri
 function Wallet() {
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
+  // Credit packs are hidden while the paywall is off (task 30 turns it on).
+  const packsOn = isChatPaywallEnabled();
   const [open, setOpen] = useState<(typeof PACKS)[number] | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const native = isNativePlayBillingAvailable();
@@ -71,7 +73,9 @@ function Wallet() {
         people are connected on a live video link. If nobody answers or the video never connects, the connect fee is refunded.
       </p>
       <p className="mt-1 text-muted">
-        Setup is free. A few free texts, then credits. Buy Starter to unlock reading messages, gifts, photos, and video.
+        {packsOn
+          ? "Setup is free. A few free texts, then credits. Buy Starter to unlock reading messages, gifts, photos, and video."
+          : "Setup is free. Text chat is free; credit packs are not on sale yet."}
       </p>
       <div className="mt-6 rounded-3xl border border-border bg-surface p-5">
         <p className="text-sm text-muted">Balance</p>
@@ -87,7 +91,7 @@ function Wallet() {
       </p>
       {w?.has_plan ? (
         <p className="mt-3 text-sm text-gold">Plan active — you can unlock messages, gifts, and video.</p>
-      ) : (
+      ) : !packsOn ? null : (
         <p className="mt-3 text-sm text-muted">
           Buy any pack to unlock reading messages. Free users only see notifications.
         </p>
@@ -102,7 +106,8 @@ function Wallet() {
           <p className="text-gold">Your earnings balance: {w.earnings} credits (from video shares)</p>
         ) : null}
       </div>
-      <ul className="mt-6 space-y-3">
+      {packsOn ? (
+      <ul className="mt-6 space-y-3" data-testid="credit-packs">
         {PACKS.map((p) => (
           <li
             key={p.id}
@@ -127,6 +132,10 @@ function Wallet() {
           </li>
         ))}
       </ul>
+      ) : (
+        <p className="mt-6 text-xs text-muted" data-testid="packs-hidden">Credit packs are not on sale yet.</p>
+      )}
+      {packsOn ? (
       <p className="mt-6 text-xs text-muted">
         {unavailable
           ? `${PURCHASES_UNAVAILABLE}: Google Play Billing is not available in this app build.`
@@ -134,6 +143,7 @@ function Wallet() {
           ? "Google Play Billing is available — purchases charge through Play and pay out to your developer account."
           : "Web/preview mode uses sandbox checkout (no real charge). On the Play Store APK, the same buttons use Google Play Billing so money goes to you."}
       </p>
+      ) : null}
       {status && !open ? <p className="mt-3 text-sm text-gold">{status}</p> : null}
       {open ? (
         <div className="fixed inset-0 z-30 grid place-items-end bg-bg/70 p-4" role="dialog">

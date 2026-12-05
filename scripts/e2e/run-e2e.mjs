@@ -1237,6 +1237,11 @@ const suites = {
     assert(r.consumed[0].credits === r.consumeBefore + 120, "purchase consumed before credits were granted");
     }
 
+    // Packs are hidden while the paywall is off (task 74 batch); the paywall override shows them.
+    await page.goto(`${BASE}/wallet`);
+    await page.getByTestId("packs-hidden").waitFor();
+    assert((await page.getByRole("button", { name: /^\$\d/ }).count()) === 0, "credit packs shown while the paywall is off");
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     // UI: wallet sandbox checkout
     await page.goto(`${BASE}/wallet`);
     const before = await inApp(page, async ({ store }) => store.getWallet().credits);
@@ -1936,8 +1941,10 @@ const suites = {
     await page.getByTestId("legal-links").getByRole("link", { name: "Terms of Service" }).click();
     await page.getByTestId("legal-terms").waitFor({ timeout: 15000 });
     const terms = await page.getByTestId("legal-terms").innerText();
-    for (const t of [CLAUSE, SUB, "Grievance officer", "within 15 days", "laws of India", "last 3 months", "Arbitration", "forfeited", "OWNER TO FILL"])
+    for (const t of [CLAUSE, SUB, "Grievance officer", "within 15 days", "laws of India", "last 3 months", "Arbitration", "forfeited", "Grievance Officer, RadiusMeet", "Report a problem"])
       assert(terms.includes(t), `terms page missing: ${t}`);
+    for (const t of ["OWNER TO FILL", "Email:", "seated in ["])
+      assert(!terms.includes(t), `terms page still has: ${t}`);
     assert(!/don't take part in legal complaints/i.test(terms), "terms must not claim no legal complaints");
     await page.goto(`${BASE}/privacy`);
     const priv = await page.getByTestId("legal-privacy").innerText();
@@ -1968,6 +1975,7 @@ const suites = {
 
     // First purchase: clause + tick required; later purchases show one line.
     await freshUser(page, { email: "legal-buy@t.io" });
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     await page.goto(`${BASE}/wallet`);
     await page.getByRole("button", { name: /^\$\d/ }).first().click();
     await page.getByTestId("purchase-agree").waitFor();
@@ -1987,6 +1995,7 @@ const suites = {
 
     // Reachable from the You page; hosting copies in sync; rules have the audit log.
     await page.goto(`${BASE}/me`);
+    assert((await page.getByTestId("legal-owner-missing").count()) === 0, "admin fill-details warning still shown");
     await page.getByTestId("legal-links").getByRole("link", { name: "Fair use & rules" }).click();
     await page.getByTestId("legal-fair-use").waitFor({ timeout: 15000 });
     const chk = spawnSync(process.execPath, ["--experimental-strip-types", path.resolve("scripts/legal-pages.mjs"), "--check"], { encoding: "utf8" });
