@@ -17,7 +17,7 @@ export const GIFTS = {
   'rose-bouquet': { glb: 'rose_boquet 50coins.glb', photo: 'rose boquet.png', crop: null },
   'heart-balloon': { glb: 'heart balloon 250 coins.glb', photo: 'heart balloon.png', crop: [0.2, 0.12, 0.6] },
   'diamond-ring': { glb: 'diamond ring 500coins.glb', photo: 'diamond ring.png', crop: null },
-  'royal-crown': { glb: 'royalcrown 1000coins.glb', photo: 'royal crown.png', crop: null },
+  'royal-crown': { glb: 'royalcrown 1000coins.glb', photo: 'royal crown.png', crop: null, simplifyError: 0.0003 }, // BUG-078: 0.0008 opened holes/flipped faces in the thin filigree
 };
 
 const ids = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(GIFTS);
@@ -35,6 +35,6 @@ for (const id of ids) {
   const out = path.join(OUT, `${id}.glb`);
   run(npx, ['-y', '@gltf-transform/cli@4', 'optimize', q(graded), q(out),
     '--compress', 'meshopt', '--texture-compress', 'webp', '--texture-size', '1024',
-    '--simplify', 'true', '--simplify-ratio', '0.5', '--simplify-error', '0.0008']);
+    '--simplify', 'true', '--simplify-ratio', '0.5', '--simplify-error', String(g.simplifyError ?? 0.0008)]);
   console.log(id, fs.statSync(out).size, fs.statSync(path.join(OUT, `${id}.webp`)).size);
 }

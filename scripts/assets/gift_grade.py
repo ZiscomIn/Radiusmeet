@@ -49,6 +49,7 @@ GIFTS = {
     ),
     'royal-crown': dict(
         rot_z=0, sat=1.2, contrast=1.15, gamma=1.0, min_island=0.012,
+        double_sided=True,  # BUG-078: thin filigree showed gaps from behind while spinning
         boosts=[dict(h=(30, 60), smin=0.3, sat=1.15, val=1.08)],
         metal=[dict(h=(20, 65), smin=0.25, vmin=0.15, metallic=1.0, rough=0.14)],
         base_rough=0.2,
@@ -249,6 +250,11 @@ if C['gems']:
 if C.get('coat'):  # glossy lacquer layer (exported as KHR_materials_clearcoat)
     bsdf.inputs['Coat Weight'].default_value = C['coat']
     bsdf.inputs['Coat Roughness'].default_value = C['coat_rough']
+
+if C.get('double_sided'):
+    # render both sides (exported as glTF doubleSided); source normals are already consistent
+    # (recalc on the UV-seam-split mesh flips whole islands, so it is not used)
+    mat.use_backface_culling = False
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)
 bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', use_selection=True,

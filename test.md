@@ -5,7 +5,14 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-05 (run 47, visual design review after tasks 99/99b at e5224d4)
+## Last run: 2026-12-06 (run 51, targeted: task 105 at 68b94bb, rules changed)
+| Area | Result | Notes |
+|---|---|---|
+| e2e normal (profile, discover, chat, auth, one at a time) | PASS | profile edit, age range/goal/radius, chat sheet |
+| e2e backend-on | PASS | 37/37 (contacts, share, deleteaccount, discoverable) |
+| test:rules | PASS | 80/80; public doc rejects age/area/birthDate and non-public bio |
+
+## Previous run: 2026-12-05 (run 47, visual design review after tasks 99/99b at e5224d4)
 | Area | Result | Notes |
 |---|---|---|
 | typecheck | PASS | tsc 0 |
@@ -259,7 +266,6 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 | logcat | WARN | React #418 hydration error at start; Firestore permission-denied (expected after a local session switch, not a bug) |
 
 ## Open bugs (newest first)
-
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -269,6 +275,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-078** (fixed 2026-12-06) Royal crown GLB rebuilt: material now double-sided and gentler simplify (the old simplify had opened holes/flipped faces in the thin filigree); colours/gloss and meshopt+WebP compression kept; crown uses gentler simplify (error 0.0003) so the mesh stays closed, 444 KB; 4-angle renders whole (assets-src/3d/compare/royal-crown_bug078_*.png).
 - [x] **BUG-077** (fixed 2026-12-05) Demo count now scales with radius (2 km 3, 5 km 4, 10 km 6, 20 km 8, 50 km+ 10), placed inside the radius; radius e2e opens "Why?" before checking the reason.
 - [x] **BUG-076** (fixed 2026-12-05) Distance chips get a right-edge fade mask (`.chip-scroll`) and hidden scrollbar.
 - [x] **BUG-075** (fixed 2026-12-05) Legal pages: glass "← Back" button + RadiusMeet brand, sections as cards, version shown once (dropped from the first Terms sentence).
