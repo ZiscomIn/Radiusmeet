@@ -83,8 +83,15 @@ service cloud.firestore {
         // Task 66 / 58: the two switches.
         && (!('discoverable' in request.resource.data) || request.resource.data.discoverable is bool)
         && (!('findable' in request.resource.data) || request.resource.data.findable is bool)
+        // Task 105: the public card. Exact age, birth date and area name live only in
+        // contactCard/main (old docs must drop them); strangers see the age range.
+        && !request.resource.data.keys().hasAny(['age', 'area', 'birthDate'])
+        && (!('ageRange' in request.resource.data)
+            || request.resource.data.ageRange in ['', '18–24', '25–29', '30–34', '35–39', '40–44', '45–49', '50–54', '55–59', '60+'])
         // Task 66 step 2: About line (140 chars; older profiles had up to 280), who sees it, chat goals.
-        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 600))
+        // Task 105: a non-public About is not on the public doc (only in contactCard/main).
+        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 600
+            && (request.resource.data.bio == '' || request.resource.data.get('aboutPublic', true) != false)))
         && (!('aboutPublic' in request.resource.data) || request.resource.data.aboutPublic is bool)
         && (!('goals' in request.resource.data)
             || (request.resource.data.goals is list && request.resource.data.goals.size() <= 3
@@ -121,6 +128,20 @@ service cloud.firestore {
         allow create: if isMe(userId) && viewerId != userId
           && request.resource.data.keys().hasOnly(['at']) && request.resource.data.at is int;
         allow delete: if isMe(userId) || isAdmin();
+      }
+
+      // Task 105: the contact card (exact age, area name, full About): the owner, the admin and
+      // contacts (an accepted contactLinks row) read it; only the owner writes it.
+      match /contactCard/{docId} {
+        allow read: if isMe(userId) || isAdmin() || (signedIn() && isContactPair(request.auth.uid, userId));
+        allow delete: if isMe(userId) || isAdmin();
+        allow create, update: if isMe(userId) && docId == 'main'
+          && request.resource.data.keys().hasOnly(['age', 'area', 'bio', 'updatedAt'])
+          && (!('age' in request.resource.data) || (request.resource.data.age is int
+              && (request.resource.data.age == 0 || (request.resource.data.age >= 18 && request.resource.data.age <= 120))))
+          && (!('area' in request.resource.data) || (request.resource.data.area is string && request.resource.data.area.size() <= 120))
+          && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 600))
+          && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt is int);
       }
 
       // BUG-044: owner-only contact details (email, phone); the admin may read and fix them.

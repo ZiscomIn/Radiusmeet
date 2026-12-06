@@ -133,7 +133,7 @@ import {
 } from "@/lib/local-store";
 import { lookupIdFor, remoteContacts } from "@/lib/contacts-remote";
 import { hasBadWords } from "@/lib/word-filter";
-import { ageRange, cleanAbout, cleanGoals, CHAT_GOALS, type ChatGoal } from "@/lib/public-card";
+import { ageFromRange, ageRange, cleanAbout, cleanGoals, CHAT_GOALS, type ChatGoal } from "@/lib/public-card";
 import {
   adminApplyPhotoReview,
   adminListPhotoReviews,
@@ -214,6 +214,8 @@ import {
   getFirebaseAuth,
   type FirebaseProfile,
   getFirebasePrivateInfo,
+  getFirebaseContactCard,
+  migrateMyPublicCard,
   saveFirebasePrivateInfo,
   updateMyFirebaseProfile,
   firebaseSignOut,
@@ -671,7 +673,7 @@ async function restoreProfileFromFirebase() {
   await a.authStateReady().catch(() => {});
   const uid = a.currentUser?.uid;
   if (!uid) return;
-  await restoreProfileFromCloud(uid, a.currentUser?.email ?? "", getFirebaseProfile, getFirebasePrivateInfo);
+  await restoreProfileFromCloud(uid, a.currentUser?.email ?? "", getFirebaseProfile, getFirebasePrivateInfo, getFirebaseContactCard);
 }
 
 /** Core of the BUG-054 restore (fetchers injectable for e2e). True when a profile was restored. */
@@ -680,18 +682,21 @@ export async function restoreProfileFromCloud(
   authEmail: string,
   fetchProfile: (uid: string) => Promise<FirebaseProfile | null>,
   fetchPrivate: (uid: string) => Promise<{ email: string; phone: string } | null>,
+  // Task 105: exact age, area name and full About live in the owner's contact card.
+  fetchCard: (uid: string) => Promise<{ age: number; area: string; bio: string } | null> = async () => null,
 ): Promise<boolean> {
   if (!getSessionUserId() || getProfile()) return false;
   const fp = await fetchProfile(uid).catch(() => null);
   if (!fp || !fp.displayName) return false;
   const priv = await fetchPrivate(uid).catch(() => null);
+  const card = await fetchCard(uid).catch(() => null);
   const pick = <T extends string>(v: unknown, ok: readonly T[], d: T): T => (ok.includes(v as T) ? (v as T) : d);
   saveLocalProfile({
     displayName: fp.displayName,
-    age: fp.age,
+    age: card?.age || fp.age || ageFromRange(fp.ageRange),
     gender: fp.gender as any,
     seeking: fp.seeking as any,
-    bio: fp.bio ?? "",
+    bio: card?.bio || fp.bio || "",
     photoData: fp.photoData ?? null,
     photos: fp.photoData ? [fp.photoData, ...(await fetchPeerExtras(uid).catch(() => [] as string[]))] : [],
     email: priv?.email || authEmail,
@@ -699,7 +704,7 @@ export async function restoreProfileFromCloud(
     hobbies: fp.hobbies ?? [],
     smoke: pick(fp.smoke, ["no", "sometimes", "yes", "prefer_not"] as const, "prefer_not"),
     drink: pick(fp.drink, ["no", "sometimes", "yes", "prefer_not"] as const, "prefer_not"),
-    area: fp.area ?? "",
+    area: card?.area || fp.area || "",
     lat: null,
     lng: null,
     searchRadiusKm: fp.searchRadiusKm ?? 25,
@@ -751,6 +756,8 @@ export async function getMe() {
     profile = setLocalDiscoverable(true) ?? profile;
     if (getFirebaseCurrentUser()) void updateMyFirebaseProfile({ discoverable: true }).catch(() => undefined);
   }
+  // Task 105: an old public doc moves exact age / area / private About to the contact card.
+  if (profile && getFirebaseCurrentUser()) void migrateMyPublicCard(profile).catch((e) => console.warn("public card migration failed", e));
   if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
   const daily = profile && !profile.banned && !isBackendConfigured() ? claimDailyReward() : null;
   if (daily?.granted) lastDailyReward = daily;
@@ -1377,11 +1384,12 @@ export async function listDiscover(args?: { data?: { radius?: RadiusChoice; goal
           lastActiveAt: p.lastActiveAt ?? 0,
           status: isUserStatus(p.status) ? p.status : null,
           name: p.displayName,
-          age: p.age,
+          // Task 105: the public doc holds only the age range (old docs: the exact age).
+          age: p.age || ageFromRange(p.ageRange),
           gender: p.gender,
           // Task 66 step 2: About only if the owner allows strangers to see it.
-          bio: (p as { aboutPublic?: boolean }).aboutPublic === false ? "" : p.bio,
-          ageRange: ageRange(p.age),
+          bio: (p as { aboutPublic?: boolean }).aboutPublic === false ? "" : (p.bio ?? ""),
+          ageRange: p.ageRange || ageRange(p.age),
           goals: cleanGoals((p as { goals?: unknown }).goals),
           hue: 0,
           tagline: "On RadiusMeet",
@@ -2909,6 +2917,9 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
   const isContact = Boolean(conv && conv.peerKind === "user" && isContactConversation(conv.id));
   let aboutPublic = true;
   let goals: ChatGoal[] = [];
+  let cloudRange: string | null = null;
+  let cloudAge: number | null = null;
+  let cloudBio: string | null = null;
   if (chat.peer.sample) {
     area = me?.area || null;
     goals = demoGoals(peerId);
@@ -2926,6 +2937,20 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
         : null;
     aboutPublic = local ? local.aboutPublic !== false : cloud?.aboutPublic !== false;
     goals = cleanGoals(local ? local.goals : cloud?.goals);
+    if (cloud) {
+      cloudRange = cloud.ageRange || ageRange(cloud.age);
+      if (!aboutPublic) cloudBio = "";
+      else cloudBio = cloud.bio ?? "";
+      // Task 105: contacts read the contact card (exact age, area name, full About).
+      if (isContact) {
+        const card = await getFirebaseContactCard(peerId).catch(() => null);
+        if (card) {
+          cloudAge = card.age || null;
+          cloudBio = card.bio;
+          if (p) p.area = card.area;
+        }
+      }
+    }
     if (p) {
       area = p.area || null;
       founding = local ? getFounding(p.userId)?.n != null : Boolean(cloud?.foundingMember);
@@ -2953,11 +2978,11 @@ export async function getChatPeerProfile(args: { data: { conversationId: string 
     canShareExtras: realPeer && myExtras > 0,
     sharingExtras: realPeer && Boolean(me?.extraAccess?.includes(peerId)),
     name: chat.peer.name,
-    age: isContact ? chat.peer.age : null,
-    age_range: ageRange(chat.peer.age),
+    age: isContact ? (cloudAge ?? (chat.peer.age || null)) : null,
+    age_range: cloudRange || ageRange(chat.peer.age),
     contact: isContact,
     goals,
-    bio: isContact || aboutPublic ? chat.peer.bio : "",
+    bio: cloudBio ?? (isContact || aboutPublic ? chat.peer.bio : ""),
     photo: chat.peer.photo,
     hue: chat.peer.hue,
     sample: chat.peer.sample,

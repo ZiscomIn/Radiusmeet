@@ -37,3 +37,33 @@ export function ageRange(age: number | null | undefined): string {
   const lo = a - (a % 5);
   return `${lo}–${lo + 4}`;
 }
+
+/** Task 105: every age range the rules accept on the public profile ("" = unknown). */
+export const AGE_RANGES = ["", "18–24", "25–29", "30–34", "35–39", "40–44", "45–49", "50–54", "55–59", "60+"] as const;
+
+/** Task 105: an age inside a range (its lower bound), so ageRange(ageFromRange(r)) === r. */
+export function ageFromRange(range: unknown): number {
+  const m = /^(\d+)/.exec(String(range ?? ""));
+  return m ? Number(m[1]) : 0;
+}
+
+/** Fields that never go on the public profile (task 105); they live in profiles/{uid}/contactCard/main. */
+export const PRIVATE_CARD_KEYS = ["age", "area", "birthDate"] as const;
+
+export type ContactCard = { age: number; area: string; bio: string };
+
+/**
+ * Task 105: split my profile into the public card (anyone signed in may read it) and the contact
+ * card (only me and my contacts). About goes public only when aboutPublic is not false.
+ */
+export function splitPublicCard<T extends { age?: number | null; area?: string | null; bio?: string | null; aboutPublic?: boolean }>(
+  p: T,
+): { publicFields: Omit<T, "age" | "area" | "bio"> & { ageRange: string; bio: string | null }; card: ContactCard } {
+  const { age, area, bio, ...rest } = p as T & { birthDate?: unknown };
+  delete (rest as { birthDate?: unknown }).birthDate;
+  const about = String(bio ?? "");
+  return {
+    publicFields: { ...(rest as Omit<T, "age" | "area" | "bio">), ageRange: ageRange(age), bio: p.aboutPublic === false ? null : about },
+    card: { age: Math.floor(Number(age) || 0), area: String(area ?? ""), bio: about },
+  };
+}

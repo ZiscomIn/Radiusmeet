@@ -52,8 +52,8 @@ function sendBatch(fdb, me, peer, msg = {}) {
 }
 
 const profile = (uid, extra = {}) => ({
-  userId: uid, displayName: uid, age: 25, gender: "woman", seeking: "men",
-  bio: "", photoData: null, area: "X", lat: null, lng: null, searchRadiusKm: 50, updatedAt: 1, ...extra,
+  userId: uid, displayName: uid, ageRange: "25–29", gender: "woman", seeking: "men",
+  bio: "", photoData: null, lat: null, lng: null, searchRadiusKm: 50, updatedAt: 1, ...extra,
 });
 
 before(async () => {
@@ -726,13 +726,59 @@ describe("task 84: locked extra photos + photo review queue", () => {
   });
   test("task 66 step 2: About line, aboutPublic and up to 3 known chat goals", async () => {
     await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
-    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { bio: "Hi 👋", aboutPublic: false, goals: ["Friendship", "Games", "Just talk"] }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { bio: "Hi 👋", aboutPublic: true, goals: ["Friendship", "Games", "Just talk"] }));
+    // Task 105: a non-public About is not allowed on the public doc.
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { aboutPublic: false }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { aboutPublic: false, bio: deleteField() }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { bio: "" }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { goals: ["Friendship", "Games", "Just talk", "Dating"] }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { goals: ["Hookups"] }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { goals: "Dating" }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { aboutPublic: "yes" }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { bio: "x".repeat(601) }));
     await assertFails(updateDoc(doc(db(B), "profiles", A), { goals: ["Dating"] }));
+  });
+});
+
+describe("task 105: public card enforced", () => {
+  test("public doc refuses exact age, birth date and area name; age range must be a known bucket", async () => {
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { age: 25 })));
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { area: "Kasauli" })));
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { birthDate: "2000-01-01" })));
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { ageRange: "25" })));
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A, { ageRange: "60+" })));
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { bio: "secret", aboutPublic: false })));
+  });
+  test("old doc: any update must drop age/area; dropping them (migration) works", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", A), profile(A, { age: 25, area: "X", bio: "secret", aboutPublic: false })));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: Date.now() }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: Date.now(), age: deleteField(), area: deleteField() }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), {
+      age: deleteField(), area: deleteField(), birthDate: deleteField(), bio: deleteField(), ageRange: "25–29",
+    }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: Date.now() }));
+  });
+  test("contact card: owner writes; owner, admin and contacts read; strangers can't", async () => {
+    const card = (uid) => doc(db(uid), "profiles", B, "contactCard", "main");
+    await assertSucceeds(setDoc(card(B), { age: 25, area: "Kasauli", bio: "secret", updatedAt: 1 }));
+    await assertSucceeds(setDoc(card(B), { area: "Solan" }, { merge: true }));
+    await assertFails(setDoc(card(A), { age: 30 }));
+    await assertFails(setDoc(card(B), { age: 12 }));
+    await assertFails(setDoc(card(B), { age: "25" }));
+    await assertFails(setDoc(card(B), { phone: "+1" }));
+    await assertFails(setDoc(doc(db(B), "profiles", B, "contactCard", "other"), { age: 25 }));
+    await assertSucceeds(getDoc(card(B)));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "profiles", B, "contactCard", "main")));
+    await assertFails(getDoc(card(A)));
+    await seed((f) => setDoc(doc(f, "contactLinks", linkId(A, B)), {
+      members: [A, B].sort(), from: A, to: B, fromName: A, via: "p_x", status: "pending", createdAt: 1, updatedAt: 1,
+    }));
+    await assertFails(getDoc(card(A))); // pending request is not a contact yet
+    await acceptedLink(A, B);
+    await assertSucceeds(getDoc(card(A)));
+    await assertFails(getDoc(card(C)));
+    await assertFails(deleteDoc(card(A)));
+    await assertSucceeds(deleteDoc(card(B)));
   });
 });
 

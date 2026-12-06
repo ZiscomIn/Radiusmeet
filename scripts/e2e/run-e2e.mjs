@@ -742,6 +742,42 @@ const suites = {
     await freshUser(page, { email: "prof@t.io", gender: "man", seeking: "women" });
     const me = await inApp(page, async ({ api }) => api.getMe());
     assert(me.profile && me.profile.photos.length === 3, "profile not saved");
+
+    // Task 105: the public card never carries the exact age, birth date or area name; a private
+    // About goes only to the contact card; restore merges the contact card back.
+    const pc = await inApp(page, async ({ api, store }) => {
+      const m = await import("/src/lib/public-card.ts");
+      const full = { userId: "u", displayName: "N", age: 31, birthDate: "1995-01-01", area: "Kasauli", bio: "secret", aboutPublic: false, goals: ["Games"] };
+      const hidden = m.splitPublicCard(full);
+      const shown = m.splitPublicCard({ ...full, aboutPublic: true });
+      const ranges = m.AGE_RANGES.filter(Boolean).every((r) => m.ageRange(m.ageFromRange(r)) === r);
+      localStorage.removeItem("radiusmeet.local.v2");
+      await store.localSignUp("card@t.io", "test1234");
+      await api.restoreProfileFromCloud("card-uid", "card@t.io", async () => ({
+        userId: "card-uid", displayName: "Carded", ageRange: "30–34", gender: "man", seeking: "women", photoData: null,
+        aboutPublic: false, lat: null, lng: null, searchRadiusKm: 40, updatedAt: 1,
+      }), async () => ({ email: "card@t.io", phone: "+1555" }), async () => ({ age: 33, area: "Solan", bio: "my secret" }));
+      const withCard = store.getProfile();
+      localStorage.removeItem("radiusmeet.local.v2");
+      await store.localSignUp("card2@t.io", "test1234");
+      await api.restoreProfileFromCloud("card2", "card2@t.io", async () => ({
+        userId: "card2", displayName: "NoCard", ageRange: "30–34", gender: "man", seeking: "women", photoData: null,
+        lat: null, lng: null, searchRadiusKm: 40, updatedAt: 1,
+      }), async () => null);
+      const noCard = store.getProfile();
+      return {
+        hiddenKeys: Object.keys(hidden.publicFields).sort(), hiddenBio: hidden.publicFields.bio, range: hidden.publicFields.ageRange,
+        card: hidden.card, shownBio: shown.publicFields.bio, ranges,
+        withCard: withCard && { age: withCard.age, area: withCard.area, bio: withCard.bio },
+        noCardAge: noCard?.age,
+      };
+    });
+    assert(!pc.hiddenKeys.some((k) => ["age", "area", "birthDate"].includes(k)), `task 105: private keys on the public card: ${pc.hiddenKeys}`);
+    assert(pc.hiddenBio === null && pc.shownBio === "secret" && pc.range === "30–34", `task 105: public card wrong: ${JSON.stringify(pc)}`);
+    assert(pc.card.age === 31 && pc.card.area === "Kasauli" && pc.card.bio === "secret", `task 105: contact card wrong: ${JSON.stringify(pc.card)}`);
+    assert(pc.ranges, "task 105: ageFromRange does not round-trip");
+    assert(pc.withCard?.age === 33 && pc.withCard.area === "Solan" && pc.withCard.bio === "my secret", `task 105: restore ignored the contact card: ${JSON.stringify(pc.withCard)}`);
+    assert(pc.noCardAge === 30, `task 105: restore without a card should use the range floor: ${pc.noCardAge}`);
   },
 
   // Task 84: main photo needs a face, adult check on every photo (stubbed models here), borderline
@@ -1065,7 +1101,7 @@ const suites = {
       const fb = await import("/src/lib/firebase.ts");
       return Object.keys(fb.publicCleanup()).sort();
     });
-    assert(JSON.stringify(r) === '["email","isAdmin","phone"]', "cleanup keys: " + JSON.stringify(r));
+    assert(JSON.stringify(r) === '["age","area","birthDate","email","isAdmin","phone"]', "cleanup keys: " + JSON.stringify(r));
     // Local-mode admin (no Firebase user) still works.
     await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
     const adm = await inApp(page, async ({ api }) => (await api.getMe()).profile?.is_admin);

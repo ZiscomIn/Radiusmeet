@@ -42,6 +42,7 @@ import {
   runTransaction,
   type Firestore,
 } from "firebase/firestore";
+import { ageRange, splitPublicCard, type ContactCard } from "@/lib/public-card";
 
 /** Paste your Firebase web config here after download. */
 export const FIREBASE_CONFIG = {
@@ -96,14 +97,18 @@ export function getFirebaseDb(): Firestore | null {
 export type FirebaseProfile = {
   userId: string;
   displayName: string;
-  age: number;
+  /** Task 105: never on the public doc (contactCard/main); old docs may still carry it. */
+  age?: number;
+  /** Task 105: 5-year range shown to strangers ("25–29"). */
+  ageRange?: string;
   gender: string;
   seeking: string;
   bio: string;
   photoData: string | null;
   /** Task 84: id of the main photo (null while it waits for admin review). */
   photoId?: string | null;
-  area: string;
+  /** Task 105: never on the public doc (contactCard/main); old docs may still carry it. */
+  area?: string;
   /** Task 37: always null (exact coordinates are never stored). */
   lat: number | null;
   lng: number | null;
@@ -139,6 +144,7 @@ export type FirebaseProfile = {
 };
 
 const PROFILES = "profiles";
+
 
 export async function firebaseSignUp(email: string, password: string) {
   const a = getFirebaseAuth();
@@ -215,7 +221,55 @@ export function getFirebaseCurrentUser(): User | null {
  * Sent with every profile write so old docs drop them (the rules refuse a doc that still has them).
  */
 function publicCleanup() {
-  return { isAdmin: deleteField(), email: deleteField(), phone: deleteField() };
+  return {
+    isAdmin: deleteField(), email: deleteField(), phone: deleteField(),
+    // Task 105: exact age, birth date and area name live in contactCard/main.
+    age: deleteField(), area: deleteField(), birthDate: deleteField(),
+  };
+}
+
+/** Task 105: my contact card (exact age, area name, full About): read by me, my contacts, the admin. */
+export async function saveMyContactCard(card: Partial<ContactCard>): Promise<void> {
+  const firestore = getFirebaseDb();
+  const uid = getFirebaseCurrentUser()?.uid;
+  if (!firestore || !uid) return;
+  await setDoc(doc(firestore, PROFILES, uid, "contactCard", "main"), { ...card, updatedAt: Date.now() }, { merge: true });
+}
+
+/** Task 105: a contact card (null when missing or not allowed: not my contact). */
+export async function getFirebaseContactCard(userId: string): Promise<ContactCard | null> {
+  const firestore = getFirebaseDb();
+  if (!firestore) return null;
+  const snap = await getDoc(doc(firestore, PROFILES, userId, "contactCard", "main")).catch(() => null);
+  if (!snap?.exists()) return null;
+  return { age: Number(snap.get("age") ?? 0) || 0, area: String(snap.get("area") ?? ""), bio: String(snap.get("bio") ?? "") };
+}
+
+/**
+ * Task 105 migration: an old public doc still holding age / area / a private About moves them to
+ * the contact card and drops them (run once per sign-in, and when a write is refused).
+ */
+let migratedFor: string | null = null;
+export async function migrateMyPublicCard(local?: { age?: number; area?: string; bio?: string; aboutPublic?: boolean } | null, force = false): Promise<boolean> {
+  const firestore = getFirebaseDb();
+  const uid = getFirebaseCurrentUser()?.uid;
+  if (!firestore || !uid || (!force && migratedFor === uid)) return false;
+  migratedFor = uid;
+  const snap = await getDoc(doc(firestore, PROFILES, uid)).catch(() => null);
+  if (!snap?.exists()) return false;
+  const d = snap.data() as Record<string, unknown>;
+  const aboutPublic = local?.aboutPublic ?? d.aboutPublic !== false;
+  const privateBio = !aboutPublic && typeof d.bio === "string" && d.bio !== "";
+  const old = ["age", "area", "birthDate", "isAdmin", "email", "phone"].some((k) => k in d);
+  if (!old && !privateBio && typeof d.ageRange === "string") return false;
+  const age = Number(local?.age ?? d.age ?? 0) || 0;
+  await saveMyContactCard({ age, area: String(local?.area ?? d.area ?? ""), bio: String(local?.bio ?? d.bio ?? "") });
+  await updateDoc(doc(firestore, PROFILES, uid), {
+    ...publicCleanup(),
+    ageRange: age ? ageRange(age) : String(d.ageRange ?? ""),
+    ...(aboutPublic ? {} : { bio: deleteField() }),
+  });
+  return true;
 }
 
 /** BUG-044: my owner-only contact details (profiles/{uid}/private/info). */
@@ -244,14 +298,18 @@ export async function saveFirebaseProfile(
   const firestore = getFirebaseDb();
   if (!firestore) return; // not configured — caller keeps local copy
   const ref = doc(firestore, PROFILES, profile.userId);
-  const { email: _e, phone: _p, isAdmin: _a, ...publicFields } = profile as Omit<FirebaseProfile, "updatedAt"> & {
+  const { email: _e, phone: _p, isAdmin: _a, ...rest } = profile as Omit<FirebaseProfile, "updatedAt"> & {
     email?: unknown; phone?: unknown; isAdmin?: unknown;
   };
+  // Task 105: exact age, area name and a private About go to the contact card first.
+  const { publicFields, card } = splitPublicCard(rest);
+  await saveMyContactCard(card).catch((e) => console.warn("contact card save failed", e));
   await setDoc(
     ref,
     {
       ...publicFields,
       ...publicCleanup(),
+      bio: publicFields.bio ?? deleteField(),
       // Task 37: never send exact coordinates (also clears old ones).
       lat: null,
       lng: null,
@@ -293,11 +351,24 @@ export async function updateMyFirebaseProfile(fields: {
   const firestore = getFirebaseDb();
   const uid = getFirebaseCurrentUser()?.uid;
   if (!firestore || !uid) return;
+  // Task 105: the area name goes to the contact card; a private About leaves the public doc.
+  const { area, ...rest } = fields;
+  if (area !== undefined || fields.bio !== undefined) {
+    await saveMyContactCard({ ...(area !== undefined ? { area } : {}), ...(fields.bio !== undefined ? { bio: fields.bio } : {}) })
+      .catch((e) => console.warn("contact card save failed", e));
+  }
+  const out: Record<string, unknown> = { ...rest, ...publicCleanup() };
+  if (fields.bio !== undefined && fields.aboutPublic === false) out.bio = deleteField();
+  const write = () => updateDoc(doc(firestore, PROFILES, uid), out);
   try {
-    await updateDoc(doc(firestore, PROFILES, uid), { ...fields, ...publicCleanup() });
+    await write();
   } catch (e) {
+    const code = (e as { code?: string })?.code;
     // not-found: profile not created yet (setup unfinished). Anything else: try again next heartbeat.
-    if ((e as { code?: string })?.code !== "not-found") throw e;
+    if (code === "not-found") return;
+    // An old doc (private About still public) is refused until it is migrated: migrate, retry once.
+    if (code === "permission-denied" && (await migrateMyPublicCard(null, true).catch(() => false))) return void (await write());
+    throw e;
   }
 }
 

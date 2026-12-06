@@ -60,6 +60,7 @@ async function deleteRemote(password: string): Promise<DeleteResult> {
   const shareCode = prof?.exists() ? prof.get("shareCode") : null;
   if (typeof shareCode === "string") await quiet(deleteDoc(doc(db, "shareLinks", shareCode)));
   await quiet(deleteDoc(doc(db, "profiles", uid, "private", "info")));
+  await quiet(deleteDoc(doc(db, "profiles", uid, "contactCard", "main")));
   await quiet(deleteDoc(doc(db, "profiles", uid, "extras", "photos")));
   const access = await getDocs(collection(db, "profiles", uid, "extraAccess")).catch(() => null);
   for (const d of access?.docs ?? []) await quiet(deleteDoc(d.ref));
