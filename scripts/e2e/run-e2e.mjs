@@ -1622,7 +1622,11 @@ const suites = {
     await page.getByPlaceholder(/Message/).press("Enter");
     await page.locator('[data-testid="gift3d-popup"][data-gift="royal-crown"]').waitFor({ timeout: 20000 });
     await page.screenshot({ path: path.join(OUT, "gift3d-chat.png") });
-    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 40000 });
+    // Task 77 D: the popup stays until closed (no ~3 s auto-close), then the x closes it.
+    await page.waitForTimeout(4000);
+    assert(await page.locator('[data-testid="gift3d-popup"][data-gift="royal-crown"]').isVisible(), "gift popup should stay open until closed");
+    await page.getByTestId("gift3d-close").click();
+    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 5000 });
     assert((await page.getByTestId("gift3d-message").count()) === 2, "both gifts should be in the chat history");
     // Reopening the chat must not replay old gifts.
     await page.reload();
@@ -2336,7 +2340,8 @@ const suites = {
     await page.getByTestId("gift3d-pick-diamond-ring").click();
     await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
     await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
-    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 40000 });
+    await page.mouse.click(10, 10); // tap outside the gift closes it
+    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 5000 });
     await page.getByTestId("demo-chat-note").waitFor({ timeout: 5000 });
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("inbox-demo-label").first().waitFor({ timeout: 15000 });

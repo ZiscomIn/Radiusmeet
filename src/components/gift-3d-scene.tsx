@@ -138,6 +138,7 @@ export default function Gift3DScene({ url, durationMs, onError, onReady }: { url
       env.dispose();
       pmrem.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       renderer.domElement.remove();
     };
   }, [url, durationMs]);

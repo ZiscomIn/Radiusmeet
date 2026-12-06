@@ -21,32 +21,33 @@ export function prefetchGift3D(ids: readonly Gift3DId[] = GIFT_3D_IDS) {
 }
 
 /**
- * Pops a 3D gift up over the screen for ~3 s (gentle spin + sparkle), then calls onDone.
+ * Pops a 3D gift up over the screen (gentle spin + sparkle). It stays until the user closes it
+ * with the x button, a tap outside the gift, or Esc (Task 77 step D); then onDone is called and
+ * the 3D scene unmounts, which frees the renderer and GPU memory.
  * Shows the photo thumbnail while the 3D chunk/model loads, or if WebGL is unavailable.
+ * durationMs only sets the turntable phase (the model faces the camera at durationMs/2).
  */
 export function Gift3DPopup({ id, onDone, durationMs = 3000 }: { id: Gift3DId; onDone?: () => void; durationMs?: number }) {
   const [failed, setFailed] = useState(false);
   const done = useRef(onDone);
   done.current = onDone;
-  // The ~3 s show starts once the model is on screen (or it failed / took over 5 s to load,
-  // in which case the photo thumbnail is shown instead), so slow networks don't cut it short.
-  const [started, setStarted] = useState(false);
   // 3D on screen. Before that (chunk/model still loading) the photo thumbnail shows under the canvas.
   const [ready, setReady] = useState(false);
-  // The show starts once the model is on screen. If it is slow (> 8 s) the show starts with the
-  // thumbnail, but the model still replaces it as soon as it arrives. Only a load error / no WebGL
-  // switches to the thumbnail for good.
+  const [started, setStarted] = useState(false);
+  // Slow load (> 8 s): the show starts with the thumbnail; the model still replaces it when it arrives.
   useEffect(() => {
     if (started) return;
     const t = setTimeout(() => setStarted(true), 8000);
     return () => clearTimeout(t);
-  }, [id, started]);
+  }, [started]);
+  const close = () => done.current?.();
+  const closeBtn = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!started) return;
-    // restarts when a late model arrives, so it always gets the full show
-    const t = setTimeout(() => done.current?.(), durationMs);
-    return () => clearTimeout(t);
-  }, [started, ready, durationMs]);
+    closeBtn.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") done.current?.(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const thumb = (
     <img
@@ -58,15 +59,27 @@ export function Gift3DPopup({ id, onDone, durationMs = 3000 }: { id: Gift3DId; o
   );
   return (
     <div
-      className="gift3d-overlay pointer-events-none fixed inset-0 z-50 flex items-center justify-center"
-      style={started ? { animation: `${ready ? "gift3d-fade-b" : "gift3d-fade"} ${durationMs}ms ease forwards` } : undefined}
+      className="gift3d-overlay fixed inset-0 z-50 flex items-center justify-center"
       data-testid="gift3d-popup"
       data-gift={id}
       data-started={started ? "1" : undefined}
-      role="img"
+      role="dialog"
+      aria-modal="true"
       aria-label={`Gift: ${id.replace("-", " ")}`}
+      onClick={(e) => { if (e.target === e.currentTarget) close(); }}
     >
-      <div className="gift3d-stage relative h-72 w-72">
+      <button
+        ref={closeBtn}
+        type="button"
+        onClick={close}
+        aria-label="Close gift"
+        data-testid="gift3d-close"
+        className="absolute right-3 flex h-11 w-11 items-center justify-center rounded-full border border-white/40 bg-black/60 text-2xl leading-none text-white shadow-lg backdrop-blur focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+        style={{ top: "max(0.75rem, env(safe-area-inset-top))" }}
+      >
+        <span aria-hidden>×</span>
+      </button>
+      <div className="gift3d-stage relative h-72 w-72" data-testid="gift3d-stage">
         <Sparkles />
         <div className="absolute inset-0 flex items-center justify-center">
           {(failed || !ready) && thumb}
@@ -105,7 +118,7 @@ function Sparkles() {
 }
 
 const GIFT3D_CSS = `
-.gift3d-overlay { background: radial-gradient(circle at center, rgb(0 0 0 / 0.28), transparent 65%); }
+.gift3d-overlay { background: radial-gradient(circle at center, rgb(0 0 0 / 0.45), rgb(0 0 0 / 0.25) 70%); }
 .gift3d-glow { transition: opacity .25s; }
 .gift3d-glow::before { content: ""; position: absolute; inset: 12%; border-radius: 50%; z-index: -1;
   background: radial-gradient(circle, rgb(255 240 200 / 0.55), transparent 70%); animation: gift3d-pulse 1.6s ease-in-out infinite; }
@@ -115,8 +128,6 @@ const GIFT3D_CSS = `
   clip-path: polygon(50% 0, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0 50%, 39% 39%);
   animation: gift3d-twinkle 900ms ease-in-out infinite; opacity: 0; }
 @keyframes gift3d-pop { from { transform: scale(.3) translateY(40px); opacity: 0 } to { transform: none; opacity: 1 } }
-@keyframes gift3d-fade { 0%, 85% { opacity: 1 } 100% { opacity: 0 } }
-@keyframes gift3d-fade-b { 0%, 85% { opacity: 1 } 100% { opacity: 0 } }
 @keyframes gift3d-twinkle { 0%, 100% { opacity: 0; transform: scale(.4) rotate(0) } 50% { opacity: 1; transform: scale(1.1) rotate(45deg) } }
 @media (prefers-reduced-motion: reduce) { .gift3d-stage, .gift3d-star, .gift3d-glow::before { animation: none; opacity: 1 } }
 `;

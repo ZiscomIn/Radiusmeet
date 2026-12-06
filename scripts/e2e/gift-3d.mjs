@@ -3,7 +3,8 @@
  *   node scripts/e2e/gift-3d.mjs                      (starts its own dev server on a free port)
  *   E2E_BASE_URL=http://127.0.0.1:8080 node scripts/e2e/gift-3d.mjs
  * Checks: each gift's .glb/.webp is served and small; the popup renders a WebGL canvas with
- * non-blank pixels; three.js is not loaded before the popup opens; popup closes after its duration.
+ * non-blank pixels; three.js is not loaded before the popup opens; popup stays until closed (x, tap
+ * outside, Esc) and closing removes the canvas; x is a 44px target; no-WebGL fallback also stays.
  * Screenshots: screenshots/e2e/gift3d-<id>.png
  */
 import { chromium } from "playwright";
@@ -63,8 +64,17 @@ try {
   // Cold start (chunk compiling): the thumbnail may show first, but the 3D model must still replace it.
   const coldLoaded = await page.waitForFunction(() => document.querySelector("[data-testid=gift3d-host]")?.getAttribute("data-loaded") === "1", null, { timeout: 25_000 }).then(() => true, () => false);
   ok(coldLoaded, "cold first popup still switches from thumbnail to the 3D model");
-  await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 60_000 }).catch(() => {});
-  ok(await page.getByTestId("gift3d-popup").count() === 0, "warm-up popup closed");
+  const xBox = await page.getByTestId("gift3d-close").boundingBox();
+  ok(xBox && xBox.width >= 44 && xBox.height >= 44 && xBox.y >= 0 && xBox.x + xBox.width <= 400, `close x is a reachable 44px target (${xBox && `${xBox.width}x${xBox.height}`})`);
+  for (const scheme of ["dark", "light"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const c = await page.getByTestId("gift3d-close").evaluate((e) => { const s = getComputedStyle(e); return { fg: s.color, bg: s.backgroundColor }; });
+    ok(/255, 255, 255/.test(c.fg) && /(rgba\(0, 0, 0|oklab\(0 0 0)/.test(c.bg), `close x readable in ${scheme} theme (${c.fg} on ${c.bg})`);
+  }
+  await page.getByTestId("gift3d-close").click();
+  await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 5_000 }).catch(() => {});
+  ok(await page.getByTestId("gift3d-popup").count() === 0, "warm-up popup closed by x");
+  ok(await page.locator("[data-testid=gift3d-canvas]").count() === 0, "closing removes the 3D canvas (renderer freed)");
 
   for (const id of GIFTS) {
     const t0 = Date.now(); await page.getByTestId(`gift-demo-${id}`).click();
@@ -105,10 +115,32 @@ try {
     ok(lit > 200, `${id}: canvas has drawn pixels (${lit}/4096)`);
     ok(!(await page.getByTestId("gift3d-fallback").isVisible().catch(() => false)), `${id}: thumbnail hidden once the 3D model shows`);
     await page.screenshot({ path: path.join(shots, `gift3d-${id}.png`) });
-    const gone = await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 60_000 }).then(() => true, () => false);
-    ok(gone, `${id}: popup closes after its duration`);
+    await page.waitForTimeout(Math.max(0, 4000 - (Date.now() - t0)));
+    ok(await page.getByTestId("gift3d-popup").isVisible(), `${id}: popup still open after 4 s (no auto-close)`);
+    // tapping the gift itself does not close it
+    await page.getByTestId("gift3d-stage").click();
+    ok(await page.getByTestId("gift3d-popup").isVisible(), `${id}: tap on the gift keeps it open`);
+    const how = ["x", "outside", "esc", "x"][GIFTS.indexOf(id)];
+    if (how === "x") await page.getByTestId("gift3d-close").click();
+    else if (how === "outside") await page.mouse.click(20, 700);
+    else await page.keyboard.press("Escape");
+    const gone = await page.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 5_000 }).then(() => true, () => false);
+    ok(gone, `${id}: popup closes on ${how}`);
+    ok(await page.locator("[data-testid=gift3d-canvas]").count() === 0, `${id}: canvas removed after close`);
   }
   ok(scripts.some((u) => /gift-3d-scene/.test(u)), "viewer chunk loaded lazily on demand");
+
+  // Low-end / no-WebGL: the thumbnail fallback also stays until closed.
+  const p2 = await browser.newPage({ viewport: { width: 400, height: 760 } });
+  await p2.addInitScript(() => { const g = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return /webgl/.test(t) ? null : g.call(this, t, ...a); }; });
+  await p2.goto(`${base}/gift-demo`, { waitUntil: "networkidle", timeout: 120_000 });
+  await p2.getByTestId("gift-demo-heart-balloon").click();
+  await p2.getByTestId("gift3d-fallback").waitFor({ timeout: 10_000 });
+  await p2.waitForTimeout(4500);
+  ok(await p2.getByTestId("gift3d-fallback").isVisible(), "no-WebGL fallback still shown after 4.5 s");
+  await p2.getByTestId("gift3d-close").click();
+  ok(await p2.getByTestId("gift3d-popup").waitFor({ state: "detached", timeout: 5_000 }).then(() => true, () => false), "no-WebGL fallback closes on x");
+  await p2.close();
   ok(errors.length === 0, `no page errors ${errors.join(" | ")}`);
 } finally {
   await browser.close();
