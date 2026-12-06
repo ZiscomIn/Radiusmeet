@@ -16,7 +16,6 @@ export function packByProductId(productId: string): Pack | undefined {
 }
 
 export const SERVER_ECONOMY = {
-  womanWelcomeCredits: 250,
   withdrawCreditsRequired: 1000,
   withdrawUsd: 10,
   withdrawCreditReward: 100,

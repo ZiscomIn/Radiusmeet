@@ -12,18 +12,10 @@ export const ECONOMY = {
   freeMessagesPerDayWomen: 50,
   /** Men (and anyone not set as a woman) get this many free messages a day. */
   freeMessagesPerDayMen: 10,
-  /**
-   * Gifts (all GIFT_PRESETS are "special" gifts) always cost credits for men.
-   * Women get this many free gifts per day, then pay like everyone else.
-   * Count still waiting on the owner (questions.md Q15); 3 is the placeholder.
-   */
-  womanFreeGiftsPerDay: 3,
   /** Free readable peer messages per conversation (then unlock with credits). */
   freeReadsPerChat: 5,
   /** @deprecated kept for wallet shape / migration; not used for new logic */
   freeTextsOnSignup: 0,
-  /** One-time credits for woman accounts after setup (engagement / attract buyers). */
-  womanWelcomeCredits: 250,
   sendMessageCredits: 1,
   unlockMessageCredits: 1,
   sendGiftCredits: 8,
@@ -170,9 +162,9 @@ export const GIFT_PRESETS = [
 ] as const;
 
 /**
- * Task 77: the four 3D gifts (files in public/gifts/<id>.glb + .webp). While the chat paywall
- * switch is OFF they are free, up to GIFT_3D_FREE_PER_DAY per user per day; with the switch ON
- * they cost like any other gift (sendGiftCredits, women's daily free gifts apply).
+ * Task 77/106: the four 3D gifts (files in public/gifts/<id>.glb + .webp). They always cost
+ * tokens (even with the chat paywall OFF), at the per-gift price in GIFT_3D_PRICES.
+ * Contact and demo chats stay free.
  */
 export const GIFT_3D_PRESETS = [
   { id: "rose-bouquet", label: "Rose bouquet", emoji: "🌹" },
@@ -180,7 +172,14 @@ export const GIFT_3D_PRESETS = [
   { id: "diamond-ring", label: "Diamond ring", emoji: "💍" },
   { id: "royal-crown", label: "Royal crown", emoji: "👑" },
 ] as const;
-export const GIFT_3D_FREE_PER_DAY = 5;
+/** Task 106: token price per 3D gift. Raise these later as needed. */
+export const GIFT_3D_PRICES: Record<(typeof GIFT_3D_PRESETS)[number]["id"], number> = {
+  "rose-bouquet": 1,
+  "heart-balloon": 1,
+  "diamond-ring": 2,
+  "royal-crown": 2,
+};
+export const gift3DPrice = (id: string): number => (GIFT_3D_PRICES as Record<string, number>)[id] ?? 0;
 export const isGift3DId = (id: unknown): boolean => GIFT_3D_PRESETS.some((g) => g.id === id);
 
 export const HOBBY_OPTIONS = [

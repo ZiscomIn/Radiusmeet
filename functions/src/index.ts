@@ -350,19 +350,13 @@ export const reconcilePurchases = onSchedule("every 30 minutes", async () => {
 
 // ---------- wallet ----------
 
-/** Server wallet for the signed-in user (also grants the one-time woman welcome credits). */
+/** Server wallet for the signed-in user . */
 export const getMyWallet = onCall(async (req) => {
   const { uid, admin } = requireUser(req);
-  const profile = await db.collection("profiles").doc(uid).get();
-  const isWoman = profile.get("gender") === "woman";
   const wallet = await db.runTransaction(async (tx) => {
     const w = await readWallet(tx, uid);
-    if (isWoman && !admin && !w.womanBonusGranted) {
-      w.credits += SERVER_ECONOMY.womanWelcomeCredits;
-      w.womanBonusGranted = true;
-      tx.set(walletRef(uid), { ...w, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
-      ledger(tx, uid, { type: "welcome", amount: SERVER_ECONOMY.womanWelcomeCredits });
-    } else if (!(await tx.get(walletRef(uid))).exists) {
+    // Task 106: no extra welcome credits for women.
+    if (!(await tx.get(walletRef(uid))).exists) {
       tx.set(walletRef(uid), { ...w, updatedAt: FieldValue.serverTimestamp() });
     }
     return w;

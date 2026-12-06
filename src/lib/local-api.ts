@@ -41,8 +41,6 @@ import {
   spendCredits,
   spendForSendText,
   freeSendsLeft,
-  freeGiftsLeftToday,
-  free3DGiftsLeftToday,
   freeMessagesPerDay,
   nextPeerReplyShouldBeFree,
   canOpenNewChat,
@@ -163,7 +161,7 @@ import {
   ECONOMY,
   GIFT_PRESETS,
   GIFT_3D_PRESETS,
-  GIFT_3D_FREE_PER_DAY,
+  gift3DPrice,
   badgeForSpendUsd,
   isChatPaywallEnabled,
   tokensToUsd,
@@ -1744,9 +1742,9 @@ export async function getChat(args: { data: { conversationId: string } }) {
       free_sends_left: freeSendsLeft(conv.id),
       free_reads_per_chat: ECONOMY.freeReadsPerChat,
       free_sends_per_day: freeMessagesPerDay(),
-      free_gifts_left: freeGiftsLeftToday(),
-      free_3d_gifts_left: contact ? 9999 : free3DGiftsLeftToday(),
-      free_3d_gifts_per_day: GIFT_3D_FREE_PER_DAY,
+      // Task 106: gifts are free in contact/demo chats, and regular gifts while the paywall is off.
+      free_gifts: contact || conv.peerKind === "sample" || !isChatPaywallEnabled(),
+      free_3d_gifts: contact || conv.peerKind === "sample",
       free_chats_max: ECONOMY.freeChatsOnSignup,
       chat_paywall: isChatPaywallEnabled() && !contact,
       contact,
@@ -2123,24 +2121,32 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
   if (isDemoConversation(args.data.conversationId) && (!is3D || isChatPaywallEnabled())) {
     return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
   }
-  // Task 77: 3D gifts are free while the paywall is off, up to GIFT_3D_FREE_PER_DAY a day.
-  if (!contact && is3D && !isChatPaywallEnabled() && free3DGiftsLeftToday() <= 0) {
-    return {
-      ok: false as const,
-      reason: "limit" as const,
-      message: `You've sent your ${GIFT_3D_FREE_PER_DAY} free 3D gifts for today. More tomorrow!`,
-    };
-  }
-  // Task 16: men always pay for (special) gifts; women get a few free ones each day.
-  const freeGift = contact || (is3D && !isChatPaywallEnabled()) || freeGiftsLeftToday() > 0;
+  // Task 106: 3D gifts always cost their own price (GIFT_3D_PRICES); regular gifts cost
+  // sendGiftCredits only while the paywall is on. Contact and demo chats are free.
+  const cost =
+    contact || isDemoConversation(args.data.conversationId)
+      ? 0
+      : is3D
+        ? gift3DPrice(gift.id)
+        : isChatPaywallEnabled()
+          ? ECONOMY.sendGiftCredits
+          : 0;
+  const freeGift = cost === 0 || !!getProfile()?.isAdmin;
   if (!freeGift) {
-    const spent = spendCredits(ECONOMY.sendGiftCredits, {
+    if (getWallet().credits < cost) {
+      return {
+        ok: false as const,
+        reason: "tokens" as const,
+        message: `Not enough tokens: this gift costs ${cost} token${cost === 1 ? "" : "s"}.`,
+      };
+    }
+    const spent = spendCredits(cost, {
       reason: "gift",
       ref: args.data.conversationId,
       conversationId: args.data.conversationId,
       kind: "gift",
     });
-    if (!spent.ok) return { ok: false as const, reason: "paywall" as const };
+    if (!spent.ok) return { ok: false as const, reason: "tokens" as const, message: "Not enough tokens." };
   }
 
   const giftBody = `${gift.emoji} ${gift.label}`;
@@ -2231,7 +2237,9 @@ export type CallKind = "video" | "audio";
 export type CallOutcome = "no_answer" | "cancelled" | "ended" | "no_media";
 
 function callRates(kind: CallKind) {
-  return kind === "audio"
+  // Task 106: calls are free while the chat paywall switch is off.
+  const paid = isChatPaywallEnabled();
+  const r = kind === "audio"
     ? {
         connect: ECONOMY.audioCallStartCredits,
         perMinute: ECONOMY.audioCreditsPerMinute,
@@ -2244,6 +2252,7 @@ function callRates(kind: CallKind) {
         freeSeconds: ECONOMY.videoFreeSeconds,
         label: "video call",
       };
+  return paid ? r : { ...r, connect: 0, perMinute: 0 };
 }
 
 /**
@@ -2291,7 +2300,8 @@ async function startCall(kind: CallKind, conversationId: string) {
   const callRef = `${conversationId}:${Date.now()}`;
   // Task 58: calls with a contact are free.
   const contactCall = isContactConversation(conversationId);
-  if (me?.isAdmin || contactCall) {
+  const freeCall = !isChatPaywallEnabled(); // Task 106: calls are free while the paywall is off.
+  if (me?.isAdmin || contactCall || freeCall) {
     setPendingFee(conversationId, { fee: 0, ref: callRef });
     return {
       ok: true as const,
@@ -2302,7 +2312,7 @@ async function startCall(kind: CallKind, conversationId: string) {
       creditsCharged: 0,
       practice: true as const,
       ringSeconds: 8,
-      message: contactCall ? "Contact call: free." : "Admin — free call.",
+      message: contactCall ? "Contact call: free." : freeCall && !me?.isAdmin ? "Free call. Ringing…" : "Admin — free call.",
     };
   }
 
@@ -2349,7 +2359,7 @@ function tickCallMinute(kind: CallKind, conversationId?: string) {
     return { ok: false as const, reason: "demo" as const, credits: getWallet().credits };
   }
   const me = getProfile();
-  if (me?.isAdmin || (conversationId && isContactConversation(conversationId))) {
+  if (me?.isAdmin || !isChatPaywallEnabled() || (conversationId && isContactConversation(conversationId))) {
     return { ok: true as const, creatorShareCredits: 0, creditsCharged: 0 };
   }
   const cost = callRates(kind).perMinute;

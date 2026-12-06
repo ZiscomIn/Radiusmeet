@@ -15,7 +15,7 @@ import {
   tickVideoMinute,
   type CallOutcome,
 } from "@/lib/local-api";
-import { ECONOMY } from "@/lib/economy";
+import { ECONOMY, isChatPaywallEnabled } from "@/lib/economy";
 import { isNativeApp } from "@/lib/billing";
 import {
   answerIncomingCall,
@@ -158,7 +158,7 @@ function Call() {
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [hasRemote, setHasRemote] = useState(false);
-  const connectFee = audioOnly ? ECONOMY.audioCallStartCredits : ECONOMY.videoCallStartCredits;
+  const connectFee = !isChatPaywallEnabled() ? 0 : audioOnly ? ECONOMY.audioCallStartCredits : ECONOMY.videoCallStartCredits;
   const freeSeconds = audioOnly ? ECONOMY.audioFreeSeconds : ECONOMY.videoFreeSeconds;
   /** Per-minute credits charged during this call (caller only). */
   const minuteCreditsRef = useRef(0);
@@ -575,7 +575,7 @@ function Call() {
             ) : null}
           </>
         ) : null}
-        {connected && !isCallee && talkSec < freeSeconds ? (
+        {connected && !isCallee && talkSec < freeSeconds && isChatPaywallEnabled() ? (
           <p className="mt-3 text-sm text-muted">
             First {freeSeconds}s free, then {audioOnly ? ECONOMY.audioCreditsPerMinute : ECONOMY.videoCreditsPerMinute} credits/min
           </p>

@@ -12,9 +12,7 @@ import {
   badgeForSpendUsd,
   canPairGenders,
   freeMessagesPerDayFor,
-  GIFT_3D_FREE_PER_DAY,
   isChatPaywallEnabled,
-  isGift3DId,
   isWomanSide,
   tokensToUsd,
   type MessageKind,
@@ -798,11 +796,8 @@ export function saveLocalProfile(
     w.hasPlan = true;
     w.credits = Math.max(w.credits, 99999);
     w.freeTexts = 9999;
-  } else if (profile.gender === "woman" && !w.womanBonusGranted) {
-    // Creator-side welcome pack (common freemium pattern)
-    w.credits += ECONOMY.womanWelcomeCredits;
-    w.womanBonusGranted = true;
   }
+  // Task 106: no extra welcome credits for women (same founding welcome as everyone).
   s.wallets[userId] = w;
   write(s);
   return profile;
@@ -1110,34 +1105,6 @@ export function freeSendsLeft(_conversationId?: string): number {
   const w = ensureWallet(s, id);
   if (w.hasPlan || s.profiles[id]?.isAdmin) return 9999;
   return Math.max(0, freeMessagesPerDay() - countMySendsToday("text"));
-}
-
-/** Women: free gifts left today (task 16). Men always pay for gifts, so 0. */
-export function freeGiftsLeftToday(): number {
-  const s = read();
-  const id = s.sessionUserId;
-  const p = id ? s.profiles[id] : null;
-  if (!p || p.gender !== "woman" || p.isAdmin) return 0;
-  // Paywall off: free 3D gifts have their own daily count (task 77), so leave them out here.
-  const used = isChatPaywallEnabled() ? countMySendsToday("gift") : countMySendsToday("gift") - countMy3DGiftsToday();
-  return Math.max(0, ECONOMY.womanFreeGiftsPerDay - used);
-}
-
-/** Task 77: 3D gifts I sent today (all chats, demo chats excluded). */
-export function countMy3DGiftsToday(now = new Date()): number {
-  const s = read();
-  const me = s.sessionUserId;
-  if (!me) return 0;
-  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isContactConv(s, c.id)).map((c) => c.id));
-  return s.messages.filter(
-    (m) => mine.has(m.conversationId) && m.sender === "me" && m.kind === "gift" && isGift3DId(m.payload) && sameLocalDay(m.createdAt, now),
-  ).length;
-}
-
-/** Task 77: free 3D gifts left today while the paywall is off (0 when it is on: they cost credits then). */
-export function free3DGiftsLeftToday(): number {
-  if (isChatPaywallEnabled()) return 0;
-  return Math.max(0, GIFT_3D_FREE_PER_DAY - countMy3DGiftsToday());
 }
 
 /** Whether the next peer reply should be free to read. */
@@ -1739,9 +1706,9 @@ export function unlockMessage(messageId: number):
     return { ok: true };
   }
 
-  // Paywall off: text messages unlock for free. Gifts / photos still require plan + credits.
+  // Task 106: paywall off: everything (text, gifts, photos) unlocks for free.
   const kind = msg.kind ?? "text";
-  if (kind === "system" || (kind === "text" && !isChatPaywallEnabled())) {
+  if (kind === "system" || !isChatPaywallEnabled()) {
     msg.locked = false;
     write(s);
     return { ok: true };

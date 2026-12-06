@@ -9,7 +9,7 @@ import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
 import { PeerProfileSheet } from "@/components/peer-profile-sheet";
 import { GameBoard, GameInviteCard, useTicTacToe } from "@/components/tictactoe";
-import { ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, isGift3DId } from "@/lib/economy";
+import { ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, gift3DPrice, isGift3DId } from "@/lib/economy";
 import { Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
 import {
@@ -177,8 +177,8 @@ function Thread() {
     mutationFn: (giftId: string) => sendGift({ data: { conversationId: id, giftId } }),
     onSuccess: async (res) => {
       if (!res.ok) {
-        if (res.reason === "limit") {
-          setGiftNote(res.message ?? "No free 3D gifts left today.");
+        if (res.reason === "tokens") {
+          setGiftNote(res.message ?? "Not enough tokens.");
           return;
         }
         onFail(res);
@@ -294,6 +294,15 @@ function Thread() {
         </div>
         </button>
         {showProfile ? <PeerProfileSheet conversationId={id} onClose={() => setShowProfile(false)} /> : null}
+        <Link
+          to="/wallet"
+          data-testid="chat-token-chip"
+          aria-label={`${data.wallet.credits} tokens, open wallet`}
+          className="shrink-0 rounded-full border border-gold/60 bg-gold/15 px-2.5 py-1 text-xs font-semibold text-fg"
+        >
+          <span aria-hidden>🪙 </span>
+          {data.wallet.credits}
+        </Link>
         <SafetyMenu conversationId={id} peerName={data.peer.name} context="chat" />
         {data.wallet.demo ? null : (
         <>
@@ -461,26 +470,19 @@ function Thread() {
                 type="button"
                 data-testid={`gift3d-pick-${g.id}`}
                 className="flex flex-col items-center gap-1 rounded-2xl border border-border bg-surface p-1 text-[11px] disabled:opacity-50"
-                disabled={gift.isPending || (!data.wallet.chat_paywall && data.wallet.free_3d_gifts_left <= 0)}
+                disabled={gift.isPending}
                 onClick={() => gift.mutate(g.id)}
               >
                 <span className="grid h-14 w-14 place-items-center overflow-hidden rounded-xl bg-gradient-to-b from-primary/25 to-gold/20 ring-1 ring-white/10">
                   <img src={gift3dThumbUrl(g.id)} alt="" className="h-12 w-12 rounded-lg object-cover" loading="lazy" />
                 </span>
                 <span className="leading-tight">{g.label}</span>
-                <span className="text-muted">
-                  {!data.wallet.chat_paywall ? "free" : data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
+                <span className="text-muted" data-testid={`gift3d-price-${g.id}`}>
+                  {data.wallet.free_3d_gifts ? "free" : `${gift3DPrice(g.id)} token${gift3DPrice(g.id) === 1 ? "" : "s"}`}
                 </span>
               </button>
             ))}
           </div>
-          {!data.wallet.chat_paywall && !data.wallet.contact ? (
-            <p className="w-full text-xs text-muted" data-testid="gift3d-left">
-              {data.wallet.free_3d_gifts_left > 0
-                ? `${data.wallet.free_3d_gifts_left} of ${data.wallet.free_3d_gifts_per_day} free 3D gifts left today`
-                : `You've sent your ${data.wallet.free_3d_gifts_per_day} free 3D gifts for today. More tomorrow!`}
-            </p>
-          ) : null}
           {giftNote ? <p className="w-full text-xs text-gold" data-testid="gift3d-note">{giftNote}</p> : null}
           {data.wallet.demo ? null : (
           <div className="chip-scroll flex w-full gap-2 overflow-x-auto pb-1 pr-6" data-testid="gift-legacy-row">
@@ -492,7 +494,7 @@ function Thread() {
               disabled={gift.isPending}
               onClick={() => gift.mutate(g.id)}
             >
-              {g.emoji} {g.label} · {data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
+              {g.emoji} {g.label} · {data.wallet.free_gifts ? "free" : `${costs.sendGift} tokens`}
             </button>
           ))}
           </div>
@@ -618,6 +620,10 @@ function Thread() {
       ) : data.wallet.demo ? (
         <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
           Demo profile: chatting and 3D gifts are free. Calls are only for real members.
+        </p>
+      ) : !data.wallet.chat_paywall ? (
+        <p data-testid="free-calls-note" className="pb-2 text-[10px] text-muted">
+          Messages, calls and regular gifts are free for now. 3D gifts cost tokens.
         </p>
       ) : (
       <p className="pb-2 text-[10px] text-muted">

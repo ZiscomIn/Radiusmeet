@@ -227,7 +227,7 @@ const suites = {
   },
 
   // Task 16: free messages reset daily (women 50 / men 10, all chats together) with the paywall ON;
-  // unlimited with it OFF. Gifts: men always pay; women get womanFreeGiftsPerDay free ones a day.
+  // unlimited with it OFF. Gifts (task 106): free with the paywall OFF, everyone pays with it ON.
   async dailyfree(page) {
     const run = async (email, gender) => {
       await freshUser(page, { email, gender });
@@ -259,11 +259,10 @@ const suites = {
         const gid = economy.GIFT_PRESETS[0].id;
         const credits0 = store.getWallet().credits;
         out.gifts = [];
-        for (let i = 0; i < E.womanFreeGiftsPerDay + 1; i++) {
+        for (let i = 0; i < 2; i++) {
           out.gifts.push(await api.sendGift({ data: { conversationId: convs[2], giftId: gid } }));
         }
         out.giftSpent = credits0 - store.getWallet().credits;
-        out.freeGiftsLeft = store.freeGiftsLeftToday();
         return out;
       });
     };
@@ -271,13 +270,9 @@ const suites = {
     // Paywall OFF (default): no daily cap.
     const offMan = await run("dfOffM@t.io", "man");
     if (!E.flag) assert(!offMan.paywall && offMan.over.ok && offMan.leftAfter >= 9999, "paywall off: messages must stay unlimited");
-    assert(offMan.gifts.every((g) => !g.ok && g.reason === "paywall"), "men with 0 credits must pay for every gift");
+    if (!E.flag) assert(offMan.gifts.every((g) => g.ok && g.free) && offMan.giftSpent === 0, "paywall off: regular gifts must be free");
     const offWoman = await run("dfOffW@t.io", "woman");
-    const fg = E.womanFreeGiftsPerDay;
-    assert(offWoman.gifts.slice(0, fg).every((g) => g.ok && g.free), `women: first ${fg} gifts a day should be free`);
-    assert(offWoman.gifts[fg].ok && !offWoman.gifts[fg].free, "women: gifts past the free count should be paid");
-    assert(offWoman.giftSpent === E.sendGiftCredits, `women: only the extra gift should cost (spent ${offWoman.giftSpent})`);
-    assert(offWoman.freeGiftsLeft === 0, "women: free gifts left should be 0");
+    if (!E.flag) assert(offWoman.gifts.every((g) => g.ok && g.free) && offWoman.giftSpent === 0, "paywall off: regular gifts free for women too");
 
     // Paywall ON
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
@@ -294,6 +289,9 @@ const suites = {
         assert(r.chatWallet.free_sends_left === 0 && r.chatWallet.free_sends_per_day === want, `${gender}: other chats should share the same daily count`);
         if (gender === "man") assert(!r.over.ok && r.over.reason === "paywall", "man with 0 credits should hit the paywall after the daily quota");
         assert(r.leftNextDay === want && r.nextDay.ok, `${gender}: free messages should reset the next day (left ${r.leftNextDay})`);
+        // Task 106: no free gifts for women any more; with the paywall on every regular gift is paid.
+        assert(r.gifts.every((g) => (g.ok && !g.free) || (!g.ok && g.reason === "tokens")), `${gender}: paywall on: gifts must be paid`);
+        assert(r.giftSpent === r.gifts.filter((g) => g.ok).length * E.sendGiftCredits, `${gender}: gift spend wrong (${r.giftSpent})`);
       }
     } finally {
       await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
@@ -1526,75 +1524,114 @@ const suites = {
     if (!off.flag) assert(!on.offAgain, "removing override should turn paywall off again");
   },
 
+  // Task 106: regular gifts are free while the paywall is off; with it on they cost sendGiftCredits.
   async gifts(page) {
     await freshUser(page, { email: "gift@t.io" });
     const { conversationId } = await openMemberChat(page, "gift");
-    const r = await inApp(
-      page,
-      async ({ api, store, economy, arg }) => {
-        const gid = economy.GIFT_PRESETS[0].id;
-        const broke = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
-        store.addCredits(20);
-        const before = store.getWallet().credits;
-        const ok = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
-        const after = store.getWallet().credits;
-        const unknown = await api.sendGift({ data: { conversationId: arg, giftId: "nope" } });
-        return { broke, ok, spent: before - after, cost: economy.ECONOMY.sendGiftCredits, unknown };
-      },
-      conversationId,
-    );
-    assert(!r.broke.ok && r.broke.reason === "paywall", "gift with 0 credits should hit paywall");
-    assert(r.ok.ok && r.spent === r.cost, `gift should cost ${r.cost}, spent ${r.spent}`);
-    assert(!r.unknown.ok, "unknown gift accepted");
+    const off = await inApp(page, async ({ api, store, economy, arg }) => {
+      const c0 = store.getWallet().credits;
+      const g = await api.sendGift({ data: { conversationId: arg, giftId: economy.GIFT_PRESETS[0].id } });
+      return { g, spent: c0 - store.getWallet().credits, flag: economy.CHAT_PAYWALL_ENABLED };
+    }, conversationId);
+    if (!off.flag) assert(off.g.ok && off.g.free && off.spent === 0, "paywall off: regular gift must be free");
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    try {
+      const r = await inApp(
+        page,
+        async ({ api, store, economy, arg }) => {
+          const gid = economy.GIFT_PRESETS[0].id;
+          store.addCredits(-store.getWallet().credits);
+          const broke = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
+          store.addCredits(20);
+          const before = store.getWallet().credits;
+          const ok = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
+          const after = store.getWallet().credits;
+          const unknown = await api.sendGift({ data: { conversationId: arg, giftId: "nope" } });
+          return { broke, ok, spent: before - after, cost: economy.ECONOMY.sendGiftCredits, unknown };
+        },
+        conversationId,
+      );
+      assert(!r.broke.ok && r.broke.reason === "tokens" && /Not enough tokens/.test(r.broke.message), "gift with 0 credits should say Not enough tokens");
+      assert(r.ok.ok && r.spent === r.cost, `gift should cost ${r.cost}, spent ${r.spent}`);
+      assert(!r.unknown.ok, "unknown gift accepted");
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    }
   },
 
-  // Task 77 step B: four 3D gifts in chat. Paywall OFF: free, 5 a day, clear message after;
-  // paywall ON: they cost like other gifts. Picker thumbnails, chat history entry, 3D popup.
+  // Task 77 step B + task 106: four 3D gifts in chat. They always cost tokens (rose + balloon 1,
+  // ring + crown 2), paywall on or off; "Not enough tokens" when short. Picker, history, 3D popup.
   async gifts3d(page) {
     await freshUser(page, { email: "g3d@t.io", gender: "woman" });
     const { conversationId } = await openMemberChat(page, "g3d");
     const r = await inApp(page, async ({ api, store, economy, arg }) => {
       const ids = economy.GIFT_3D_PRESETS.map((g) => g.id);
-      const c0 = store.getWallet().credits;
+      store.addCredits(-store.getWallet().credits);
+      const broke = await api.sendGift({ data: { conversationId: arg, giftId: "rose-bouquet" } });
+      store.addCredits(6);
       const sends = [];
-      for (let i = 0; i < 6; i++) sends.push(await api.sendGift({ data: { conversationId: arg, giftId: ids[i % 4] } }));
+      const spent = [];
+      for (const id of ids) {
+        const b = store.getWallet().credits;
+        sends.push(await api.sendGift({ data: { conversationId: arg, giftId: id } }));
+        spent.push(b - store.getWallet().credits);
+      }
+      const short = await api.sendGift({ data: { conversationId: arg, giftId: "royal-crown" } });
       const chat = await api.getChat({ data: { conversationId: arg } });
-      return { ids, sends, credits: c0 - store.getWallet().credits, w: chat.wallet,
+      return { ids, broke, sends, spent, short, left: store.getWallet().credits, w: chat.wallet,
         hist: chat.messages.filter((m) => m.kind === "gift").map((m) => m.payload) };
     }, conversationId);
     assert(r.ids.join() === "rose-bouquet,heart-balloon,diamond-ring,royal-crown", "the four 3D gifts");
-    assert(r.sends.slice(0, 5).every((x) => x.ok && x.free), "paywall off: first 5 3D gifts should be free");
-    assert(!r.sends[5].ok && r.sends[5].reason === "limit" && /5 free 3D gifts/.test(r.sends[5].message), "6th 3D gift should hit the daily limit with a clear message");
-    assert(r.credits === 0 && r.w.free_3d_gifts_left === 0, "3D gifts must not cost credits / left should be 0");
-    assert(r.w.free_gifts_left === (await inApp(page, async ({ economy }) => economy.ECONOMY.womanFreeGiftsPerDay)), "3D gifts must not use up the women's daily free gifts");
-    assert(r.hist.length === 5 && r.hist[0] === "rose-bouquet", "3D gifts should be in the chat history");
+    assert(!r.broke.ok && r.broke.reason === "tokens" && /Not enough tokens/.test(r.broke.message), "3D gift with 0 tokens should say Not enough tokens");
+    assert(r.sends.every((x) => x.ok && !x.free) && r.spent.join() === "1,1,2,2", `3D gift prices wrong: ${r.spent.join()}`);
+    assert(!r.short.ok && r.short.reason === "tokens" && r.left === 0, "short of tokens should refuse the gift");
+    assert(r.w.free_3d_gifts === false, "3D gifts must not be free in a member chat");
+    assert(r.hist.length === 4 && r.hist[0] === "rose-bouquet", "3D gifts should be in the chat history");
 
-    // Paywall ON: man with 0 credits pays, with credits it costs sendGiftCredits.
+    // Paywall ON: same per-gift price.
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     try {
       await freshUser(page, { email: "g3dOn@t.io" });
       const c2 = (await openMemberChat(page, "g3don")).conversationId;
       const on = await inApp(page, async ({ api, store, economy, arg }) => {
-        const broke = await api.sendGift({ data: { conversationId: arg, giftId: "royal-crown" } });
         store.addCredits(20);
         const b = store.getWallet().credits;
         const paid = await api.sendGift({ data: { conversationId: arg, giftId: "royal-crown" } });
-        return { broke, paid, spent: b - store.getWallet().credits, cost: economy.ECONOMY.sendGiftCredits };
+        return { paid, spent: b - store.getWallet().credits, cost: economy.GIFT_3D_PRICES["royal-crown"] };
       }, c2);
-      assert(!on.broke.ok && on.broke.reason === "paywall", "paywall on: 3D gift with 0 credits should hit the paywall");
       assert(on.paid.ok && on.spent === on.cost, `paywall on: 3D gift should cost ${on.cost}, spent ${on.spent}`);
     } finally {
       await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
     }
 
+    // UI: "Not enough tokens" note with 0 tokens, prices on the picker, token chip in the header.
+    await freshUser(page, { email: "g3dBroke@t.io", gender: "woman" }); // no daily reward for women
+    const c4 = (await openMemberChat(page, "g3dbroke")).conversationId;
+    await inApp(page, async ({ store }) => store.addCredits(-store.getWallet().credits));
+    await page.goto(`${BASE}/chats/${c4}`);
+    await page.getByTestId("chat-token-chip").waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await inApp(page, async ({ store }) => store.addCredits(-store.getWallet().credits)); // founding credits etc.
+    await page.reload();
+    await page.getByTestId("chat-token-chip").waitFor({ timeout: 15000 });
+    await page.waitForTimeout(500);
+    { const chip = (await page.getByTestId("chat-token-chip").innerText()).trim(); const w = await inApp(page, async ({ store }) => store.getWallet().credits); assert(w === 0 && chip.endsWith(" 0"), `token chip should show 0: chip "${chip}", wallet ${w}`); }
+    await page.getByRole("button", { name: "🎁" }).click();
+    await page.getByTestId("gift3d-picker").waitFor({ timeout: 15000 });
+    assert((await page.getByTestId("gift3d-price-rose-bouquet").innerText()) === "1 token", "rose price label");
+    assert((await page.getByTestId("gift3d-price-royal-crown").innerText()) === "2 tokens", "crown price label");
+    await page.getByTestId("gift3d-pick-rose-bouquet").click();
+    await page.getByTestId("gift3d-note").getByText(/Not enough tokens/).waitFor({ timeout: 10000 });
+    assert(/\/chats\//.test(page.url()), "Not enough tokens must not jump to the wallet");
+
     // UI: picker with 4 thumbnails, send one, history entry + popup; incoming gift pops up.
     await freshUser(page, { email: "g3dUi@t.io" });
     const c3 = (await openMemberChat(page, "g3dui")).conversationId;
+    await inApp(page, async ({ store }) => store.addCredits(10));
     await page.goto(`${BASE}/chats/${c3}`);
     await page.getByRole("button", { name: "🎁" }).click();
     await page.getByTestId("gift3d-picker").waitFor({ timeout: 15000 });
     assert((await page.locator('[data-testid^="gift3d-pick-"] img').count()) === 4, "picker should show 4 3D gift thumbnails");
-    assert(/5 of 5 free 3D gifts left today/.test(await page.getByTestId("gift3d-left").innerText()), "picker should show free gifts left");
     await page.getByTestId("gift3d-pick-diamond-ring").click();
     await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
     await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
@@ -1638,6 +1675,18 @@ const suites = {
   async video(page) {
     await freshUser(page, { email: "video@t.io" });
     const { conversationId } = await openMemberChat(page, "video");
+    // Task 106: while the paywall is off calls are free (no connect fee, no per-minute charge).
+    const free = await inApp(page, async ({ api, store, economy, arg }) => {
+      const c0 = store.getWallet().credits;
+      const start = await api.startVideo({ data: { conversationId: arg } });
+      const tick = await api.tickVideoMinute(arg);
+      await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 3, creditsUsed: 0, outcome: "cancelled" } });
+      return { start, tick, spent: c0 - store.getWallet().credits, flag: economy.CHAT_PAYWALL_ENABLED };
+    }, conversationId);
+    if (!free.flag) assert(free.start.ok && free.start.creditsCharged === 0 && free.tick.ok && free.tick.creditsCharged === 0 && free.spent === 0, "paywall off: video calls must be free");
+    // The paid checks below run with the paywall switched on.
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    try {
     const r = await inApp(
       page,
       async ({ api, store, economy, arg }) => {
@@ -1701,12 +1750,27 @@ const suites = {
       const c = await api.getChat({ data: { conversationId: arg } });
       return c.messages.filter((m) => /Cancelled|No answer/.test(m.body)).map((m) => m.body);
     }, conversationId);
-    assert(last.length === 4 && /^📹 Cancelled with /.test(last[3]), "UI Cancel should post 'Cancelled': " + last.join(" | "));
+    assert(last.length === 5 && /^📹 Cancelled with /.test(last[4]), "UI Cancel should post 'Cancelled': " + last.join(" | "));
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    }
   },
 
   async audio(page) {
     await freshUser(page, { email: "audio@t.io" });
     const { conversationId } = await openMemberChat(page, "audio");
+    // Task 106: while the paywall is off calls are free (no connect fee, no per-minute charge).
+    const free = await inApp(page, async ({ api, store, economy, arg }) => {
+      const c0 = store.getWallet().credits;
+      const start = await api.startAudio({ data: { conversationId: arg } });
+      const tick = await api.tickAudioMinute(arg);
+      await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 3, creditsUsed: 0, outcome: "cancelled", kind: "audio" } });
+      return { start, tick, spent: c0 - store.getWallet().credits, flag: economy.CHAT_PAYWALL_ENABLED };
+    }, conversationId);
+    if (!free.flag) assert(free.start.ok && free.start.creditsCharged === 0 && free.tick.ok && free.tick.creditsCharged === 0 && free.spent === 0, "paywall off: audio calls must be free");
+    // The paid checks below run with the paywall switched on.
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    try {
     const r = await inApp(
       page,
       async ({ api, store, economy, arg }) => {
@@ -1756,6 +1820,9 @@ const suites = {
     await page.getByRole("button", { name: "Cancel" }).click();
     await page.waitForURL(/\/chats\//, { timeout: 15000 });
     await page.getByText(/📞 Cancelled/).first().waitFor({ timeout: 10000 });
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    }
   },
 
   async webrtc(page) {
@@ -2049,7 +2116,7 @@ const suites = {
       const after = JSON.parse(localStorage.getItem(KEY)).withdrawRequests[0];
       return { welcome, early, under, noMethod, badUpi, ok, dup, req, tooSoon, moved, after, E: economy.ECONOMY, B };
     });
-    assert(r.welcome === r.E.womanWelcomeCredits, "woman welcome credits not granted");
+    assert(r.welcome === 0 && r.E.womanWelcomeCredits === undefined, "task 106: women get no extra welcome credits: " + r.welcome);
     assert(!r.early.ok, "withdraw with no earnings should fail");
     assert(!r.under.ok && /Minimum withdraw is \$20/.test(r.under.message), "withdraw under $20 should fail: " + r.under.message);
     assert(!r.noMethod.ok && /Choose how you want to be paid/.test(r.noMethod.message), "withdraw without payout method should fail");
@@ -2411,7 +2478,7 @@ const suites = {
     });
     assert(a.n === 1, `first member should be #1, got ${a.n}`);
     assert(a.welcome && a.welcome.city === "Testville" && a.welcome.credits === E.foundingMemberCredits, `welcome wrong: ${JSON.stringify(a.welcome)}`);
-    assert(a.credits === E.womanWelcomeCredits + E.foundingMemberCredits, `founding credits wrong / given twice: ${a.credits}`);
+    assert(a.credits === E.foundingMemberCredits, `founding credits wrong / given twice: ${a.credits}`);
     assert(a.again, "welcome should stay until it's dismissed");
     assert(a.afterDismiss === null, "welcome should show only once");
     assert(a.afterEdit === 1, "profile edit lost the founding place");
@@ -2435,7 +2502,7 @@ const suites = {
       const m = await api.getMe();
       return { n: m.profile.founding_member, welcome: m.founding_welcome, credits: m.wallet.credits };
     });
-    assert(late.n == null && late.welcome == null && late.credits === E.womanWelcomeCredits, `member past the limit got founding perks: ${JSON.stringify(late)}`);
+    assert(late.n == null && late.welcome == null && late.credits === 0, `member past the limit got founding perks: ${JSON.stringify(late)}`);
 
     // UI: welcome on Discover (once), badge on the profile next to the spender badge.
     await page.evaluate(() => {
