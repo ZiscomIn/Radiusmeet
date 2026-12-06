@@ -218,7 +218,7 @@ function MeetChats({
           ? `${wallet.credits} credits`
           : isChatPaywallEnabled()
             ? "Free tier: limited chats & messages. Buy Starter for full access."
-            : "Text chat is free · gifts & calls use credits"}
+            : "10 messages a day free · low early prices for the rest"}
       </p>
       <ul className="mt-4 space-y-2">
         {rows.length === 0 && !loading ? (

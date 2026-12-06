@@ -239,7 +239,10 @@ const suites = {
           const peerId = `df-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
           convs.push((await api.openChat({ data: { peerId, peerKind: "user" } })).conversationId);
         }
-        const out = { limit, paywall: economy.isChatPaywallEnabled() };
+        // Task 107: the welcome bonus is given on the first getMe after sign-up.
+        await api.getMe();
+        const w0 = store.getWallet();
+        const out = { limit, paywall: economy.isChatPaywallEnabled(), bonus0: w0.bonusCredits, me: (await api.getMe()).wallet };
         let ok = 0;
         for (let i = 0; i < limit; i++) {
           if ((await api.sendMessage({ data: { conversationId: convs[i % convs.length], body: "d" + i } })).ok) ok++;
@@ -267,35 +270,34 @@ const suites = {
       });
     };
     const E = await inApp(page, async ({ economy }) => ({ ...economy.ECONOMY, flag: economy.CHAT_PAYWALL_ENABLED }));
-    // Paywall OFF (default): no daily cap.
-    const offMan = await run("dfOffM@t.io", "man");
-    if (!E.flag) assert(!offMan.paywall && offMan.over.ok && offMan.leftAfter >= 9999, "paywall off: messages must stay unlimited");
-    if (!E.flag) assert(offMan.gifts.every((g) => g.ok && g.free) && offMan.giftSpent === 0, "paywall off: regular gifts must be free");
-    const offWoman = await run("dfOffW@t.io", "woman");
-    if (!E.flag) assert(offWoman.gifts.every((g) => g.ok && g.free) && offWoman.giftSpent === 0, "paywall off: regular gifts free for women too");
-
-    // Paywall ON
-    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
-    try {
-      for (const [email, gender, want] of [
-        ["dfOnM@t.io", "man", E.freeMessagesPerDayMen],
-        ["dfOnW@t.io", "woman", E.freeMessagesPerDayWomen],
-      ]) {
-        const r = await run(email, gender);
-        assert(r.paywall, "override should turn the paywall on");
-        assert(r.limit === want, `${gender}: ${want} free messages a day expected, got ${r.limit}`);
-        assert(r.ok === want, `${gender}: all ${want} free messages should send (sent ${r.ok})`);
-        assert(r.leftAfter === 0, `${gender}: free messages left should be 0 after the daily quota`);
-        assert(r.chatWallet.free_sends_left === 0 && r.chatWallet.free_sends_per_day === want, `${gender}: other chats should share the same daily count`);
-        if (gender === "man") assert(!r.over.ok && r.over.reason === "paywall", "man with 0 credits should hit the paywall after the daily quota");
-        assert(r.leftNextDay === want && r.nextDay.ok, `${gender}: free messages should reset the next day (left ${r.leftNextDay})`);
-        // Task 106: no free gifts for women any more; with the paywall on every regular gift is paid.
-        assert(r.gifts.every((g) => (g.ok && !g.free) || (!g.ok && g.reason === "tokens")), `${gender}: paywall on: gifts must be paid`);
-        assert(r.giftSpent === r.gifts.filter((g) => g.ok).length * E.sendGiftCredits, `${gender}: gift spend wrong (${r.giftSpent})`);
-      }
-    } finally {
-      await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    assert(!E.flag, "the chat paywall switch must stay OFF by default");
+    // Task 107: low early prices, always on: 10 free messages a day for everyone, then 1 token each;
+    // regular gifts 1 token. New accounts start with the 500 welcome bonus tokens.
+    for (const [email, gender] of [["dfM@t.io", "man"], ["dfW@t.io", "woman"]]) {
+      const r = await run(email, gender);
+      const want = E.freeMessagesPerDayMen;
+      assert(r.limit === want && E.freeMessagesPerDayWomen === want, `${gender}: ${want} free messages a day expected, got ${r.limit}`);
+      assert(r.ok === want, `${gender}: all ${want} free messages should send (sent ${r.ok})`);
+      assert(r.bonus0 === E.welcomeBonusCredits && r.me.bonus_credits === E.welcomeBonusCredits, `${gender}: ${E.welcomeBonusCredits} welcome bonus tokens expected (got ${r.bonus0})`);
+      assert(r.leftAfter === 0, `${gender}: free messages left should be 0 after the daily quota`);
+      assert(r.over.ok, `${gender}: message after the quota should be paid from the welcome bonus`);
+      assert(r.chatWallet.free_sends_left === 0 && r.chatWallet.free_sends_per_day === want, `${gender}: other chats should share the same daily count`);
+      assert(r.leftNextDay === want && r.nextDay.ok, `${gender}: free messages should reset the next day (left ${r.leftNextDay})`);
+      assert(r.gifts.every((g) => g.ok && !g.free), `${gender}: regular gifts must be paid`);
+      assert(r.giftSpent === 2 * E.sendGiftCredits && E.sendGiftCredits === 1, `${gender}: gift spend wrong (${r.giftSpent})`);
     }
+    // With 0 tokens a message after the quota hits the paywall.
+    await freshUser(page, { email: "dfZero@t.io", gender: "man" });
+    const zero = await inApp(page, async ({ api, store }) => {
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      const w = raw.wallets[store.getSessionUserId()];
+      w.credits = 0; w.bonusCredits = 0;
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      const { conversationId } = await api.openChat({ data: { peerId: `dfz-${Date.now()}`, peerKind: "user" } });
+      for (let i = 0; i < store.freeMessagesPerDay(); i++) await api.sendMessage({ data: { conversationId, body: "z" + i } });
+      return api.sendMessage({ data: { conversationId, body: "over" } });
+    });
+    assert(!zero.ok && zero.reason === "paywall", "0 tokens: message after the daily quota should hit the paywall");
   },
 
   // BUG-037: the wallet is mirrored to Firestore (here an in-memory server in the test process,
@@ -1434,14 +1436,15 @@ const suites = {
       return {
         flag: economy.CHAT_PAYWALL_ENABLED, enabled: economy.isChatPaywallEnabled(), allOk,
         spent: before - store.getWallet().credits, locked: chat.messages.filter((m) => m.locked).length,
-        canOpen: store.canOpenNewChat().ok, sendsLeft: store.freeSendsLeft(c),
+        canOpen: store.canOpenNewChat().ok, sendsLeft: store.freeSendsLeft(c), perDay: store.freeMessagesPerDay(),
       };
     });
     if (!off.flag) {
       assert(!off.enabled, "paywall should be off by default");
       assert(off.allOk && off.spent === 0, "texts should be free with paywall off");
       assert(off.locked === 0, "peer replies should not be locked with paywall off");
-      assert(off.canOpen && off.sendsLeft >= 9999, "chat limits should be off with paywall off");
+      // Task 107: demo chats are free and don't use the daily free messages; no chat-count limit.
+      assert(off.canOpen && off.sendsLeft === off.perDay, "no chat limit with paywall off; demo texts don't use the daily free count");
     }
 
     // Paywall ON (runtime override, same code path as CHAT_PAYWALL_ENABLED = true).
@@ -1528,12 +1531,17 @@ const suites = {
   async gifts(page) {
     await freshUser(page, { email: "gift@t.io" });
     const { conversationId } = await openMemberChat(page, "gift");
+    // Task 107: regular gifts cost ECONOMY.sendGiftCredits (1) with the paywall off too.
     const off = await inApp(page, async ({ api, store, economy, arg }) => {
+      store.addCredits(5);
       const c0 = store.getWallet().credits;
       const g = await api.sendGift({ data: { conversationId: arg, giftId: economy.GIFT_PRESETS[0].id } });
-      return { g, spent: c0 - store.getWallet().credits, flag: economy.CHAT_PAYWALL_ENABLED };
+      return { g, spent: c0 - store.getWallet().credits, cost: economy.ECONOMY.sendGiftCredits };
     }, conversationId);
-    if (!off.flag) assert(off.g.ok && off.g.free && off.spent === 0, "paywall off: regular gift must be free");
+    assert(off.g.ok && !off.g.free && off.spent === off.cost && off.cost === 1, `paywall off: regular gift must cost 1 (spent ${off.spent})`);
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    await page.getByTestId("price-note").waitFor({ timeout: 15000 });
+    assert(/Early prices, will change when token packs launch/.test(await page.getByTestId("price-note").innerText()), "chat early-prices note missing");
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     try {
       const r = await inApp(
@@ -1677,19 +1685,24 @@ const suites = {
     const { conversationId } = await openMemberChat(page, "video");
     // Task 106: while the paywall is off calls are free (no connect fee, no per-minute charge).
     const free = await inApp(page, async ({ api, store, economy, arg }) => {
+      // Task 107: no connect fee, per-minute price with the paywall off; need a minute's tokens.
+      const broke0 = await api.startVideo({ data: { conversationId: arg } });
+      store.addCredits(10);
       const c0 = store.getWallet().credits;
       const start = await api.startVideo({ data: { conversationId: arg } });
       const tick = await api.tickVideoMinute(arg);
       await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 3, creditsUsed: 0, outcome: "cancelled" } });
-      return { start, tick, spent: c0 - store.getWallet().credits, flag: economy.CHAT_PAYWALL_ENABLED };
+      return { broke0, start, tick, spent: c0 - store.getWallet().credits, E: economy.ECONOMY };
     }, conversationId);
-    if (!free.flag) assert(free.start.ok && free.start.creditsCharged === 0 && free.tick.ok && free.tick.creditsCharged === 0 && free.spent === 0, "paywall off: video calls must be free");
+    assert(!free.broke0.ok && free.broke0.reason === "paywall", "video with 0 tokens should hit the paywall");
+    assert(free.start.ok && free.start.creditsCharged === 0 && free.tick.ok && free.tick.creditsCharged === 2 && free.spent === 2 && free.E.videoCreditsPerMinute === 2, `video: no connect fee, 2 tokens/min (spent ${free.spent})`);
     // The paid checks below run with the paywall switched on.
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     try {
     const r = await inApp(
       page,
       async ({ api, store, economy, arg }) => {
+        store.addCredits(-store.getWallet().credits);
         const broke = await api.startVideo({ data: { conversationId: arg } });
         store.addCredits(40);
         const b = store.getWallet().credits;
@@ -1717,7 +1730,7 @@ const suites = {
     assert(r.start.ok && r.startCost === r.E.videoCallStartCredits, "video connect fee wrong");
     assert(r.tick.ok && r.tickCost === r.E.videoCreditsPerMinute, "per-minute video charge wrong");
     assert(/1 min 15 sec/.test(r.end.body), "call summary message wrong: " + r.end.body);
-    assert(r.noAnsNet === 0 && /No answer/.test(r.noAns.body) && /refunded/.test(r.noAns.body), "no-answer call should refund connect fee: " + r.noAns.body);
+    assert(r.noAnsNet === 0 && /No answer/.test(r.noAns.body) && (r.E.videoCallStartCredits === 0 || /refunded/.test(r.noAns.body)), "no-answer call should refund connect fee: " + r.noAns.body);
     assert(r.doubleRefund === 0, "connect fee refunded twice");
     assert(r.cancelNet === r.E.videoCallStartCredits && /^📹 Cancelled/.test(r.cancel.body), "cancelled call should keep fee and say Cancelled: " + r.cancel.body);
 
@@ -1761,19 +1774,24 @@ const suites = {
     const { conversationId } = await openMemberChat(page, "audio");
     // Task 106: while the paywall is off calls are free (no connect fee, no per-minute charge).
     const free = await inApp(page, async ({ api, store, economy, arg }) => {
+      // Task 107: no connect fee, per-minute price with the paywall off; need a minute's tokens.
+      const broke0 = await api.startAudio({ data: { conversationId: arg } });
+      store.addCredits(10);
       const c0 = store.getWallet().credits;
       const start = await api.startAudio({ data: { conversationId: arg } });
       const tick = await api.tickAudioMinute(arg);
       await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 3, creditsUsed: 0, outcome: "cancelled", kind: "audio" } });
-      return { start, tick, spent: c0 - store.getWallet().credits, flag: economy.CHAT_PAYWALL_ENABLED };
+      return { broke0, start, tick, spent: c0 - store.getWallet().credits, E: economy.ECONOMY };
     }, conversationId);
-    if (!free.flag) assert(free.start.ok && free.start.creditsCharged === 0 && free.tick.ok && free.tick.creditsCharged === 0 && free.spent === 0, "paywall off: audio calls must be free");
+    assert(!free.broke0.ok && free.broke0.reason === "paywall", "voice call with 0 tokens should hit the paywall");
+    assert(free.start.ok && free.start.creditsCharged === 0 && free.tick.ok && free.tick.creditsCharged === 1 && free.spent === 1 && free.E.audioCreditsPerMinute === 1, `voice: no connect fee, 1 token/min (spent ${free.spent})`);
     // The paid checks below run with the paywall switched on.
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     try {
     const r = await inApp(
       page,
       async ({ api, store, economy, arg }) => {
+        store.addCredits(-store.getWallet().credits);
         const broke = await api.startAudio({ data: { conversationId: arg } });
         store.addCredits(40);
         const b = store.getWallet().credits;
@@ -1794,12 +1812,12 @@ const suites = {
       },
       conversationId,
     );
-    assert(r.E.audioCallStartCredits > 0 && r.E.audioCreditsPerMinute > 0, "voice calls must be paid");
+    assert(r.E.audioCreditsPerMinute > 0, "voice calls must be paid");
     assert(!r.broke.ok && r.broke.reason === "paywall", "voice call with 0 credits should hit paywall");
     assert(r.start.ok && r.start.kind === "audio" && r.startCost === r.E.audioCallStartCredits, "voice connect fee wrong");
     assert(r.tick.ok && r.tickCost === r.E.audioCreditsPerMinute, "per-minute voice charge wrong");
     assert(/^📞 Voice call ended/.test(r.end.body) && /1 min 05 sec/.test(r.end.body), "voice summary wrong: " + r.end.body);
-    assert(r.noAnsNet === 0 && /refunded/.test(r.noAns.body), "voice no-answer should refund: " + r.noAns.body);
+    assert(r.noAnsNet === 0 && (r.E.audioCallStartCredits === 0 || /refunded/.test(r.noAns.body)), "voice no-answer should refund: " + r.noAns.body);
     assert(r.cancelNet === r.E.audioCallStartCredits && /^📞 Cancelled/.test(r.cancel.body), "voice cancel should keep fee: " + r.cancel.body);
 
     // UI: Voice button in chat charges the fee and opens a mic-only call screen.
@@ -1914,6 +1932,8 @@ const suites = {
     // Packs are hidden while the paywall is off (task 74 batch); the paywall override shows them.
     await page.goto(`${BASE}/wallet`);
     await page.getByTestId("packs-hidden").waitFor();
+    // Task 107: early-prices note in the wallet.
+    assert(/Early prices, will change when token packs launch/.test(await page.getByTestId("early-prices-note").innerText()), "wallet early-prices note missing");
     assert((await page.getByRole("button", { name: /^[$₹]\d/ }).count()) === 0, "credit packs shown while the paywall is off");
     await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
     // UI: wallet sandbox checkout
@@ -2126,6 +2146,29 @@ const suites = {
     assert(r.req.payout?.method === "upi" && r.req.amountUsd >= r.B.withdrawMinUsd, "withdraw request missing payout/amount");
     assert(r.tooSoon === 0, "auto-approve fired before 7 days");
     assert(r.moved === 1 && r.after.status === "approved" && r.after.autoApproved, "7-day auto-approve did not approve matching records");
+
+    // Task 107: welcome bonus tokens are spent first and never count toward her earnings.
+    const herId = await freshUser(page, { email: "bonusW@t.io", gender: "woman" });
+    await freshUser(page, { email: "bonusM@t.io", gender: "man" });
+    const b = await inApp(page, async ({ api, store, economy, arg }) => {
+      await api.getMe();
+      const w0 = store.getWallet();
+      const { conversationId } = await api.openChat({ data: { peerId: arg, peerKind: "user" } });
+      const gid = economy.GIFT_PRESETS[0].id;
+      const g1 = await api.sendGift({ data: { conversationId, giftId: gid } });
+      const e1 = store.listSpendLedger()[0];
+      const w1 = store.getWallet();
+      // Bonus used up: the next spend is paid and earns her share.
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      raw.wallets[store.getSessionUserId()].bonusCredits = 0;
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      const g2 = await api.sendGift({ data: { conversationId, giftId: gid } });
+      const e2 = store.listSpendLedger()[0];
+      return { w0, g1, e1, w1, g2, e2, herEarn: store.getWallet(arg).earnings, share: economy.BATCH3.earningsShare };
+    }, herId);
+    assert(b.w0.bonusCredits === 500 && b.g1.ok && b.w1.bonusCredits === 499, `bonus should be spent first (${b.w0.bonusCredits} -> ${b.w1.bonusCredits})`);
+    assert(b.e1.share === 0, "a spend from bonus tokens must not earn anything: " + b.e1.share);
+    assert(b.g2.ok && b.e2.share === b.share && b.herEarn === b.share, `paid spend should earn her share (${b.e2.share}, total ${b.herEarn})`);
   },
 
   async admin(page) {
@@ -2468,7 +2511,7 @@ const suites = {
     const a = await inApp(page, async ({ api, store }) => {
       const m1 = await api.getMe();
       const m2 = await api.getMe();
-      const out = { n: m1.profile.founding_member, welcome: m1.founding_welcome, credits: m2.wallet.credits, again: m2.founding_welcome };
+      const out = { n: m1.profile.founding_member, welcome: m1.founding_welcome, credits: m2.wallet.credits, bonus: m2.wallet.bonus_credits, again: m2.founding_welcome };
       api.dismissFoundingWelcome();
       out.afterDismiss = (await api.getMe()).founding_welcome;
       store.saveLocalProfile({ ...store.getProfile(), bio: "edited" });
@@ -2478,7 +2521,8 @@ const suites = {
     });
     assert(a.n === 1, `first member should be #1, got ${a.n}`);
     assert(a.welcome && a.welcome.city === "Testville" && a.welcome.credits === E.foundingMemberCredits, `welcome wrong: ${JSON.stringify(a.welcome)}`);
-    assert(a.credits === E.foundingMemberCredits, `founding credits wrong / given twice: ${a.credits}`);
+    // Task 107: plus the one-time 500 welcome bonus (not doubled on the second getMe).
+    assert(a.credits === E.foundingMemberCredits + E.welcomeBonusCredits && a.bonus === E.welcomeBonusCredits, `founding + welcome credits wrong / given twice: ${a.credits} (bonus ${a.bonus})`);
     assert(a.again, "welcome should stay until it's dismissed");
     assert(a.afterDismiss === null, "welcome should show only once");
     assert(a.afterEdit === 1, "profile edit lost the founding place");
@@ -2502,7 +2546,7 @@ const suites = {
       const m = await api.getMe();
       return { n: m.profile.founding_member, welcome: m.founding_welcome, credits: m.wallet.credits };
     });
-    assert(late.n == null && late.welcome == null && late.credits === 0, `member past the limit got founding perks: ${JSON.stringify(late)}`);
+    assert(late.n == null && late.welcome == null && late.credits === E.welcomeBonusCredits, `member past the limit got founding perks: ${JSON.stringify(late)}`);
 
     // UI: welcome on Discover (once), badge on the profile next to the spender badge.
     await page.evaluate(() => {

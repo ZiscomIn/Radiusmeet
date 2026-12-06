@@ -202,6 +202,10 @@ describe("wallet mirror (BUG-037)", () => {
     await assertFails(getDoc(doc(db(B), "wallets", A, "ledger", "p_tok1")));
     await assertSucceeds(getDoc(doc(db(C, { admin: true }), "wallets", A, "ledger", "v2")));
   });
+  test("task 107: bonusCredits / welcomeBonusGranted allowed, negative bonus refused", async () => {
+    await assertSucceeds(commit(db(A), A, W({ credits: 500, bonusCredits: 500, welcomeBonusGranted: true }), [["v1", delta(1, 500)]]));
+    await assertFails(commit(db(A), A, W({ credits: 500, bonusCredits: -1, version: 2 }), [["v2", delta(2, 0)]]));
+  });
   test("refused: no ledger row, wrong delta, version skip, negative, unknown keys, reuse of a token", async () => {
     await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
     await assertFails(setDoc(doc(db(A), "wallets", A), W({ credits: 900, version: 2 })));
@@ -493,6 +497,18 @@ describe("task 50: founding members counter", () => {
     await assertFails(updateDoc(doc(db(C), "profiles", C), { foundingMember: true }));
     await assertSucceeds(claim(db(C), C, 1));
     await assertSucceeds(updateDoc(doc(db(C), "profiles", C), { foundingMember: true }));
+  });
+});
+
+describe("task 107: welcome bonus row", () => {
+  test("owner creates it once; nobody edits, deletes or reads someone else's", async () => {
+    await assertFails(setDoc(doc(db(B), "welcomeBonus", A), { createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "welcomeBonus", A), { createdAt: 1, credits: 500 }));
+    await assertSucceeds(setDoc(doc(db(A), "welcomeBonus", A), { createdAt: 1 }));
+    await assertSucceeds(getDoc(doc(db(A), "welcomeBonus", A)));
+    await assertFails(getDoc(doc(db(B), "welcomeBonus", A)));
+    await assertFails(setDoc(doc(db(A), "welcomeBonus", A), { createdAt: 2 }));
+    await assertFails(deleteDoc(doc(db(A), "welcomeBonus", A)));
   });
 });
 

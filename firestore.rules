@@ -182,7 +182,7 @@ service cloud.firestore {
     match /wallets/{userId} {
       function walletKeys() {
         return ['credits', 'freeTexts', 'earningsBase', 'creditsSpent', 'creditsPurchased', 'hasPlan',
-          'womanBonusGranted', 'foundingBonusGranted', 'dailyDay', 'dailyStreak', 'claims', 'earnings',
+          'womanBonusGranted', 'foundingBonusGranted', 'bonusCredits', 'welcomeBonusGranted', 'dailyDay', 'dailyStreak', 'claims', 'earnings',
           'withdrawable', 'version', 'lastCommit', 'lastPurchase', 'updatedAt'];
       }
       function ledgerPath(id) { return /databases/$(database)/documents/wallets/$(userId)/ledger/$(id); }
@@ -196,6 +196,7 @@ service cloud.firestore {
           && d.credits is number && d.credits >= 0
           && d.freeTexts is number && d.freeTexts >= 0
           && d.creditsSpent is number && d.creditsSpent >= 0
+          && d.get('bonusCredits', 0) is number && d.get('bonusCredits', 0) >= 0
           && d.creditsPurchased is int && d.creditsPurchased >= oldPurchased
           && d.earningsBase is number
           && d.hasPlan is bool && d.claims is map
@@ -516,6 +517,15 @@ service cloud.firestore {
         && getAfter(foundingPath(request.auth.uid)).data.n == request.resource.data.count;
       allow delete: if false;
     }
+    // Task 107: one welcome bonus per account, ever (the row can't be edited or removed).
+    match /welcomeBonus/{uid} {
+      allow read: if isMe(uid);
+      allow create: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['createdAt'])
+        && request.resource.data.createdAt is int;
+      allow update, delete: if false;
+    }
+
     match /foundingMembers/{uid} {
       allow read: if signedIn();
       allow create: if isMe(uid)

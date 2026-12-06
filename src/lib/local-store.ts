@@ -263,6 +263,15 @@ export type LocalWallet = {
   womanBonusGranted?: boolean;
   /** Task 50: founding member welcome credits given (once). */
   foundingBonusGranted?: boolean;
+  /**
+   * Task 107: welcome BONUS tokens still unspent (a part of `credits`). Spent first, not cashable,
+   * never count toward a woman's earnings.
+   */
+  bonusCredits?: number;
+  /** Task 107: the one-time welcome bonus was given (or decided). */
+  welcomeBonusGranted?: boolean;
+  /** Task 107 (local mode): account created on this device after the bonus existed. */
+  welcomeBonusEligible?: boolean;
 };
 
 export type EarningsEntry = {
@@ -556,6 +565,42 @@ function ensureWallet(s: Store, userId: string): LocalWallet {
   return w;
 }
 
+/**
+ * Task 107: take `amount` from the wallet, welcome bonus tokens first. Returns the PAID part
+ * (the only part that can count toward a woman's earnings).
+ */
+function debit(w: LocalWallet, amount: number): number {
+  const fromBonus = Math.min(Math.max(0, w.bonusCredits ?? 0), amount);
+  w.bonusCredits = (w.bonusCredits ?? 0) - fromBonus;
+  w.credits -= amount;
+  w.creditsSpent = (w.creditsSpent || 0) + amount;
+  return amount - fromBonus;
+}
+
+/** Task 107: give the one-time welcome bonus to the signed-in account (caller decides eligibility). */
+export function grantWelcomeBonus(eligible: boolean): boolean {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return false;
+  const w = ensureWallet(s, id);
+  if (w.welcomeBonusGranted) return false;
+  w.welcomeBonusGranted = true;
+  if (eligible && !s.profiles[id]?.isAdmin) {
+    w.credits += ECONOMY.welcomeBonusCredits;
+    w.bonusCredits = (w.bonusCredits ?? 0) + ECONOMY.welcomeBonusCredits;
+  }
+  s.wallets[id] = w;
+  write(s);
+  return eligible;
+}
+
+/** Task 107 (local mode): this device account was created after the welcome bonus existed. */
+export function isWelcomeBonusEligibleLocally(): boolean {
+  const s = read();
+  const id = s.sessionUserId;
+  return Boolean(id && s.wallets[id]?.welcomeBonusEligible);
+}
+
 export function getSessionUserId(): string | null {
   return read().sessionUserId;
 }
@@ -589,7 +634,7 @@ export async function localSignUp(
   if (s.accounts[e]) return { ok: false, error: "Account already exists on this phone. Sign in instead." };
   const userId = uid();
   s.accounts[e] = { userId, email: e, salt, passwordHash };
-  s.wallets[userId] = emptyWallet();
+  s.wallets[userId] = { ...emptyWallet(), welcomeBonusEligible: true };
   s.sessionUserId = userId;
   write(s);
   return { ok: true };
@@ -940,6 +985,9 @@ export type WalletSyncVals = {
   hasPlan: boolean;
   womanBonusGranted: boolean;
   foundingBonusGranted: boolean;
+  /** Task 107 */
+  bonusCredits: number;
+  welcomeBonusGranted: boolean;
   dailyDay: string;
   dailyStreak: number;
 };
@@ -980,6 +1028,8 @@ export function getWalletSyncSnapshot(): WalletSyncSnapshot | null {
       hasPlan: Boolean(w.hasPlan),
       womanBonusGranted: Boolean(w.womanBonusGranted),
       foundingBonusGranted: Boolean(w.foundingBonusGranted),
+      bonusCredits: Math.max(0, w.bonusCredits ?? 0),
+      welcomeBonusGranted: Boolean(w.welcomeBonusGranted),
       dailyDay: d?.lastDay ?? "",
       dailyStreak: d?.streak ?? 0,
     },
@@ -1002,6 +1052,8 @@ export function applyWalletSync(userId: string, v: WalletSyncVals, claims: Recor
   w.hasPlan = v.hasPlan;
   w.womanBonusGranted = v.womanBonusGranted;
   w.foundingBonusGranted = v.foundingBonusGranted;
+  w.bonusCredits = Math.min(v.bonusCredits, v.credits);
+  w.welcomeBonusGranted = v.welcomeBonusGranted;
   if (v.dailyDay) (s.dailyRewards ??= {})[userId] = { lastDay: v.dailyDay, streak: v.dailyStreak };
   for (const e of s.earningsLedger[userId] ?? []) {
     if (e.spendId && !e.claimedBy && claims[e.spendId]) e.claimedBy = claims[e.spendId];
@@ -1035,10 +1087,9 @@ export function spendCredits(
   if (meta?.conversationId && isDemoConv(s, meta.conversationId)) return { ok: false, reason: "paywall", wallet: { ...w } };
   // Task 58: contact chats are always free (the API skips charges; this is the backstop).
   if (meta?.conversationId && isContactConv(s, meta.conversationId)) return { ok: true, wallet: { ...w } };
-  w.credits -= amount;
-  w.creditsSpent = (w.creditsSpent || 0) + amount;
+  const paid = debit(w, amount);
   s.wallets[id] = w;
-  if (meta?.conversationId && meta.kind) recordSpend(s, id, meta.conversationId, meta.kind, amount);
+  if (meta?.conversationId && meta.kind) recordSpend(s, id, meta.conversationId, meta.kind, amount, paid);
   write(s);
   notifySpend(amount, meta?.reason ?? "spend", meta?.ref);
   return { ok: true, wallet: { ...w } };
@@ -1098,12 +1149,11 @@ export function freeMessagesPerDay(): number {
  * (kept so older callers still work): the free count is daily, not per chat.
  */
 export function freeSendsLeft(_conversationId?: string): number {
-  if (!isChatPaywallEnabled()) return 9999;
+  // Task 107: the daily free messages apply always (low early prices), plan or not.
   const s = read();
   const id = s.sessionUserId;
   if (!id) return 0;
-  const w = ensureWallet(s, id);
-  if (w.hasPlan || s.profiles[id]?.isAdmin) return 9999;
+  if (s.profiles[id]?.isAdmin) return 9999;
   return Math.max(0, freeMessagesPerDay() - countMySendsToday("text"));
 }
 
@@ -1128,7 +1178,7 @@ export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
 export function spendForSendText(conversationId: string):
   | { ok: true; freeLeft: number }
   | { ok: false; reason: "paywall" } {
-  if (!isChatPaywallEnabled()) return { ok: true, freeLeft: 9999 };
+  // Task 107: always on (first ECONOMY.freeMessagesPerDay* free, then sendMessageCredits each).
   const s = read();
   const id = s.sessionUserId;
   if (!id) return { ok: false, reason: "paywall" };
@@ -1149,10 +1199,9 @@ export function spendForSendText(conversationId: string):
   }
   // After the free quota, spend credits (with or without a plan)
   if (w.credits >= ECONOMY.sendMessageCredits) {
-    w.credits -= ECONOMY.sendMessageCredits;
-    w.creditsSpent = (w.creditsSpent ?? 0) + ECONOMY.sendMessageCredits;
+    const paid = debit(w, ECONOMY.sendMessageCredits);
     s.wallets[id] = w;
-    recordSpend(s, id, conversationId, "text", ECONOMY.sendMessageCredits);
+    recordSpend(s, id, conversationId, "text", ECONOMY.sendMessageCredits, paid);
     write(s);
     notifySpend(ECONOMY.sendMessageCredits, "text", conversationId);
     return { ok: true, freeLeft: 0 };
@@ -1706,9 +1755,9 @@ export function unlockMessage(messageId: number):
     return { ok: true };
   }
 
-  // Task 106: paywall off: everything (text, gifts, photos) unlocks for free.
+  // Task 107: peer replies / gifts unlock free while the paywall is off; photos cost unlockPhotoCredits.
   const kind = msg.kind ?? "text";
-  if (kind === "system" || !isChatPaywallEnabled()) {
+  if (kind === "system" || (!isChatPaywallEnabled() && kind !== "photo")) {
     msg.locked = false;
     write(s);
     return { ok: true };
@@ -1719,7 +1768,7 @@ export function unlockMessage(messageId: number):
     write(s);
     return { ok: true };
   }
-  if (!w.hasPlan) return { ok: false, reason: "need_plan" };
+  if (!w.hasPlan && kind !== "photo") return { ok: false, reason: "need_plan" };
   const cost =
     kind === "gift"
       ? ECONOMY.unlockGiftCredits
@@ -1727,11 +1776,10 @@ export function unlockMessage(messageId: number):
         ? ECONOMY.unlockPhotoCredits
         : ECONOMY.unlockMessageCredits;
   if (w.credits < cost) return { ok: false, reason: "paywall" };
-  w.credits -= cost;
-  w.creditsSpent = (w.creditsSpent || 0) + cost;
+  const paid = debit(w, cost);
   msg.locked = false;
   s.wallets[id] = w;
-  recordSpend(s, id, msg.conversationId, `unlock_${kind}` as SpendKind, cost);
+  recordSpend(s, id, msg.conversationId, `unlock_${kind}` as SpendKind, cost, paid);
   write(s);
   notifySpend(cost, `unlock_${kind}`, String(messageId));
   return { ok: true };
@@ -1917,7 +1965,7 @@ export function setLedgerListener(fn: LedgerListener | null) {
  * Receivers on other phones get theirs from the Firestore ledger (server check: task 30).
  * Admin spends are left out (free, no earnings).
  */
-function recordSpend(s: Store, spenderId: string, conversationId: string, kind: SpendKind, tokens: number) {
+function recordSpend(s: Store, spenderId: string, conversationId: string, kind: SpendKind, tokens: number, paid = tokens) {
   const conv = s.conversations.find((c) => c.id === conversationId);
   // Task 58: nothing is ever spent or earned in a contact chat.
   if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin || isContactConv(s, conversationId)) return;
@@ -1935,7 +1983,8 @@ function recordSpend(s: Store, spenderId: string, conversationId: string, kind: 
     tokens,
     conversationId,
     at: Date.now(),
-    share: earns ? Math.round(tokens * BATCH3.earningsShare * 100) / 100 : 0,
+    // Task 107: welcome bonus tokens never earn anything; only the paid part counts.
+    share: earns ? Math.round(Math.max(0, paid) * BATCH3.earningsShare * 100) / 100 : 0,
   };
   if (!s.spendLedger) s.spendLedger = [];
   s.spendLedger.push(entry);
@@ -2035,7 +2084,8 @@ export function transferGiftTokens(conversationId: string, tokens: number):
   // BUG-018: never debit unless the receiver can be credited right now (same device only).
   if (!canCreditGiftTokensLocally(conversationId)) return { ok: false, reason: "not_deliverable" };
   const w = ensureWallet(s, id);
-  if (!s.profiles[id]?.isAdmin && w.credits < tokens) return { ok: false, reason: "paywall" };
+  // Task 107: welcome bonus tokens can't be passed on (only bought/earned tokens).
+  if (!s.profiles[id]?.isAdmin && w.credits - Math.max(0, w.bonusCredits ?? 0) < tokens) return { ok: false, reason: "paywall" };
   if (!s.profiles[id]?.isAdmin) {
     w.credits -= tokens;
     w.creditsSpent = (w.creditsSpent || 0) + tokens;

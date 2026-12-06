@@ -54,6 +54,8 @@ import {
   localFoundingCount,
   recordFounding,
   markFoundingWelcomeSeen,
+  grantWelcomeBonus,
+  isWelcomeBonusEligibleLocally,
   type Gender,
   type Seeking,
   addLocalCallRating,
@@ -225,6 +227,7 @@ import {
   saveFirebaseProfile,
   needsEmailVerification,
   claimFirebaseFoundingPlace,
+  claimFirebaseWelcomeBonus,
 } from "@/lib/firebase";
 export { recheckEmailVerified, resendVerificationEmail } from "@/lib/firebase";
 import {
@@ -757,6 +760,7 @@ export async function getMe() {
   // Task 105: an old public doc moves exact age / area / private About to the contact card.
   if (profile && getFirebaseCurrentUser()) void migrateMyPublicCard(profile).catch((e) => console.warn("public card migration failed", e));
   if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
+  if (profile && !profile.banned && !profile.isAdmin) await checkWelcomeBonus();
   const daily = profile && !profile.banned && !isBackendConfigured() ? claimDailyReward() : null;
   if (daily?.granted) lastDailyReward = daily;
   const wallet = getWallet();
@@ -766,6 +770,7 @@ export async function getMe() {
       wallet: {
         credits: wallet.credits,
         free_texts: wallet.freeTexts,
+        bonus_credits: 0,
         has_plan: wallet.hasPlan,
         earnings: wallet.earnings,
         credits_spent: wallet.creditsSpent ?? 0,
@@ -818,7 +823,9 @@ export async function getMe() {
     needs_email_verification: await needsEmailVerification().catch(() => false),
     wallet: {
       credits: wallet.credits,
-      free_texts: wallet.freeTexts,
+      // Task 107: free messages left today (daily, all chats).
+      free_texts: freeSendsLeft(),
+      bonus_credits: Math.min(wallet.credits, Math.max(0, wallet.bonusCredits ?? 0)),
       has_plan: wallet.hasPlan,
       earnings: wallet.earnings,
       credits_spent: wallet.creditsSpent ?? 0,
@@ -858,6 +865,30 @@ async function checkFounding(profile: { userId: string; area?: string; geohash?:
     foundingInFlight = null;
   });
   return foundingInFlight;
+}
+
+/**
+ * Task 107: ECONOMY.welcomeBonusCredits BONUS tokens once per new account (men and women alike).
+ * Backend: counted on the server (welcomeBonus/{uid}); local mode: accounts created on this device.
+ */
+let welcomeInFlight: Promise<void> | null = null;
+async function checkWelcomeBonus() {
+  if (getWallet().welcomeBonusGranted) return;
+  if (welcomeInFlight) return welcomeInFlight;
+  welcomeInFlight = (async () => {
+    if (await isBackendActive()) {
+      try {
+        grantWelcomeBonus(await claimFirebaseWelcomeBonus(ECONOMY.welcomeBonusSince));
+      } catch (e) {
+        console.warn("Welcome bonus check failed (will retry):", e);
+      }
+      return;
+    }
+    grantWelcomeBonus(isWelcomeBonusEligibleLocally());
+  })().finally(() => {
+    welcomeInFlight = null;
+  });
+  return welcomeInFlight;
 }
 
 /** The one-time welcome for a new founding member (null once seen). */
@@ -1742,8 +1773,8 @@ export async function getChat(args: { data: { conversationId: string } }) {
       free_sends_left: freeSendsLeft(conv.id),
       free_reads_per_chat: ECONOMY.freeReadsPerChat,
       free_sends_per_day: freeMessagesPerDay(),
-      // Task 106: gifts are free in contact/demo chats, and regular gifts while the paywall is off.
-      free_gifts: contact || conv.peerKind === "sample" || !isChatPaywallEnabled(),
+      // Task 107: gifts are free only in contact/demo chats (low early prices elsewhere).
+      free_gifts: contact || conv.peerKind === "sample",
       free_3d_gifts: contact || conv.peerKind === "sample",
       free_chats_max: ECONOMY.freeChatsOnSignup,
       chat_paywall: isChatPaywallEnabled() && !contact,
@@ -1767,6 +1798,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
       sendGift: ECONOMY.sendGiftCredits,
       sendMessage: ECONOMY.sendMessageCredits,
       videoPerMinute: ECONOMY.videoCreditsPerMinute,
+      audioPerMinute: ECONOMY.audioCreditsPerMinute,
       videoFreeSeconds: ECONOMY.videoFreeSeconds,
       giftTokenAmounts: [...BATCH3.giftTokenAmounts],
     },
@@ -2128,9 +2160,7 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
       ? 0
       : is3D
         ? gift3DPrice(gift.id)
-        : isChatPaywallEnabled()
-          ? ECONOMY.sendGiftCredits
-          : 0;
+        : ECONOMY.sendGiftCredits;
   const freeGift = cost === 0 || !!getProfile()?.isAdmin;
   if (!freeGift) {
     if (getWallet().credits < cost) {
@@ -2237,8 +2267,7 @@ export type CallKind = "video" | "audio";
 export type CallOutcome = "no_answer" | "cancelled" | "ended" | "no_media";
 
 function callRates(kind: CallKind) {
-  // Task 106: calls are free while the chat paywall switch is off.
-  const paid = isChatPaywallEnabled();
+  // Task 107: calls are paid per minute (low early prices, no connect fee by default).
   const r = kind === "audio"
     ? {
         connect: ECONOMY.audioCallStartCredits,
@@ -2252,7 +2281,7 @@ function callRates(kind: CallKind) {
         freeSeconds: ECONOMY.videoFreeSeconds,
         label: "video call",
       };
-  return paid ? r : { ...r, connect: 0, perMinute: 0 };
+  return r;
 }
 
 /**
@@ -2300,7 +2329,7 @@ async function startCall(kind: CallKind, conversationId: string) {
   const callRef = `${conversationId}:${Date.now()}`;
   // Task 58: calls with a contact are free.
   const contactCall = isContactConversation(conversationId);
-  const freeCall = !isChatPaywallEnabled(); // Task 106: calls are free while the paywall is off.
+  const freeCall = rates.connect <= 0 && rates.perMinute <= 0;
   if (me?.isAdmin || contactCall || freeCall) {
     setPendingFee(conversationId, { fee: 0, ref: callRef });
     return {
@@ -2317,6 +2346,30 @@ async function startCall(kind: CallKind, conversationId: string) {
   }
 
   const connectFee = rates.connect;
+  if (connectFee <= 0) {
+    // Task 107: no connect fee, only the per-minute price after the free seconds; you need
+    // at least one minute's tokens to place the call.
+    if (wallet.credits < rates.perMinute) {
+      return {
+        ok: false as const,
+        reason: "paywall" as const,
+        credits: wallet.credits,
+        message: `Need ${rates.perMinute} token${rates.perMinute === 1 ? "" : "s"} to place a ${rates.label}.`,
+      };
+    }
+    setPendingFee(conversationId, { fee: 0, ref: callRef });
+    return {
+      ok: true as const,
+      kind,
+      freeSeconds: rates.freeSeconds,
+      creditsPerMinute: rates.perMinute,
+      creatorShareCredits: 0,
+      creditsCharged: 0,
+      practice: true as const,
+      ringSeconds: 8,
+      message: `First ${rates.freeSeconds}s free, then ${rates.perMinute} token${rates.perMinute === 1 ? "" : "s"}/min. Ringing…`,
+    };
+  }
   if (wallet.credits < connectFee) {
     return {
       ok: false as const,
@@ -2359,10 +2412,10 @@ function tickCallMinute(kind: CallKind, conversationId?: string) {
     return { ok: false as const, reason: "demo" as const, credits: getWallet().credits };
   }
   const me = getProfile();
-  if (me?.isAdmin || !isChatPaywallEnabled() || (conversationId && isContactConversation(conversationId))) {
+  const cost = callRates(kind).perMinute;
+  if (me?.isAdmin || cost <= 0 || (conversationId && isContactConversation(conversationId))) {
     return { ok: true as const, creatorShareCredits: 0, creditsCharged: 0 };
   }
-  const cost = callRates(kind).perMinute;
   const spent = spendCredits(cost, { reason: `call_minute_${kind}`, conversationId, kind: "call_minute" });
   if (!spent.ok) return { ok: false as const, reason: "paywall" as const, credits: spent.wallet.credits };
   const share = Math.floor(cost * ECONOMY.videoCreatorShare);

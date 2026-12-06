@@ -2,14 +2,20 @@
  * RadiusMeet freemium economy (coin-style chat apps).
  */
 
+/**
+ * Task 107: LOW EARLY PRICES (messages after 10 free/day 1, gifts 1, photo unlock 1, voice 1/min,
+ * video 2/min, no connect fee). Raise these when token packs / payments go live.
+ */
+export const EARLY_PRICES_NOTE = "Early prices, will change when token packs launch.";
+
 export const ECONOMY = {
   /** Max free conversations for a new account (no plan). */
   freeChatsOnSignup: 10,
   /**
    * Free outgoing text messages per DAY, counted across all chats (task 16).
-   * Resets at midnight on the phone's own clock. Only used while the chat paywall is ON.
+   * Resets at midnight on the phone's own clock. Task 107: always on (low early prices).
    */
-  freeMessagesPerDayWomen: 50,
+  freeMessagesPerDayWomen: 10,
   /** Men (and anyone not set as a woman) get this many free messages a day. */
   freeMessagesPerDayMen: 10,
   /** Free readable peer messages per conversation (then unlock with credits). */
@@ -18,20 +24,20 @@ export const ECONOMY = {
   freeTextsOnSignup: 0,
   sendMessageCredits: 1,
   unlockMessageCredits: 1,
-  sendGiftCredits: 8,
+  sendGiftCredits: 1,
   unlockGiftCredits: 5,
-  unlockPhotoCredits: 4,
+  unlockPhotoCredits: 1,
   videoFreeSeconds: 10,
-  videoCreditsPerMinute: 15,
+  videoCreditsPerMinute: 2,
   /** Charged once when you place a video call (even practice). */
-  videoCallStartCredits: 5,
+  videoCallStartCredits: 0,
   /**
    * Voice-only calls. Paid on purpose (cheaper than video) so nobody can
    * spam-call women for free. Same flow as video: connect fee, refunded on no answer.
    */
   audioFreeSeconds: 10,
-  audioCreditsPerMinute: 10,
-  audioCallStartCredits: 3,
+  audioCreditsPerMinute: 1,
+  audioCallStartCredits: 0,
   /** Share of payer's video spend credited to woman peer */
   videoCreatorShare: 0.3,
   /** Credits credited to woman when someone unlocks her message */
@@ -59,6 +65,14 @@ export const ECONOMY = {
    */
   foundingMemberCredits: 20,
   foundingMemberLimit: 500,
+  /**
+   * Task 107: one-time welcome BONUS tokens for every new account (same for men and women),
+   * counted on the server in backend mode. Bonus tokens are spent first, are not cashable and
+   * never count toward a woman's earnings.
+   */
+  welcomeBonusCredits: 500,
+  /** Accounts created before this (2026-12-06 UTC) don't get it retroactively. */
+  welcomeBonusSince: Date.UTC(2026, 11, 6),
 
 } as const;
 

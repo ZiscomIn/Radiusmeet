@@ -408,6 +408,24 @@ export async function claimFirebaseFoundingPlace(
   return n;
 }
 
+/**
+ * Task 107: claim the one-time welcome bonus on the server (a welcomeBonus/{uid} row the rules
+ * only let be created once). true = granted now; false = not new enough or already claimed.
+ */
+export async function claimFirebaseWelcomeBonus(sinceMs: number): Promise<boolean> {
+  const firestore = getFirebaseDb();
+  const user = getFirebaseCurrentUser();
+  if (!firestore || !user) throw new Error("not signed in");
+  const created = Date.parse(user.metadata.creationTime ?? "");
+  if (!Number.isFinite(created) || created < sinceMs) return false;
+  const ref = doc(firestore, "welcomeBonus", user.uid);
+  return runTransaction(firestore, async (tx) => {
+    if ((await tx.get(ref)).exists()) return false;
+    tx.set(ref, { createdAt: Date.now() });
+    return true;
+  });
+}
+
 export async function getFirebaseProfile(userId: string): Promise<FirebaseProfile | null> {
   const firestore = getFirebaseDb();
   if (!firestore) return null;

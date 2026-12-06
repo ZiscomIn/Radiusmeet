@@ -9,7 +9,7 @@ import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
 import { PeerProfileSheet } from "@/components/peer-profile-sheet";
 import { GameBoard, GameInviteCard, useTicTacToe } from "@/components/tictactoe";
-import { ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, gift3DPrice, isGift3DId } from "@/lib/economy";
+import { EARLY_PRICES_NOTE, ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, gift3DPrice, isGift3DId } from "@/lib/economy";
 import { Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
 import {
@@ -621,15 +621,12 @@ function Thread() {
         <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
           Demo profile: chatting and 3D gifts are free. Calls are only for real members.
         </p>
-      ) : !data.wallet.chat_paywall ? (
-        <p data-testid="free-calls-note" className="pb-2 text-[10px] text-muted">
-          Messages, calls and regular gifts are free for now. 3D gifts cost tokens.
-        </p>
       ) : (
-      <p className="pb-2 text-[10px] text-muted">
-        Voice: {ECONOMY.audioCallStartCredits} credits to call, {ECONOMY.audioCreditsPerMinute}/min · Video: {ECONOMY.videoCallStartCredits} credits to place a call · per-minute rates when both sides are live.
-        See Wallet for terms.
-      </p>
+        <p data-testid="price-note" className="pb-2 text-[10px] text-muted">
+          {data.wallet.free_sends_per_day} messages a day free, then {ECONOMY.sendMessageCredits} token · gifts from {ECONOMY.sendGiftCredits} ·
+          voice {ECONOMY.audioCreditsPerMinute}/min · video {ECONOMY.videoCreditsPerMinute}/min (first {ECONOMY.videoFreeSeconds}s free).{" "}
+          <span data-testid="early-prices-note">{EARLY_PRICES_NOTE}</span>
+        </p>
       )}
     </div>
   );

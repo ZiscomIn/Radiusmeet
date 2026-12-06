@@ -41,8 +41,8 @@ export type WalletRemoteImpl = {
   commit(uid: string, plan: CommitPlan): Promise<ServerWallet | null>;
 };
 
-const NUMS = ["credits", "freeTexts", "earningsBase", "creditsSpent", "creditsPurchased"] as const;
-const BOOLS = ["hasPlan", "womanBonusGranted", "foundingBonusGranted"] as const;
+const NUMS = ["credits", "freeTexts", "earningsBase", "creditsSpent", "creditsPurchased", "bonusCredits"] as const;
+const BOOLS = ["hasPlan", "womanBonusGranted", "foundingBonusGranted", "welcomeBonusGranted"] as const;
 
 function parseServer(x: Record<string, unknown>): ServerWallet {
   const n = (k: string) => (typeof x[k] === "number" ? (x[k] as number) : 0);
@@ -55,6 +55,8 @@ function parseServer(x: Record<string, unknown>): ServerWallet {
     hasPlan: x.hasPlan === true,
     womanBonusGranted: x.womanBonusGranted === true,
     foundingBonusGranted: x.foundingBonusGranted === true,
+    bonusCredits: n("bonusCredits"),
+    welcomeBonusGranted: x.welcomeBonusGranted === true,
     dailyDay: typeof x.dailyDay === "string" ? x.dailyDay : "",
     dailyStreak: n("dailyStreak"),
     claims: x.claims && typeof x.claims === "object" ? (x.claims as Record<string, string>) : {},

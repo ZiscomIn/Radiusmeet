@@ -4,7 +4,7 @@ import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { formatPackPrice, isNativeApp, isNativePlayBillingAvailable, PURCHASES_UNAVAILABLE } from "@/lib/billing";
 import { PACKS, getMe, getSessionUserId, purchaseCredits } from "@/lib/local-api";
-import { BATCH3, ECONOMY, isChatPaywallEnabled } from "@/lib/economy";
+import { BATCH3, EARLY_PRICES_NOTE, ECONOMY, isChatPaywallEnabled } from "@/lib/economy";
 import { isBackendConfigured } from "@/lib/backend";
 import { hasAgreed, recordAgreement } from "@/lib/legal";
 import { AGREEMENT_CLAUSE } from "@/lib/legal-content";
@@ -73,11 +73,16 @@ function Wallet() {
           <span aria-hidden>🪙 </span>
           {w?.credits ?? 0} credits
         </p>
-        <p className="text-sm text-gold">{w?.free_texts ?? 0} free texts remaining</p>
+        <p className="text-sm text-gold">{w?.free_texts ?? 0} free messages left today</p>
+        {w?.bonus_credits ? (
+          <p className="text-xs text-muted" data-testid="bonus-credits">
+            Includes {w.bonus_credits} welcome bonus tokens (spent first, not cashable).
+          </p>
+        ) : null}
       </div>
       {!packsOn ? (
         <p className="mt-3 flex items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="packs-hidden">
-          <span aria-hidden>💬</span> Text chat is free. Credit packs are not on sale yet.
+          <span aria-hidden>💬</span> {ECONOMY.freeMessagesPerDayMen} messages a day free. Token packs are not on sale yet.
         </p>
       ) : (
         <p className="mt-3 text-xs text-muted">Setup is free. A few free texts, then credits. Buy Starter to unlock messages, gifts, photos and video.</p>
@@ -96,15 +101,15 @@ function Wallet() {
         <p className="mb-2 font-semibold text-fg">What things cost</p>
         <ul className="grid grid-cols-2 gap-2">
           <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>✉️ </span>Text: free × few, then {ECONOMY.sendMessageCredits}</li>
-          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>🔓 </span>Unlock msg {ECONOMY.unlockMessageCredits} · photo {ECONOMY.unlockPhotoCredits}</li>
-          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>🎁 </span>Gift card: {ECONOMY.sendGiftCredits} credits</li>
-          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>📞 </span>Voice: {ECONOMY.audioCallStartCredits} to start, {ECONOMY.audioCreditsPerMinute}/min</li>
+          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>🔓 </span>Replies free · photo {ECONOMY.unlockPhotoCredits}</li>
+          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>🎁 </span>Gifts: {ECONOMY.sendGiftCredits}, 3D 1–2 tokens</li>
+          <li className="rounded-2xl bg-bg/60 p-2"><span aria-hidden>📞 </span>Voice: {ECONOMY.audioCreditsPerMinute} token/min</li>
         </ul>
         <p className="mt-2 rounded-2xl bg-bg/60 p-2" data-testid="video-price">
           <span aria-hidden>📹 </span>
-          <strong className="text-fg">Video:</strong> {ECONOMY.videoCallStartCredits} credits to start, then{" "}
-          {ECONOMY.videoFreeSeconds}s free and {ECONOMY.videoCreditsPerMinute} credits/min once you're both live. No answer = start fee refunded.
+          <strong className="text-fg">Video:</strong> {ECONOMY.videoFreeSeconds}s free, then {ECONOMY.videoCreditsPerMinute} tokens/min once you're both live. No connect fee.
         </p>
+        <p className="mt-2 text-[11px]" data-testid="early-prices-note">{EARLY_PRICES_NOTE}</p>
         {typeof w?.earnings === "number" && w.earnings > 0 ? (
           <p className="mt-2 text-gold">Your earnings balance: {w.earnings} credits (from video shares)</p>
         ) : null}
