@@ -158,8 +158,8 @@ function AdminPage() {
       <div className="px-5 py-10">
         <h1 className="font-display text-2xl">Admin only</h1>
         <p className="mt-2 text-sm text-muted">Signed in as: {me.data.profile.email}</p>
-        <Link to="/discover" className="mt-4 inline-block text-gold underline">
-          Back to Discover
+        <Link to="/chats" className="mt-4 inline-block text-gold underline">
+          Back to Home
         </Link>
       </div>
     );

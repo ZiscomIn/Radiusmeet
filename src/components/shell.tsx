@@ -1,12 +1,11 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Compass, MessageCircle, Shield, UserRound, Wallet } from "lucide-react";
+import { MessageCircle, Shield, UserRound, Wallet } from "lucide-react";
 import { getMe, signOutAll } from "@/lib/local-api";
 import { cn } from "@/lib/utils";
 
 const TABS = [
-  { to: "/discover", label: "Find", icon: Compass },
-  { to: "/chats", label: "Chats", icon: MessageCircle },
+  { to: "/chats", label: "Home", icon: MessageCircle },
   { to: "/wallet", label: "Wallet", icon: Wallet },
   { to: "/me", label: "You", icon: UserRound },
 ] as const;
@@ -16,8 +15,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const isAdmin = Boolean(me.data?.profile?.is_admin);
-  // Task 66 + 108: the "Find" (Discover) tab only while Discoverable is ON.
-  const tabs = me.data?.profile?.discoverable === false ? TABS.filter((t) => t.to !== "/discover") : TABS;
+  // Task 108 (user 2026-12-08): no bottom "Find" tab; Find new people lives inside Home.
+  const tabs = TABS;
 
   function onSignOut() {
     void signOutAll();
@@ -53,9 +52,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </header>
       <div className="flex-1 pb-28">{children}</div>
       <nav className="fixed inset-x-0 bottom-0 z-20 mx-auto max-w-lg border-t border-border bg-surface/95 px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <ul className={cn("grid", tabs.length === 4 ? "grid-cols-4" : "grid-cols-3")} data-testid="bottom-tabs">
+        <ul className={"grid grid-cols-3"} data-testid="bottom-tabs">
           {tabs.map((tab) => {
-            const active = pathname === tab.to || pathname.startsWith(`${tab.to}/`);
+            const active =
+              pathname === tab.to || pathname.startsWith(`${tab.to}/`) || (tab.to === "/chats" && pathname.startsWith("/discover"));
             const Icon = tab.icon;
             return (
               <li key={tab.to}>

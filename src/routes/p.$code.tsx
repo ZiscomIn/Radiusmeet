@@ -47,8 +47,8 @@ function SharedProfile({ code }: { code: string }) {
       <div className="px-5 py-10 text-center" data-testid="shared-missing">
         <p className="font-display text-2xl">Link not found</p>
         <p className="mt-2 text-sm text-muted">This link was reset or sharing was turned off.</p>
-        <button className="mt-4 rounded-full border border-border px-4 py-2 text-sm" onClick={() => void navigate({ to: "/discover" })}>
-          Go to Discover
+        <button className="mt-4 rounded-full border border-border px-4 py-2 text-sm" onClick={() => void navigate({ to: "/chats" })}>
+          Go to Home
         </button>
       </div>
     );

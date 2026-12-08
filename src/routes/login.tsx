@@ -26,7 +26,7 @@ function Login() {
   const [showPw, setShowPw] = useState(false);
 
   // Session is local (this phone only)
-  if (getSessionUserId()) return <Navigate to="/discover" />;
+  if (getSessionUserId()) return <Navigate to="/chats" />;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -44,7 +44,7 @@ function Login() {
         return;
       }
       if (mode === "up") recordAgreement(getSessionUserId(), "signup");
-      void navigate({ to: "/discover" });
+      void navigate({ to: "/chats" });
     } finally {
       setBusy(false);
     }

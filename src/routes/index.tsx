@@ -12,5 +12,5 @@ function Home() {
   }, []);
   if (uid === undefined) return <BrandScreen message="Lighting the room…" />;
   if (!uid) return <Navigate to="/login" />;
-  return <Navigate to="/discover" />;
+  return <Navigate to="/chats" />;
 }

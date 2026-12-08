@@ -3422,6 +3422,9 @@ const suites = {
 
     // UI as the new account: no Meet tab, /discover goes to Chats, enter flow turns it on.
     await inApp(page, async ({ store }) => store.localSignIn("disN@t.io", "test1234"));
+    await page.goto(`${BASE}/`);
+    await page.waitForURL(/\/chats\/?$/, { timeout: 15000 });
+    await page.getByTestId("contacts-tab").waitFor({ timeout: 15000 });
     await page.goto(`${BASE}/discover`);
     await page.waitForURL(/\/chats/, { timeout: 15000 });
     await page.getByTestId("bottom-tabs").waitFor();
@@ -3482,7 +3485,7 @@ const suites = {
     await page.getByTestId("meet-turn-on").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "true", null, { timeout: 15000 });
     assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "turning on opens Find new people");
-    await page.waitForFunction(() => /Find/.test(document.querySelector("[data-testid=bottom-tabs]")?.textContent ?? ""), null, { timeout: 10000 });
+    assert(!/Find/.test(await page.getByTestId("bottom-tabs").innerText()), "still no bottom Find tab when Discoverable is ON");
     const on = await inApp(page, async ({ api, store, arg }) => {
       const out = { me: (await api.getMe()).profile.discoverable };
       out.send = (await api.sendMessage({ data: { conversationId: arg.conv, body: "hello" } })).ok;

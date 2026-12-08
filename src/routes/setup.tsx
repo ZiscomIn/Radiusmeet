@@ -83,7 +83,7 @@ function Setup() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ["me"] });
       await qc.invalidateQueries({ queryKey: ["discover"] });
-      void navigate({ to: "/discover" });
+      void navigate({ to: "/chats" });
     },
     onError: (e: Error) => setError(e.message),
   });
