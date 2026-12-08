@@ -3137,14 +3137,39 @@ function myPhotoList(): string[] {
   return me.photos?.length ? [...me.photos] : me.photoData ? [me.photoData] : [];
 }
 
+// BUG-079: ids of my photos that already passed the face check (main photo, or a checked set-as-main),
+// so moving them back to main doesn't re-run the slow model check.
+const FACE_OK_KEY = "rm_face_ok_photos";
+function faceOkIds(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(FACE_OK_KEY) ?? "[]");
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+function markFaceOk(id: string) {
+  try {
+    const ids = faceOkIds();
+    if (!ids.includes(id)) localStorage.setItem(FACE_OK_KEY, JSON.stringify([...ids, id].slice(-20)));
+  } catch {
+    /* storage full / unavailable: the check just runs again */
+  }
+}
+
 /** Task 104: make one of my extra photos the main one (face check); the old main becomes a hidden extra. */
 export async function setMainPhoto(args: { data: { id: string } }) {
   const photos = myPhotoList();
   const i = photos.findIndex((x) => photoId(x) === args.data.id);
   if (i <= 0) throw new Error("Photo not found");
-  const { checkPhoto, NO_FACE_MESSAGE } = await import("@/lib/photo-check");
-  const v = await checkPhoto(photos[i], { needFace: true });
-  if (!v.ok) throw new Error(v.reason === "adult" ? (v.message ?? NO_FACE_MESSAGE) : NO_FACE_MESSAGE);
+  // The current main photo passed the face check when it became main (setup / add / set-as-main).
+  markFaceOk(photoId(photos[0]));
+  if (!faceOkIds().includes(photoId(photos[i]))) {
+    const { checkPhoto, NO_FACE_MESSAGE } = await import("@/lib/photo-check");
+    const v = await checkPhoto(photos[i], { needFace: true });
+    if (!v.ok) throw new Error(v.reason === "adult" ? (v.message ?? NO_FACE_MESSAGE) : NO_FACE_MESSAGE);
+    markFaceOk(photoId(photos[i]));
+  }
   const oldMain = photos[0];
   const next = [photos[i], oldMain, ...photos.filter((_, k) => k !== 0 && k !== i)];
   setLocalMyPhotos(next, { hide: photoId(oldMain) });
@@ -3153,6 +3178,11 @@ export async function setMainPhoto(args: { data: { id: string } }) {
 }
 
 /** Task 104: add a photo from the You page (max 5; adult check, held for review when unsure). */
+/** BUG-079: start loading the photo models early (You page open) so a needed check is quick. */
+export function preloadPhotoCheck() {
+  void import("@/lib/photo-check").then((m) => m.preloadPhotoModels?.()).catch(() => {});
+}
+
 export async function addMyPhoto(args: { data: { data: string } }) {
   const photos = myPhotoList();
   if (photos.length >= 5) throw new Error("Maximum 5 photos: 1 main photo + 4 extra.");
@@ -3163,6 +3193,7 @@ export async function addMyPhoto(args: { data: { data: string } }) {
   const needFace = photos.length === 0;
   const v = await checkPhoto(data, { needFace });
   if (!v.ok) throw new Error(v.message ?? NO_FACE_MESSAGE);
+  if (needFace) markFaceOk(photoId(data));
   setLocalMyPhotos([...photos, data], v.review ? { pending: photoId(data) } : {});
   await syncMyPhotos();
   return { ok: true as const, review: Boolean(v.review) };

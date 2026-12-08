@@ -5,12 +5,27 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-06 (run 51, targeted: task 105 at 68b94bb, rules changed)
+## Last run: 2026-12-09 (run 54, scoped: "Set as main" speed on You page, uncommitted tree)
 | Area | Result | Notes |
 |---|---|---|
-| e2e normal (profile, discover, chat, auth, one at a time) | PASS | profile edit, age range/goal/radius, chat sheet |
-| e2e backend-on | PASS | 37/37 (contacts, share, deleteaccount, discoverable) |
-| test:rules | PASS | 80/80; public doc rejects age/area/birthDate and non-public bio |
+| Set as main timing (backend-on, real face check) | FAIL | 1st tap >30 s, then ~1.0-1.2 s; no feedback on the button -> BUG-079 |
+| e2e normal (profile, photos, privacy, discover) | PASS | 4/4 |
+| e2e backend-on (same suites) | PASS | 4/4 |
+| Redmi via adb | WARN | adb connected, app open; did not tap on the user's real account |
+
+## Previous run: 2026-12-08 (run 53, full: tasks 54a-d games + 108 home fix at f86cdea)
+| Area | Result | Notes |
+|---|---|---|
+| e2e normal (all suites) | PASS | 41/41 incl. snakes, checkers, ludo, chess, tictactoe, contacts, discoverable, chat, ui |
+| e2e backend-on | PASS | 41/41 |
+| test:rules | PASS | pass 89, fail 0 |
+
+## Previous run: 2026-12-08 (run 52, full: task 108 at 3e5e9f0)
+| Area | Result | Notes |
+|---|---|---|
+| e2e normal (all suites) | PASS | 37/37 incl. contacts, discoverable, chat, gifts, video, audio, games, ui |
+| e2e backend-on | NOT RUN | killed by system low-memory reaper mid-run; rerun needed |
+| test:rules | PASS | all pass, exit 0 |
 
 ## Previous run: 2026-12-05 (run 47, visual design review after tasks 99/99b at e5224d4)
 | Area | Result | Notes |
@@ -275,6 +290,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-079** (fixed 2026-12-09) Set as main is instant: the tile shows as main (badge "Saving…") at once and rolls back with the message on error; photos that already passed the face check (current main, checked set-as-main, first added photo) skip the model check (`rm_face_ok_photos`); photo models preload when the You page opens; e2e asserts main shows <800 ms.
 - [x] **BUG-078** (fixed 2026-12-06) Royal crown GLB rebuilt: material now double-sided and gentler simplify (the old simplify had opened holes/flipped faces in the thin filigree); colours/gloss and meshopt+WebP compression kept; crown uses gentler simplify (error 0.0003) so the mesh stays closed, 444 KB; 4-angle renders whole (assets-src/3d/compare/royal-crown_bug078_*.png).
 - [x] **BUG-077** (fixed 2026-12-05) Demo count now scales with radius (2 km 3, 5 km 4, 10 km 6, 20 km 8, 50 km+ 10), placed inside the radius; radius e2e opens "Why?" before checking the reason.
 - [x] **BUG-076** (fixed 2026-12-05) Distance chips get a right-edge fade mask (`.chip-scroll`) and hidden scrollbar.

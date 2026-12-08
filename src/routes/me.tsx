@@ -2,7 +2,7 @@ import { PUSH_READY, getPhoneNotify, getStrangerNotify, setPhoneNotify, setStran
 import { sentence } from "@/lib/utils";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
 import { BATCH3 } from "@/lib/economy";
@@ -24,6 +24,7 @@ import {
   syncRemoteEarnings,
   setPhotoShown,
   setMainPhoto,
+  preloadPhotoCheck,
   addMyPhoto,
   deleteMyPhoto,
 } from "@/lib/local-api";
@@ -387,8 +388,18 @@ function Me() {
   const p = me.data?.profile;
   const w = me.data?.wallet;
   // Task 104: photo management on the You page.
-  const allPhotos: string[] = p ? (p.photos?.length ? p.photos : p.photo_data ? [p.photo_data] : []) : [];
+  const savedPhotos: string[] = p ? (p.photos?.length ? p.photos : p.photo_data ? [p.photo_data] : []) : [];
   const [photoBusy, setPhotoBusy] = useState(false);
+  // BUG-079: optimistic "Set as main": show the tapped photo as main at once, roll back on error.
+  const [mainPending, setMainPending] = useState<string | null>(null);
+  const pendingIdx = mainPending ? savedPhotos.findIndex((x) => photoId(x) === mainPending) : -1;
+  const allPhotos: string[] =
+    pendingIdx > 0
+      ? [savedPhotos[pendingIdx], savedPhotos[0], ...savedPhotos.filter((_, k) => k !== 0 && k !== pendingIdx)]
+      : savedPhotos;
+  useEffect(() => {
+    preloadPhotoCheck();
+  }, []);
   const [photoMsg, setPhotoMsg] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   async function photoAction(fn: () => Promise<unknown>) {
@@ -422,7 +433,7 @@ function Me() {
           <div className="grid grid-cols-3 gap-1">
             {allPhotos.map((src: string, i: number) => {
               const id = photoId(src);
-              const hidden = i > 0 && !(p.shown_photos ?? []).includes(id);
+              const hidden = i > 0 && (pendingIdx > 0 && i === 1 ? true : !(p.shown_photos ?? []).includes(id));
               return (
                 <div key={id + i} className="flex flex-col" data-testid="me-photo-cell">
                 <button
@@ -449,7 +460,7 @@ function Me() {
                     </>
                   ) : null}
                   {i === 0 ? (
-                    <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white">Main photo</span>
+                    <span className="absolute bottom-2 left-2 rounded-full bg-black/60 px-2 py-0.5 text-[10px] text-white" data-testid="me-photo-main-badge">{pendingIdx > 0 ? "Saving…" : "Main photo"}</span>
                   ) : null}
                   {(p.pending_photos ?? []).includes(id) ? (
                     <span data-testid="me-photo-pending" className="absolute top-2 left-2 rounded-full bg-gold px-2 py-0.5 text-[10px] text-black">
@@ -469,7 +480,10 @@ function Me() {
                     </div>
                   ) : (
                     <div className="flex gap-1 p-1">
-                      <button type="button" data-testid="me-photo-main" disabled={photoBusy} onClick={() => void photoAction(() => setMainPhoto({ data: { id } }))} className="flex-1 truncate rounded-full border border-border px-1 py-1 text-[11px]">
+                      <button type="button" data-testid="me-photo-main" disabled={photoBusy} onClick={() => {
+                          setMainPending(id);
+                          void photoAction(() => setMainPhoto({ data: { id } })).finally(() => setMainPending(null));
+                        }} className="flex-1 truncate rounded-full border border-border px-1 py-1 text-[11px]">
                         Set as main
                       </button>
                       <button

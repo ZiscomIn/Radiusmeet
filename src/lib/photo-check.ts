@@ -51,6 +51,13 @@ function loadModels() {
   return modelsPromise;
 }
 
+/** BUG-079: warm the models in the background (no-op under the e2e stub). */
+export function preloadPhotoModels() {
+  if (typeof window === "undefined") return;
+  if (typeof (globalThis as { __rmPhotoCheck?: Stub }).__rmPhotoCheck === "function") return;
+  loadModels().catch(() => {});
+}
+
 function loadImage(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((res, rej) => {
     const img = new Image();

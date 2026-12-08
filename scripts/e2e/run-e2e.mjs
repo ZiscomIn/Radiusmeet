@@ -159,7 +159,7 @@ async function openMemberChat(page, tag = "m") {
 
 // Task 54: shared UI flow for a board game against a demo bot + two same-device accounts.
 // playTurn() makes one move for me (the board must be on my turn).
-async function boardGameUi(page, kind, playTurn) {
+async function boardGameUi(page, kind, playTurn, afterReload) {
   await freshUser(page, { email: `bg${kind}@t.io` });
   const { conversationId, peer } = await openSampleChat(page);
   await page.goto(`${BASE}/chats/${conversationId}`);
@@ -199,6 +199,7 @@ async function boardGameUi(page, kind, playTurn) {
   await page.reload();
   await boardSel.waitFor({ timeout: 15000 });
   assert(await movesNow() >= saved, "game not kept after a reload");
+  if (afterReload) await afterReload({ boardSel, turnIsMine, movesNow });
   await page.screenshot({ path: path.join(OUT, `boardgame-${kind}.png`) });
   // Contact game: no limit, a friendly reminder after 3 days.
   const age = async (contact) => page.evaluate(([c]) => {
@@ -1114,11 +1115,16 @@ const suites = {
     const oldMainId = await tiles.first().getAttribute("data-photo-id");
     await page.locator("[data-testid=me-photo-cell]").nth(3).getByTestId("me-photo-main").click();
     await pmsg(/clear photo of yourself/);
-    assert((await tiles.first().getAttribute("data-photo-id")) === oldMainId, "main must not change after a failed face check");
+    await page.waitForFunction((id) => document.querySelector("[data-testid=me-photo]")?.getAttribute("data-photo-id") === id, oldMainId, { timeout: 5000 });
+    assert((await tiles.first().getAttribute("data-photo-id")) === oldMainId, "main must roll back after a failed face check");
     // Green becomes main; the old main becomes a hidden extra.
     const greenId = await tiles.nth(4).getAttribute("data-photo-id");
+    const t0 = Date.now();
     await page.locator("[data-testid=me-photo-cell]").nth(4).getByTestId("me-photo-main").click();
     await page.waitForFunction((id) => document.querySelector("[data-testid=me-photo]")?.getAttribute("data-photo-id") === id, greenId, { timeout: 15000 });
+    // BUG-079: the tapped photo shows as main at once (optimistic), not after the check + sync.
+    assert(Date.now() - t0 < 800, `set as main should show within ~500 ms (took ${Date.now() - t0} ms)`);
+    await page.waitForFunction(() => /Main photo/.test(document.querySelector("[data-testid=me-photo-main-badge]")?.textContent || ""), null, { timeout: 15000 });
     assert((await tiles.nth(1).getAttribute("data-photo-id")) === oldMainId && (await tiles.nth(1).getAttribute("data-hidden")) === "1", "old main should be the first extra, hidden");
     const discMain = await inApp(page, async ({ api, store, arg }) => {
       const mine = store.getProfile().photos[0];
@@ -1672,6 +1678,46 @@ const suites = {
       await page.locator("[data-testid^=ch-][data-movable]").first().click();
       await page.locator("[data-testid^=ch-][data-target]").first().click();
       if (await page.getByTestId("ch-promo").count()) await page.getByTestId("ch-promo-q").click();
+    }, async ({ boardSel, turnIsMine, movesNow }) => {
+      // Task 54b: headless Chromium has software WebGL, so the 2D board is the default (low-end fallback).
+      assert(await page.getByTestId("ch-3d").count() === 0 && await page.getByTestId("ch-0").count() === 1, "2D fallback expected on software WebGL");
+      await page.getByTestId("ch-view").click();
+      await page.locator("[data-testid=ch3d-host][data-loaded='1']").waitFor({ timeout: 30000 });
+      if ((await boardSel.getAttribute("data-status")) === "playing") {
+        await turnIsMine();
+        const mv = await page.evaluate(async () => {
+          const { legalChess } = await import("/src/lib/boardgames/chess.ts");
+          const g = Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0];
+          const st = JSON.parse(g.state);
+          const side = g.players.indexOf(g.turn) === 0 ? 0 : 1;
+          const all = [0, 1].flatMap((sd) => legalChess(st, sd).map((m) => ({ ...m, sd })));
+          const pick = all.find((m) => !m.promo && st.b[m.to] === "." && m.sd === side) || all.find((m) => !m.promo && st.b[m.to] === ".");
+          return pick;
+        });
+        assert(mv, "no legal chess move found for the 3D tap test");
+        const before = await movesNow();
+        const tapSq = async (sq) => {
+          const pt = await page.evaluate((q) => document.querySelector("[data-testid=ch3d-host]").__sqPoint(q), sq);
+          await page.mouse.click(pt.x, pt.y);
+        };
+        await tapSq(mv.from);
+        await tapSq(mv.to);
+        await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) > b, before, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("[data-testid=ch3d-host]")?.dataset.animating === "0", null, { timeout: 8000 });
+      }
+      // Every drawn piece sits on its own square, no leftovers (e.g. a captured piece that never sank).
+      {
+        const d = await page.evaluate(() => {
+          const h = document.querySelector("[data-testid=ch3d-host]");
+          return { drawn: h.__drawn(), board: h.dataset.board };
+        });
+        assert(d.drawn === d.board, `3D pieces differ from the board: ${JSON.stringify(d)}`);
+      }
+      await page.screenshot({ path: path.join(OUT, "boardgame-chess-3d.png") });
+      // Back to 2D: the choice is remembered.
+      await page.getByTestId("ch-view").click();
+      await page.getByTestId("ch-0").waitFor({ timeout: 5000 });
+      assert(await page.evaluate(() => localStorage.getItem("radiusmeet.chess3d")) === "off", "2D/3D choice not saved");
     });
   },
 
