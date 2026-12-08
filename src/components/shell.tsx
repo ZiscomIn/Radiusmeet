@@ -5,7 +5,7 @@ import { getMe, signOutAll } from "@/lib/local-api";
 import { cn } from "@/lib/utils";
 
 const TABS = [
-  { to: "/discover", label: "Meet", icon: Compass },
+  { to: "/discover", label: "Find", icon: Compass },
   { to: "/chats", label: "Chats", icon: MessageCircle },
   { to: "/wallet", label: "Wallet", icon: Wallet },
   { to: "/me", label: "You", icon: UserRound },
@@ -16,7 +16,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const isAdmin = Boolean(me.data?.profile?.is_admin);
-  // Task 66: no "Meet" tab until the user enters Meet new people (Contacts-only by default).
+  // Task 66 + 108: the "Find" (Discover) tab only while Discoverable is ON.
   const tabs = me.data?.profile?.discoverable === false ? TABS.filter((t) => t.to !== "/discover") : TABS;
 
   function onSignOut() {

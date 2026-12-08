@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { MessageCircle } from "lucide-react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
 import { LeaveMeetConfirm, MeetNewPeopleFlow } from "@/components/meet-new-people";
@@ -8,6 +9,8 @@ import { finishMeetInvite, noteFirstUse, shouldShowMeetInvite } from "@/lib/meet
 import { addContact, getMe, getContacts, listInbox, openContactChat, removeContact, respondContact, setFindable } from "@/lib/local-api";
 import { maskName, maskText } from "@/lib/word-filter";
 import { isChatPaywallEnabled } from "@/lib/economy";
+import { SHARE_BASE_URL } from "@/lib/share-link";
+import { comeBackLine, getHomeTab, getSilencedStrangerCalls, setHomeTab, type HomeTab } from "@/lib/stranger-world";
 
 export const Route = createFileRoute("/chats/")({
   component: () => (
@@ -19,15 +22,55 @@ export const Route = createFileRoute("/chats/")({
 
 type InboxRow = Awaited<ReturnType<typeof listInbox>>["conversations"][number];
 
+const INVITE_TEXT = `Chat with me for free on RadiusMeet: ${SHARE_BASE_URL}`;
+
+/** Task 108: "Invite people" from the top menu (share sheet, or copy the text). */
+async function invitePeople(): Promise<string> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.share) {
+      await navigator.share({ title: "RadiusMeet", text: INVITE_TEXT });
+      return "Invite sent.";
+    }
+  } catch {
+    /* cancelled: fall back to copying */
+  }
+  try {
+    await navigator.clipboard.writeText(INVITE_TEXT);
+    return "Invite text copied. Paste it in any app.";
+  } catch {
+    return INVITE_TEXT;
+  }
+}
+
+function useSilencedCalls() {
+  const [n, setN] = useState(() => getSilencedStrangerCalls());
+  useEffect(() => {
+    const f = () => setN(getSilencedStrangerCalls());
+    window.addEventListener("rm-stranger-world", f);
+    return () => window.removeEventListener("rm-stranger-world", f);
+  }, []);
+  return n;
+}
+
+/**
+ * Task 108: WhatsApp-style home. Tab 1 = free chats with contacts, tab 2 = "Find new people"
+ * (Discover, chats with new people), active only while Discoverable (top right) is ON.
+ */
 function Inbox() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["inbox"], queryFn: () => listInbox() });
   const discoverable = q.data?.discoverable ?? false;
-  const [tab, setTab] = useState<"contacts" | "meet" | null>(null);
-  const active = tab ?? (q.data && discoverable ? "meet" : "contacts");
+  const [active, setActiveState] = useState<HomeTab>(() => getHomeTab());
+  const setActive = (t: HomeTab) => {
+    setHomeTab(t);
+    setActiveState(t);
+  };
   const [menu, setMenu] = useState(false);
   const [flow, setFlow] = useState(false);
   const [leave, setLeave] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [backLine, setBackLine] = useState<string | null>(null);
+  const silencedCalls = useSilencedCalls();
   const navigate = useNavigate();
   // Task 66 step 2: one gentle invite card after 3 days of use (only while OFF, never repeated).
   const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
@@ -46,53 +89,105 @@ function Inbox() {
     await Promise.all(["inbox", "me", "discover", "contacts"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
   };
   const strangerRows = (q.data?.conversations ?? []).filter((c) => !c.contact);
-  const tabBtn = (id: "contacts" | "meet", label: string) => (
+  // Badge on the Discoverable button: stranger messages + silenced calls (none while OFF).
+  const badge = discoverable ? (q.data?.stranger_unread ?? 0) + silencedCalls : 0;
+  const tabBtn = (id: HomeTab, label: string) => (
     <button
       type="button"
       role="tab"
       aria-selected={active === id}
       data-testid={`chats-tab-${id}`}
-      onClick={() => setTab(id)}
-      className={`flex-1 rounded-full px-3 py-1.5 text-sm ${active === id ? "bg-primary text-primary-fg font-semibold" : "text-muted"}`}
+      onClick={() => setActive(id)}
+      className={`flex-1 rounded-full px-3 py-1.5 text-sm ${active === id ? "bg-primary text-primary-fg font-semibold" : "text-muted"} ${id === "find" && !discoverable ? "opacity-60" : ""}`}
     >
       {label}
     </button>
   );
   return (
     <div className="px-5">
-      <div className="flex items-center justify-between">
-        <h1 className="font-display text-3xl">Chats</h1>
-        <div className="relative">
-          <button
-            type="button"
-            aria-label="Chats menu"
-            data-testid="chats-menu"
-            className="rounded-full border border-border px-3 py-1.5 text-lg leading-none"
-            onClick={() => setMenu((v) => !v)}
-          >
-            ⋮
-          </button>
-          {menu ? (
-            <div className="absolute right-0 z-30 mt-2 w-60 rounded-2xl border border-border bg-surface p-1 shadow-lg" role="menu">
-              <button type="button" role="menuitem" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setTab("contacts"); }}>
-                Add a contact
+      <div className="flex items-start justify-between gap-2">
+        <h1 className="mt-1 font-display text-3xl">Chats</h1>
+        <div className="flex items-start gap-2">
+          <div className="flex flex-col items-center">
+            <div className="relative">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={discoverable}
+                aria-label="Discoverable"
+                data-testid="discoverable-button"
+                onClick={() => (discoverable ? setLeave(true) : setFlow(true))}
+                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold ${
+                  discoverable ? "border-primary bg-primary/15 text-primary" : "border-border bg-surface text-muted"
+                }`}
+              >
+                <span className={`size-2 rounded-full ${discoverable ? "bg-emerald-400" : "bg-muted"}`} aria-hidden />
+                Discoverable {discoverable ? "ON" : "OFF"}
               </button>
-              {discoverable ? (
-                <button type="button" role="menuitem" data-testid="menu-leave-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setLeave(true); }}>
-                  Leave Meet new people
+              {badge > 0 ? (
+                <button
+                  type="button"
+                  data-testid="discoverable-badge"
+                  aria-label={`${badge} new from new people`}
+                  onClick={() => setActive("find")}
+                  className="absolute -top-2 -right-2 min-w-5 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-black"
+                >
+                  {badge > 99 ? "99+" : badge}
                 </button>
-              ) : (
-                <button type="button" role="menuitem" data-testid="menu-enter-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setFlow(true); }}>
-                  Enter Meet new people
-                </button>
-              )}
+              ) : null}
             </div>
-          ) : null}
+            <span className="mt-0.5 text-[10px] text-muted">Find new friends</span>
+          </div>
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Chats menu"
+              data-testid="chats-menu"
+              className="rounded-full border border-border px-3 py-1.5 text-lg leading-none"
+              onClick={() => setMenu((v) => !v)}
+            >
+              ⋮
+            </button>
+            {menu ? (
+              <div className="absolute right-0 z-30 mt-2 w-60 rounded-2xl border border-border bg-surface p-1 shadow-lg" role="menu">
+                <button type="button" role="menuitem" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setActive("contacts"); }}>
+                  Add a contact
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-invite"
+                  className="block w-full rounded-xl px-3 py-2 text-left text-sm"
+                  onClick={() => {
+                    setMenu(false);
+                    void invitePeople().then(setNote);
+                  }}
+                >
+                  Invite people
+                </button>
+                {discoverable ? (
+                  <button type="button" role="menuitem" data-testid="menu-leave-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setLeave(true); }}>
+                    Turn off Discoverable
+                  </button>
+                ) : (
+                  <button type="button" role="menuitem" data-testid="menu-enter-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setFlow(true); }}>
+                    Turn on Discoverable
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
+      {note ? <p data-testid="invite-note" className="mt-2 text-xs text-gold">{note}</p> : null}
+      {backLine && discoverable ? (
+        <p data-testid="come-back-line" className="mt-2 rounded-2xl border border-primary/40 bg-primary/10 px-3 py-2 text-sm">
+          {backLine}
+        </p>
+      ) : null}
       <div className="mt-3 flex gap-1 rounded-full border border-border p-1" role="tablist">
         {tabBtn("contacts", "Contacts")}
-        {tabBtn("meet", "Meet new people")}
+        {tabBtn("find", "Find new people")}
       </div>
       {invite && active === "contacts" ? (
         <div data-testid="meet-invite" className="mt-4 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
@@ -100,7 +195,7 @@ function Inbox() {
             <span className="text-2xl" aria-hidden>👋</span>
             <div className="flex-1">
               <p className="font-medium">Want to meet new people nearby?</p>
-              <p className="mt-0.5 text-xs text-muted">Optional. Your contacts don't change and you can leave any time.</p>
+              <p className="mt-0.5 text-xs text-muted">Optional. Your contacts don't change and you can turn it off any time.</p>
               <div className="mt-2 flex gap-2">
                 <button type="button" data-testid="meet-invite-open" className="rounded-full bg-primary px-3 py-1 text-xs font-semibold text-primary-fg" onClick={() => { closeInvite(); setFlow(true); }}>
                   Have a look
@@ -116,33 +211,30 @@ function Inbox() {
       {active === "contacts" ? <ContactsTab /> : discoverable ? (
         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
       ) : (
-        <div className="mt-5">
+        <div className="mt-5" data-testid="find-off">
           <div data-testid="meet-card" className="rounded-3xl border border-border bg-surface px-5 py-6 text-center">
-            <span className="text-4xl" aria-hidden>👋</span>
-            <p className="mt-2 font-display text-xl">Meet new people</p>
-            <p className="mt-1 text-sm text-muted">
-              Optional. Find people nearby who also want to chat. You can leave any time; your contacts don't change.
+            <div className="pointer-events-none opacity-40 grayscale" aria-hidden>
+              <span className="text-4xl">👋</span>
+              <p className="mt-2 font-display text-xl">Find new people</p>
+              <p className="mt-1 text-sm text-muted">Discover cards, search and chats with new people nearby.</p>
+            </div>
+            <p className="mt-3 text-sm text-muted">
+              Discoverable is off: new people see you offline. They can still message you; you'll see it when you turn it on.
             </p>
             <button type="button" data-testid="meet-enter" className="mt-4 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg" onClick={() => setFlow(true)}>
-              Enter Meet new people
+              Turn on Discoverable
             </button>
           </div>
-          {strangerRows.length ? (
-            <>
-              <p className="mt-6 text-xs font-semibold uppercase tracking-wide text-muted">Paused chats</p>
-              <ul className="mt-2 space-y-2" data-testid="paused-chats">
-                {strangerRows.map((c) => <ChatRow key={c.id} c={c} paused />)}
-              </ul>
-            </>
-          ) : null}
         </div>
       )}
       {flow ? (
         <MeetNewPeopleFlow
           onClose={() => setFlow(false)}
-          onEntered={() => {
+          onEntered={(n) => {
             setFlow(false);
-            void refreshAll().then(() => navigate({ to: "/discover" }));
+            setBackLine(comeBackLine(n));
+            setActive("find");
+            void refreshAll();
           }}
         />
       ) : null}
@@ -151,7 +243,8 @@ function Inbox() {
           onClose={() => setLeave(false)}
           onLeft={() => {
             setLeave(false);
-            setTab("contacts");
+            setBackLine(null);
+            setActive("contacts");
             void refreshAll();
           }}
         />
@@ -326,6 +419,14 @@ function ContactsTab() {
 
       <section className="rounded-2xl border border-border bg-surface p-3">
         <p className="text-sm font-medium">Add a contact</p>
+        <div data-testid="free-chat-card" className="mt-2 flex items-center gap-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 px-3 py-3 text-black shadow">
+          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/30" aria-hidden>
+            <MessageCircle className="size-5" />
+          </span>
+          <p className="text-sm">
+            <span className="font-semibold">Free chat:</span> contacts you add here chat with you for free, no tokens.
+          </p>
+        </div>
         <form className="mt-2 flex gap-2" onSubmit={(e) => void send(e)}>
           <input
             data-testid="contact-query"

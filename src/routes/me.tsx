@@ -1,3 +1,4 @@
+import { PUSH_READY, getPhoneNotify, getStrangerNotify, setPhoneNotify, setStrangerNotify } from "@/lib/stranger-world";
 import { sentence } from "@/lib/utils";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -278,6 +279,52 @@ function SoundBox() {
   );
 }
 
+/** Task 108: how new people (stranger world) notify me; contacts keep the Sound / Vibrate switches. */
+function StrangerNotifyBox() {
+  const [mode, setMode] = useState(() => getStrangerNotify());
+  const [push, setPush] = useState(() => getPhoneNotify());
+  const [note, setNote] = useState<string | null>(null);
+  const opt = (id: "badge" | "loud", label: string) => (
+    <label className="flex items-center gap-2">
+      <input
+        type="radio"
+        name="stranger-notify"
+        data-testid={`stranger-notify-${id}`}
+        checked={mode === id}
+        onChange={() => {
+          setStrangerNotify(id);
+          setMode(id);
+        }}
+      />
+      {label}
+    </label>
+  );
+  return (
+    <div className="mt-4 space-y-1 rounded-2xl border border-border p-3 text-sm" data-testid="stranger-notify">
+      <p className="text-xs text-muted">New people (Find new people)</p>
+      {opt("badge", "Badge only (no sound)")}
+      {opt("loud", "Loud: sound and/or vibration (uses the switches above)")}
+      <p className="text-[11px] text-muted">On the Chats home, new people only ever show as a number on the Discoverable button.</p>
+      {PUSH_READY ? (
+        <label className="mt-2 flex items-center gap-2 border-t border-border pt-2">
+          <input
+            type="checkbox"
+            data-testid="phone-notify"
+            checked={push}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setPush(on);
+              void setPhoneNotify(on).then((r) => setNote(r.ok ? null : "Phone notifications aren't available yet."));
+            }}
+          />
+          Phone notifications (while the app is closed)
+        </label>
+      ) : null}
+      {note ? <p className="text-[11px] text-gold">{note}</p> : null}
+    </div>
+  );
+}
+
 function SupportBox() {
   const qc = useQueryClient();
   const [body, setBody] = useState("");
@@ -524,7 +571,7 @@ function Me() {
             <div className="mt-4 rounded-2xl border border-border p-4" data-testid="me-public-card">
               <p className="text-sm font-medium">About and public card</p>
               <p className="mt-1 text-xs text-muted">
-                Your contacts always see your About. New people in Meet new people see only your public card.
+                Your contacts always see your About. New people in Find new people see only your public card.
               </p>
               <PublicCardEditor />
             </div>
@@ -549,6 +596,7 @@ function Me() {
             <LocationBox />
             <ThemeBox />
             <SoundBox />
+            <StrangerNotifyBox />
             {/* Task 66 step 2: no share link while Meet new people is OFF. */}
             {p.discoverable ? <ShareProfileBox /> : null}
 

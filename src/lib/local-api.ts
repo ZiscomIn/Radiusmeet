@@ -40,6 +40,7 @@ import {
   adminFulfillWithdraw,
   spendCredits,
   spendForSendText,
+  settlePendingCharges,
   freeSendsLeft,
   freeMessagesPerDay,
   nextPeerReplyShouldBeFree,
@@ -944,6 +945,8 @@ export async function saveProfile(args: {
     lat: number | null;
     lng: number | null;
     searchRadiusKm: number;
+    /** Task 108: "Find new friends nearby?" at the end of setup (new accounts only, default ON). */
+    findNewFriends?: boolean;
   };
 }) {
   const d = args.data;
@@ -957,10 +960,11 @@ export async function saveProfile(args: {
     throw new Error("Email and phone number are required.");
   }
   const admin = isBackendConfigured() || getFirebaseCurrentUser() ? Boolean(getProfile()?.isAdmin) : legacyAdmin(d.email, d.phone);
-  // Task 66: a NEW account starts Contacts-only (not in Meet new people, can't be found by number/email).
+  // Task 108: a NEW account is Discoverable by default ("Find new friends nearby?" switch at the end
+  // of setup); it still can't be found by number/email. Existing users keep their setting.
   const isNew = !getProfile();
   const local = saveLocalProfile({
-    ...(isNew ? { discoverable: false, findable: false } : {}),
+    ...(isNew ? { discoverable: d.findNewFriends !== false, findable: false } : {}),
     displayName: d.displayName,
     age: d.age,
     gender: d.gender,
@@ -1615,8 +1619,13 @@ export async function listInbox() {
       convs.filter((c) => c.peerKind === "user").map(async (c) => [c.peerId, await memberPresence(c.peerId)] as const),
     ),
   );
+  const discoverable = isDiscoverableProfile(profile);
   return {
-    discoverable: isDiscoverableProfile(profile),
+    discoverable,
+    // Task 108: stranger activity for the badge on the Discoverable button (none while OFF).
+    stranger_unread: discoverable
+      ? convs.reduce((n, c) => n + (!(c.peerKind === "user" && isContactConversation(c.id)) ? (c.unread ?? 0) : 0), 0)
+      : 0,
     conversations: convs.map((c) => {
       let peerName = "Chat";
       let peerAge: number | null = null;
@@ -1637,6 +1646,8 @@ export async function listInbox() {
         peerOnline = presence.get(c.peerId)?.online ?? false;
       }
       const contact = c.peerKind === "user" && isContactConversation(c.id);
+      // Task 108: a stranger with Discoverable off looks offline.
+      if (!contact && c.peerKind === "user" && getProfile(c.peerId) && !isDiscoverableProfile(getProfile(c.peerId))) peerOnline = false;
       return {
         id: c.id,
         contact,
@@ -1736,6 +1747,11 @@ export async function getChat(args: { data: { conversationId: string } }) {
     };
   }
 
+  // Task 108: a stranger with Discoverable off is "away" (shown offline); deferred tokens are
+  // charged once they're back and can read the chat.
+  const away = await isPeerAway(conv.id);
+  if (away) peer.online = false;
+  else settlePendingCharges(conv.id);
   const wallet = getWallet();
   // Task 58: contact chat: free always (no credits, no paywall, no earnings).
   const contact = conv.peerKind === "user" && isContactConversation(conv.id);
@@ -1764,6 +1780,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
     peerId: conv.peerId,
     peerKind: conv.peerKind,
     peer,
+    away,
     messages,
     wallet: {
       credits: wallet.credits,
@@ -1818,22 +1835,30 @@ async function isConversationBlocked(conversationId: string): Promise<boolean> {
   return remoteIsBlockedEitherWay(conv.peerId).catch(() => false);
 }
 
-export const PAUSED_MESSAGE = "This chat is paused: Meet new people is off. Contacts can always chat.";
+export const PAUSED_MESSAGE = "This chat is paused: Discoverable is off. Contacts can always chat.";
 
 /**
- * Task 66: a chat with someone who is not my contact needs BOTH of us in Meet new people.
- * Otherwise it is frozen (no messages, gifts, calls or games). Contacts are never paused.
+ * Task 66 + 108: a chat with someone who is not my contact is frozen while *I* am not Discoverable
+ * (no messages, gifts, calls or games from me). Contacts are never paused. If only the OTHER person
+ * turned Discoverable off they are "away": I can still message them (they see it later).
  */
 async function isConversationPaused(conversationId: string): Promise<boolean> {
   const conv = getConversation(conversationId);
   if (!conv) return false;
   if (conv.peerKind === "user" && isContactConversation(conv.id)) return false;
-  if (!isDiscoverableProfile(getProfile())) return true;
-  if (conv.peerKind !== "user") return false;
+  return !isDiscoverableProfile(getProfile());
+}
+
+export const AWAY_MESSAGE = "Away, will see your message later";
+
+/** Task 108: a stranger who turned Discoverable off: shown offline, no ringing, messages wait. */
+async function isPeerAway(conversationId: string): Promise<boolean> {
+  const conv = getConversation(conversationId);
+  if (!conv || conv.peerKind !== "user" || isContactConversation(conv.id)) return false;
   const local = getProfile(conv.peerId);
   if (local) return !isDiscoverableProfile(local);
   if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
-    // The rules hide the profile of someone who left Meet new people: unreadable = paused.
+    // The rules hide the profile of someone who isn't Discoverable: unreadable = away.
     try {
       const fp = await getFirebaseProfile(conv.peerId);
       return Boolean(fp && (fp as { discoverable?: boolean }).discoverable === false);
@@ -1978,7 +2003,9 @@ export async function sendMessage(args: { data: { conversationId: string; body: 
   if (await isConversationPaused(args.data.conversationId)) {
     return { ok: false as const, reason: "paused" as const, message: PAUSED_MESSAGE };
   }
-  const spend = spendForSendText(args.data.conversationId);
+  const away = await isPeerAway(args.data.conversationId);
+  if (!away) settlePendingCharges(args.data.conversationId);
+  const spend = spendForSendText(args.data.conversationId, { defer: away });
   if (!spend.ok) return { ok: false as const, reason: "paywall" as const };
 
   const body = args.data.body.trim().slice(0, 2000);
@@ -1996,6 +2023,7 @@ export async function sendMessage(args: { data: { conversationId: string; body: 
     kind: "text",
     locked: false,
     ...(remoteId ? { remoteId } : {}),
+    ...(spend.deferred ? { chargePending: spend.deferred } : {}),
   });
   if (remoteError) noteUndelivered(args.data.conversationId, remoteError);
 
@@ -2008,6 +2036,8 @@ export async function sendMessage(args: { data: { conversationId: string; body: 
     ok: true as const,
     willReply: Boolean(willReply),
     freeSendsLeft: spend.freeLeft,
+    away,
+    ...(away ? { awayMessage: AWAY_MESSAGE } : {}),
   };
 }
 
@@ -2325,6 +2355,9 @@ async function startCall(kind: CallKind, conversationId: string) {
   }
   if (await isConversationPaused(conversationId)) {
     return { ok: false as const, reason: "paused" as const, message: PAUSED_MESSAGE };
+  }
+  if (await isPeerAway(conversationId)) {
+    return { ok: false as const, reason: "away" as const, message: "Away right now. Send a message instead, they'll see it later." };
   }
   const callRef = `${conversationId}:${Date.now()}`;
   // Task 58: calls with a contact are free.
@@ -3388,5 +3421,9 @@ export async function setDiscoverable(args: { data: { on: boolean } }) {
   if (getFirebaseCurrentUser()) {
     await updateMyFirebaseProfile({ discoverable: args.data.on }).catch((e) => console.warn("discoverable sync failed", e));
   }
-  return { ok: true as const, discoverable: args.data.on };
+  // Task 108: back ON: one line "N new messages from new people" (unread stranger chats while away).
+  const newFromPeople = args.data.on
+    ? listConversations().reduce((n, c) => n + (c.peerKind === "user" && !isContactConversation(c.id) ? (c.unread ?? 0) : 0), 0)
+    : 0;
+  return { ok: true as const, discoverable: args.data.on, newFromPeople };
 }

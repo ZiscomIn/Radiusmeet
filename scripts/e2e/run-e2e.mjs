@@ -1326,6 +1326,12 @@ const suites = {
     const snd = page.getByTestId("sound-on");
     await snd.waitFor({ timeout: 15000 });
     assert(await snd.isChecked() && await page.getByTestId("vibrate-on").isChecked(), "Sound and Vibrate should default on");
+    // Task 108: new people notify "badge only" by default; the phone-push switch waits for the server.
+    assert(await page.getByTestId("stranger-notify-badge").isChecked(), "stranger notifications default to badge only");
+    await page.getByTestId("stranger-notify-loud").check();
+    assert(await page.evaluate(() => localStorage.getItem("rm_stranger_notify")) === "loud", "loud setting saved");
+    await page.getByTestId("stranger-notify-badge").check();
+    assert(await page.getByTestId("phone-notify").count() === 0, "phone notifications hidden until push is ready");
     await snd.uncheck();
     assert(await page.evaluate(() => localStorage.getItem("rm_sound_on")) === "0", "Sound off not saved");
     await snd.check();
@@ -2454,6 +2460,7 @@ const suites = {
     await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 5000 });
     await page.getByTestId("demo-chat-note").waitFor({ timeout: 5000 });
     await page.goto(`${BASE}/chats`);
+    await page.getByTestId("chats-tab-find").click(); // task 108: home opens on Contacts
     await page.getByTestId("inbox-demo-label").first().waitFor({ timeout: 15000 });
     await page.goto(`${BASE}/call/${r.c}`);
     await page.getByTestId("call-demo-blocked").waitFor({ timeout: 15000 });
@@ -3095,6 +3102,17 @@ const suites = {
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("chats-tab-contacts").click();
     await page.getByTestId("contact-row").first().waitFor({ timeout: 15000 });
+    // Task 108: "Free chat" gradient card above Send request; "Invite people" in the top menu.
+    assert(/Free chat: contacts you add here chat with you for free, no tokens\./.test(await page.getByTestId("free-chat-card").innerText()), "Free chat card in Add a contact");
+    const cardY = (await page.getByTestId("free-chat-card").boundingBox()).y;
+    assert(cardY < (await page.getByTestId("contact-add").boundingBox()).y, "Free chat card sits above Send request");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+    await page.evaluate(() => { Object.defineProperty(navigator, "share", { value: undefined, configurable: true }); });
+    await page.getByTestId("chats-menu").click();
+    assert(!/km/i.test(await page.getByRole("menu").innerText()), "no radius option on the home menu");
+    await page.getByTestId("menu-invite").click();
+    await page.getByTestId("invite-note").waitFor({ timeout: 5000 });
+    assert(/RadiusMeet|copied/i.test(await page.getByTestId("invite-note").innerText()), "invite people gives a share text");
     await page.getByTestId("contact-query").fill("nobody@t.io");
     await page.getByTestId("contact-add").click();
     await page.getByTestId("contact-msg").waitFor({ timeout: 10000 });
@@ -3117,9 +3135,18 @@ const suites = {
       // W opens a demo chat while on (used below).
       const peer = api.DUMMY_PROFILES.find((p) => p.gender === "man");
       out.demoConv = (await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } })).conversationId;
+      // Task 108: a NEW account is Discoverable by default ("Find new friends nearby?" ON).
+      store.localSignOut();
+      await store.localSignUp("disD@t.io", "test1234");
+      await api.saveProfile({ data: { displayName: "Dflt", age: 30, gender: "man", seeking: "women", bio: "Hi", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disD@t.io", phone: "+15550109998", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50 } });
+      out.defaultOn = (await api.getMe()).profile.discoverable === true;
+      // Editing the profile later keeps the user's own setting.
+      await api.setDiscoverable({ data: { on: false } });
+      await api.saveProfile({ data: { displayName: "Dflt", age: 30, gender: "man", seeking: "women", bio: "Hi 2", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disD@t.io", phone: "+15550109998", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50, findNewFriends: true } });
+      out.editKeeps = (await api.getMe()).profile.discoverable === false;
       store.localSignOut();
       await store.localSignUp("disN@t.io", "test1234");
-      await api.saveProfile({ data: { displayName: "Newbie", age: 30, gender: "man", seeking: "women", bio: "Hi", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disN@t.io", phone: "+15550109999", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50 } });
+      await api.saveProfile({ data: { displayName: "Newbie", age: 30, gender: "man", seeking: "women", bio: "Hi", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disN@t.io", phone: "+15550109999", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50, findNewFriends: false } });
       out.N = store.getSessionUserId();
       const me = (await api.getMe()).profile;
       out.newOff = me.discoverable === false && me.findable === false;
@@ -3135,7 +3162,9 @@ const suites = {
       return out;
     }, { W, px: PIXEL });
     assert(r.oldOn, "an account from before the switch must stay in Meet new people");
-    assert(r.newOff, "a new account must start Contacts-only with \"can find me\" off");
+    assert(r.defaultOn, "task 108: a new account must be Discoverable by default");
+    assert(r.editKeeps, "task 108: editing the profile keeps the user's Discoverable setting");
+    assert(r.newOff, "\"Find new friends nearby?\" OFF at setup = Contacts-only, \"can find me\" off");
     assert(r.newDiscover.hidden === true && r.newDiscover.n === 0, "Discover (and demo profiles) hidden while off");
     assert(!r.sendOff.ok && r.sendOff.reason === "paused" && r.safety.paused === true, `stranger chat must be paused while off: ${JSON.stringify(r.sendOff)}`);
     assert(!r.callOff.ok && r.callOff.reason === "paused", "no calls while off");
@@ -3146,7 +3175,9 @@ const suites = {
     await page.goto(`${BASE}/discover`);
     await page.waitForURL(/\/chats/, { timeout: 15000 });
     await page.getByTestId("bottom-tabs").waitFor();
-    assert(!/Meet\n|Meet$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Meet tab while Contacts-only");
+    assert(!/Find\n|Find$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Find tab while Discoverable is off");
+    assert(await page.getByTestId("discoverable-button").getAttribute("aria-checked") === "false", "Discoverable button shows OFF");
+    assert(/Find new friends/.test(await page.locator("body").innerText()), "label under the Discoverable button");
     const body = await page.locator("body").innerText();
     assert(!/stranger/i.test(body), "no \"strangers\" wording");
     // Task 66 step 2: no share link on the You page while OFF.
@@ -3166,9 +3197,10 @@ const suites = {
     await page.getByTestId("chats-tab-contacts").waitFor();
     await page.waitForTimeout(800);
     assert(await page.getByTestId("meet-invite").count() === 0, "invite card is not repeated after dismiss");
-    await page.getByTestId("chats-tab-meet").click();
-    await page.getByTestId("meet-card").waitFor();
-    assert(await page.getByTestId("paused-chats").count() === 1, "old stranger chats listed as paused");
+    await page.getByTestId("chats-tab-find").click();
+    await page.getByTestId("find-off").waitFor();
+    assert(/Turn on Discoverable/.test(await page.getByTestId("meet-enter").innerText()), "greyed Find tab offers Turn on Discoverable");
+    assert(await page.getByTestId("discoverable-badge").count() === 0, "no badge while Discoverable is off");
     await page.getByTestId("meet-enter").click();
     await page.getByTestId("meet-flow").waitFor();
     await page.getByTestId("meet-next").click();
@@ -3198,9 +3230,9 @@ const suites = {
     assert(card.goals.join("|") === "Friendship|Games|Dating" && card.about_public === false && /👋/.test(card.bio), `public card saved: ${JSON.stringify({ g: card.goals, a: card.about_public, b: card.bio })}`);
     await page.screenshot({ path: path.join(OUT, "meet-flow-safety.png") });
     await page.getByTestId("meet-turn-on").click();
-    await page.waitForURL(/\/discover/, { timeout: 15000 });
-    await page.getByTestId("bottom-tabs").waitFor();
-    await page.waitForFunction(() => /Meet/.test(document.querySelector("[data-testid=bottom-tabs]")?.textContent ?? ""), null, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "true", null, { timeout: 15000 });
+    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "turning on opens Find new people");
+    await page.waitForFunction(() => /Find/.test(document.querySelector("[data-testid=bottom-tabs]")?.textContent ?? ""), null, { timeout: 10000 });
     const on = await inApp(page, async ({ api, store, arg }) => {
       const out = { me: (await api.getMe()).profile.discoverable };
       out.send = (await api.sendMessage({ data: { conversationId: arg.conv, body: "hello" } })).ok;
@@ -3244,7 +3276,10 @@ const suites = {
       out.wSeesN = (await api.listDiscover()).people.some((p) => p.id === arg.N);
       // W is still on but N left: W's side is paused too; demo chats need W to be on (she is).
       const wConv = (await api.openChat({ data: { peerId: arg.N, peerKind: "user" } })).conversationId;
-      out.wSend = (await api.sendMessage({ data: { conversationId: wConv, body: "x" } })).reason;
+      out.wSend = await api.sendMessage({ data: { conversationId: wConv, body: "x" } });
+      out.wChat = (await api.getChat({ data: { conversationId: wConv } }));
+      out.wChat = { away: out.wChat.away, online: out.wChat.peer.online };
+      out.wCall = (await api.startAudio({ data: { conversationId: wConv } })).reason;
       await api.setDiscoverable({ data: { on: false } });
       out.demoSend = (await api.sendMessage({ data: { conversationId: arg.demoConv, body: "x" } })).reason;
       await api.setDiscoverable({ data: { on: true } });
@@ -3252,15 +3287,66 @@ const suites = {
       return out;
     }, r);
     assert(left.me === false && left.send === "paused" && !left.wSeesN, `leave: hidden + paused: ${JSON.stringify(left)}`);
-    assert(left.wSend === "paused", "the other side of a paused chat can't send either");
+    assert(left.wSend.ok && left.wSend.away && left.wSend.awayMessage === "Away, will see your message later", `task 108: strangers can still message someone who is away: ${JSON.stringify(left.wSend)}`);
+    assert(left.wChat.away === true && left.wChat.online === false, `away = shown offline: ${JSON.stringify(left.wChat)}`);
+    assert(left.wCall === "away", "no ringing someone who is away");
     assert(left.demoSend === "paused", "demo profiles only inside Meet new people");
+    await inApp(page, async ({ store, arg }) => store.setLocalUnread(arg.conv, 2), r);
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("chats-menu").click();
     await page.getByTestId("menu-enter-meet").click();
     await page.getByTestId("meet-flow").waitFor();
     assert(await page.getByTestId("meet-step").count() === 0, "intro is not repeated on return");
     await page.getByTestId("meet-turn-on").click();
-    await page.waitForURL(/\/discover/, { timeout: 15000 });
+    await page.getByTestId("come-back-line").waitFor({ timeout: 15000 });
+    assert(/^2 new messages from new people$/.test((await page.getByTestId("come-back-line").innerText()).trim()), "one line on coming back");
+
+    // Task 108: on the home (contacts) screen stranger activity is only a badge on the Discoverable button.
+    await page.getByTestId("chats-tab-contacts").click();
+    await page.getByTestId("discoverable-badge").waitFor({ timeout: 10000 });
+    assert((await page.getByTestId("discoverable-badge").innerText()).trim() === "2", "badge counts stranger messages");
+    const quiet = await page.evaluate(async () => {
+      const w = await import("/src/lib/stranger-world.ts");
+      const home = w.strangerAlertsLoud(true, "/chats");
+      w.setStrangerNotify("loud");
+      w.setHomeTab("find");
+      const loudFind = w.strangerAlertsLoud(true, "/chats");
+      const loudOff = w.strangerAlertsLoud(false, "/discover");
+      w.setStrangerNotify("badge");
+      const badgeFind = w.strangerAlertsLoud(true, "/discover");
+      w.setHomeTab("contacts");
+      return { home, loudFind, loudOff, badgeFind };
+    });
+    assert(!quiet.home && quiet.loudFind && !quiet.loudOff && !quiet.badgeFind, `stranger alert rules: ${JSON.stringify(quiet)}`);
+    await page.getByTestId("discoverable-badge").click();
+    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "tapping the badge opens Find new people");
+    // Turning Discoverable OFF from the button hides the badge.
+    await page.getByTestId("discoverable-button").click();
+    await page.getByTestId("meet-leave-confirm").click();
+    await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "false", null, { timeout: 15000 });
+    assert(await page.getByTestId("discoverable-badge").count() === 0, "OFF hides the badge");
+
+    // Tokens to someone who is away are charged only once they can read it (back ON).
+    const pay = await inApp(page, async ({ api, store, arg }) => {
+      await store.localSignIn("disW@t.io", "test1234");
+      await api.setDiscoverable({ data: { on: false } });
+      await store.localSignIn("disN@t.io", "test1234");
+      await api.setDiscoverable({ data: { on: true } });
+      await api.getMe();
+      const before = store.getWallet().credits;
+      let last = null;
+      for (let i = 0; i < 12; i++) last = await api.sendMessage({ data: { conversationId: arg.conv, body: "m" + i } });
+      const out = { before, afterSend: store.getWallet().credits, pending: store.pendingChargeTokens(), last };
+      await store.localSignIn("disW@t.io", "test1234");
+      await api.setDiscoverable({ data: { on: true } });
+      await store.localSignIn("disN@t.io", "test1234");
+      await api.getChat({ data: { conversationId: arg.conv } });
+      out.afterRead = store.getWallet().credits;
+      out.pendingAfter = store.pendingChargeTokens();
+      return out;
+    }, r);
+    assert(pay.last.ok && pay.last.away && pay.afterSend === pay.before && pay.pending > 0, `no tokens while away: ${JSON.stringify(pay)}`);
+    assert(pay.afterRead === pay.before - pay.pending && pay.pendingAfter === 0, `charged once back: ${JSON.stringify(pay)}`);
   },
 
   async ui(page, ctx) {

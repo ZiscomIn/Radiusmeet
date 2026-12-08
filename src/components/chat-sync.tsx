@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { listInbox, watchRemoteInbox } from "@/lib/local-api";
 import { isBlockedEitherWay } from "@/lib/local-store";
 import { playFeedback } from "@/lib/sounds";
+import { strangerAlertsLoud } from "@/lib/stranger-world";
 
 /** Keeps the inbox in sync with Firestore for real members (BUG-017). Renders nothing. */
 export function ChatSync() {
@@ -16,11 +17,14 @@ export function ChatSync() {
       const next = new Map(inbox.conversations.map((c) => [String(c.id), c.unread] as const));
       if (unread) {
         const here = decodeURIComponent(window.location.pathname);
+        // Task 108: new people (not contacts) never make a sound on the home screen or while
+        // Discoverable is off: badge only; inside Find new people only if set to "loud".
         const rose = inbox.conversations.some(
           (c) =>
             c.unread > (unread!.get(String(c.id)) ?? 0) &&
             here !== `/chats/${c.id}` &&
-            !isBlockedEitherWay(c.peer_id),
+            !isBlockedEitherWay(c.peer_id) &&
+            (c.contact || strangerAlertsLoud(inbox.discoverable, here)),
         );
         if (rose) playFeedback("message");
       }

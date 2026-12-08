@@ -1,7 +1,8 @@
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { openChat } from "@/lib/local-api";
-import { isBlockedEitherWay } from "@/lib/local-store";
+import { getProfile, isBlockedEitherWay, isContactWith, isDiscoverableProfile } from "@/lib/local-store";
+import { inStrangerWorld, setSilencedStrangerCalls } from "@/lib/stranger-world";
 import { remoteIsBlockedEitherWay } from "@/lib/safety";
 import {
   declineIncomingCall,
@@ -44,7 +45,13 @@ export function IncomingCallBanner() {
     };
   }, []);
 
-  const call = calls[0];
+  // Task 108: calls from new people (not contacts) only pop up inside Find new people;
+  // alerts; elsewhere they show as the number badge on the Discoverable button.
+  const discoverable = isDiscoverableProfile(getProfile());
+  const audible = calls.filter((c) => isContactWith(c.callerUid) || (discoverable && inStrangerWorld(pathname)));
+  const silenced = calls.length - audible.length;
+  useEffect(() => setSilencedStrangerCalls(silenced), [silenced]);
+  const call = audible[0];
   if (!call || pathname.startsWith("/call/")) return null;
 
   async function accept() {

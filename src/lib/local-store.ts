@@ -353,6 +353,8 @@ export type LocalMessage = {
   locked: boolean;
   /** Firestore message id (BUG-017): de-duplicates the live listener echo. */
   remoteId?: string;
+  /** Task 108: tokens owed for a message sent while the peer was away; charged once they read it. */
+  chargePending?: number;
 };
 
 export type ReportReason = "spam" | "harassment" | "fake" | "nudity" | "underage" | "other";
@@ -1175,8 +1177,8 @@ export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
  * Send text: the first freeMessagesPerDay messages each day (all chats together) are free,
  * then sendMessageCredits each. Free for everyone when the paywall switch is off.
  */
-export function spendForSendText(conversationId: string):
-  | { ok: true; freeLeft: number }
+export function spendForSendText(conversationId: string, opts?: { defer?: boolean }):
+  | { ok: true; freeLeft: number; deferred?: number }
   | { ok: false; reason: "paywall" } {
   // Task 107: always on (first ECONOMY.freeMessagesPerDay* free, then sendMessageCredits each).
   const s = read();
@@ -1197,8 +1199,14 @@ export function spendForSendText(conversationId: string):
   if (used < perDay) {
     return { ok: true, freeLeft: perDay - used - 1 };
   }
+  // Task 108: the peer is away (Discoverable off): tokens are only charged once they read it.
+  if (opts?.defer) {
+    const owed = pendingChargeTotal(s, id);
+    if (w.credits - owed >= ECONOMY.sendMessageCredits) return { ok: true, freeLeft: 0, deferred: ECONOMY.sendMessageCredits };
+    return { ok: false, reason: "paywall" };
+  }
   // After the free quota, spend credits (with or without a plan)
-  if (w.credits >= ECONOMY.sendMessageCredits) {
+  if (w.credits - pendingChargeTotal(s, id) >= ECONOMY.sendMessageCredits) {
     const paid = debit(w, ECONOMY.sendMessageCredits);
     s.wallets[id] = w;
     recordSpend(s, id, conversationId, "text", ECONOMY.sendMessageCredits, paid);
@@ -1207,6 +1215,46 @@ export function spendForSendText(conversationId: string):
     return { ok: true, freeLeft: 0 };
   }
   return { ok: false, reason: "paywall" };
+}
+
+function pendingChargeTotal(s: Store, me: string): number {
+  const mine = new Set(s.conversations.filter((c) => c.ownerId === me).map((c) => c.id));
+  return s.messages.reduce((n, m) => n + (m.sender === "me" && mine.has(m.conversationId) ? (m.chargePending ?? 0) : 0), 0);
+}
+
+/** Task 108: tokens still owed for messages sent while the peer was away (this account). */
+export function pendingChargeTokens(): number {
+  const s = read();
+  return s.sessionUserId ? pendingChargeTotal(s, s.sessionUserId) : 0;
+}
+
+/**
+ * Task 108: the peer is back (Discoverable on) and reads the chat: charge what was deferred.
+ * Returns the tokens charged. Never goes below zero (a short wallet just clears the debt).
+ */
+export function settlePendingCharges(conversationId: string): number {
+  const s = read();
+  const id = s.sessionUserId;
+  if (!id) return 0;
+  const w = ensureWallet(s, id);
+  let total = 0;
+  for (const m of s.messages) {
+    if (m.conversationId !== conversationId || m.sender !== "me" || !m.chargePending) continue;
+    const cost = Math.min(m.chargePending, Math.max(0, w.credits));
+    delete m.chargePending;
+    if (cost <= 0) continue;
+    const paid = debit(w, cost);
+    recordSpend(s, id, conversationId, "text", cost, paid);
+    total += cost;
+  }
+  if (!total) {
+    write(s);
+    return 0;
+  }
+  s.wallets[id] = w;
+  write(s);
+  notifySpend(total, "text", conversationId);
+  return total;
 }
 
 /** Can this user open a new chat? (max freeChatsOnSignup without a plan) */
@@ -1653,6 +1701,7 @@ export function appendMessage(
     locked: msg.locked ?? false,
     createdAt: now,
     ...(msg.remoteId ? { remoteId: msg.remoteId } : {}),
+    ...(msg.chargePending ? { chargePending: msg.chargePending } : {}),
   };
   s.messages.push(full);
   conv.lastBody =

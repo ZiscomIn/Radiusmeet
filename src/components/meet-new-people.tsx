@@ -10,7 +10,7 @@ import { maskName, maskText } from "@/lib/word-filter";
  * never pushed): intro -> 18+ and rules -> public card -> safety tips + what strangers see.
  * Not repeated on return: after the first time it's one confirm step.
  */
-export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void; onEntered: () => void }) {
+export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void; onEntered: (newFromPeople: number) => void }) {
   const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const p = meQ.data?.profile;
   const returning = Boolean(p?.meet_intro_done);
@@ -22,9 +22,9 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
 
   async function enter() {
     setBusy(true);
-    await setDiscoverable({ data: { on: true } });
+    const r = await setDiscoverable({ data: { on: true } });
     setBusy(false);
-    onEntered();
+    onEntered(r.ok ? r.newFromPeople : 0);
   }
 
   const btn = "rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg disabled:opacity-50";
@@ -35,13 +35,13 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
         {!returning ? <p className="text-xs text-muted" data-testid="meet-step">Step {step} of 4</p> : null}
         {step === 1 ? (
           <>
-            <h2 className="mt-1 font-display text-2xl">Meet new people</h2>
+            <h2 className="mt-1 font-display text-2xl">Find new people</h2>
             <p className="mt-2 text-sm text-muted">
               This is optional. Here you can find and chat with people nearby who also chose to be here.
             </p>
             <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
               <li>Your contacts and their free chats don't change.</li>
-              <li>You can leave any time from the Chats menu. Then nobody new can see or message you.</li>
+              <li>Turn it off any time with the Discoverable button on Chats. Then you look offline to new people.</li>
             </ul>
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
@@ -72,7 +72,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
           </>
         ) : (
           <>
-            <h2 className="mt-1 font-display text-2xl">{returning ? "Back to Meet new people?" : "Stay safe"}</h2>
+            <h2 className="mt-1 font-display text-2xl">{returning ? "Turn on Discoverable?" : "Stay safe"}</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
               <li>New people see your public card: first name, photos, age range, About (if you allow it), chat goals and a rough distance.</li>
               <li>They never see your phone number, email, exact age, area name, contacts, last seen or exact location.</li>
@@ -81,7 +81,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
               <button type="button" className={btn} data-testid="meet-turn-on" disabled={busy} onClick={() => void enter()}>
-                Turn on Meet new people
+                Turn on Discoverable
               </button>
             </div>
           </>
@@ -97,10 +97,10 @@ export function LeaveMeetConfirm({ onClose, onLeft }: { onClose: () => void; onL
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-3 sm:items-center" role="dialog" aria-modal="true" data-testid="meet-leave">
       <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-5">
-        <h2 className="font-display text-2xl">Leave Meet new people?</h2>
+        <h2 className="font-display text-2xl">Turn off Discoverable?</h2>
         <p className="mt-2 text-sm text-muted">
-          You'll be hidden right away: nobody new can see your card or message you, and chats with people who aren't
-          your contacts are paused. Your contacts stay. You can come back any time.
+          You'll look offline to new people and leave Discover. They can still message you; you get no
+          notifications or badges until you turn it back on. Your contacts don't change.
         </p>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className="rounded-full border border-border px-5 py-2 text-sm" onClick={onClose}>Stay</button>

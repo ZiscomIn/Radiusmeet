@@ -861,10 +861,10 @@ describe("task 66: Meet new people switch (discoverable)", () => {
     await assertFails(updateDoc(doc(db(A), "profiles", A), { discoverable: "yes" }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { findable: 1 }));
   });
-  test("off = stranger chats frozen: no messages, calls or games; on again works", async () => {
+  test("off = away (task 108): strangers can still message them; they can't send, call or play; on again works", async () => {
     await assertSucceeds(sendBatch(db(A), A, B));
     await off(B);
-    await assertFails(sendBatch(db(A), A, B, { id: "m2" }));
+    await assertSucceeds(sendBatch(db(A), A, B, { id: "m2" })); // B reads it later
     await assertFails(sendBatch(db(B), B, A, { id: "m3" }));
     await assertFails(setDoc(doc(db(A), "calls", "c1"), { callerUid: A, calleeUid: B, kind: "audio", status: "ringing" }));
     const players = [A, B].sort();
@@ -873,6 +873,9 @@ describe("task 66: Meet new people switch (discoverable)", () => {
       turn: A, winner: null, moves: 0, presence: {}, updatedAt: 1,
     }));
     await assertSucceeds(updateDoc(doc(db(B), "conversations", CONV), { [`unread.${B}`]: 0 })); // mark read still ok
+    await off(A); // both off: nobody can send
+    await assertFails(sendBatch(db(A), A, B, { id: "m5" }));
+    await seed((f) => updateDoc(doc(f, "profiles", A), { discoverable: true }));
     await seed((f) => updateDoc(doc(f, "profiles", B), { discoverable: true }));
     await assertSucceeds(sendBatch(db(A), A, B, { id: "m4" }));
   });

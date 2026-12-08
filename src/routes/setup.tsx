@@ -50,6 +50,9 @@ function Setup() {
   // Task 29: live selfie at sign-up (skipped when editing a profile that already has one).
   const [hasSelfie] = useState(() => Boolean(getProfile()?.selfie));
   const [selfie, setSelfie] = useState<{ data: string; pose: string } | null>(null);
+  // Task 108: new accounts are Discoverable by default; editing an existing profile hides the switch.
+  const [isNewAccount] = useState(() => !getProfile());
+  const [findNew, setFindNew] = useState(true);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -72,6 +75,7 @@ function Setup() {
           lat,
           lng,
           searchRadiusKm: radiusKm,
+          ...(isNewAccount ? { findNewFriends: findNew } : {}),
         },
       });
       if (selfie) await saveSelfie({ data: selfie });
@@ -479,6 +483,13 @@ function Setup() {
           ) : (
             <SelfieCapture onCapture={(data, pose) => setSelfie({ data, pose })} />
           )
+        ) : null}
+
+        {isNewAccount ? (
+          <label className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
+            <span>Find new friends nearby?</span>
+            <input type="checkbox" role="switch" data-testid="setup-find-new" checked={findNew} onChange={(e) => setFindNew(e.target.checked)} className="size-5" />
+          </label>
         ) : null}
 
         {error ? <p className="text-sm text-primary">{error}</p> : null}
