@@ -501,6 +501,82 @@ service cloud.firestore {
       allow delete: if ttPlayer();
     }
 
+    // Task 54: board games in a chat (snakes and ladders, checkers, ludo, chess). boardGames/{uidA_uidB}.
+    // The game's own code checks each move on both phones; these rules check who moves, the move
+    // counter, the result, a fresh start, resign, and the 3-day limit (strangers: draw; contacts:
+    // no limit). Nothing can be won. Deleted (with its moves) when closed.
+    match /boardGames/{gameId} {
+      function bgPlayer() { return signedIn() && request.auth.uid in resource.data.players; }
+      function bgNear(t) { return t is int && t > request.time.toMillis() - 300000 && t < request.time.toMillis() + 300000; }
+      function bgChanged() { return request.resource.data.diff(resource.data).affectedKeys(); }
+      function bgOwnPresence() {
+        return !('presence' in bgChanged())
+          || request.resource.data.presence.diff(resource.data.presence).affectedKeys().hasOnly([request.auth.uid]);
+      }
+      function bgFresh(d) {
+        return d.keys().hasOnly(['players', 'inviter', 'kind', 'status', 'invitedAt', 'state', 'turn', 'winner', 'moves', 'lastMoveAt', 'contact', 'presence', 'updatedAt'])
+          && d.players is list && d.players.size() == 2 && d.players[0] < d.players[1]
+          && gameId == d.players[0] + '_' + d.players[1]
+          && request.auth.uid in d.players
+          && d.inviter == request.auth.uid && d.turn == request.auth.uid
+          && d.kind in ['snakes', 'checkers', 'ludo', 'chess']
+          && d.status == 'invited' && d.winner == null && d.moves == 0
+          && d.state is string && d.state.size() <= 4000
+          && bgNear(d.invitedAt) && bgNear(d.lastMoveAt)
+          && d.presence is map && d.updatedAt is int
+          && d.contact == isContactPair(d.players[0], d.players[1])
+          && notBlockedPair(d.players)
+          && chatAllowed(d.players[0], d.players[1]);
+      }
+      function bgExpired(d) { return d.status == 'invited' && request.time.toMillis() - d.invitedAt >= 600000; }
+      function bgMove() {
+        let o = resource.data;
+        let n = request.resource.data;
+        let me = request.auth.uid;
+        return o.status == 'playing' && o.turn == me
+          && bgChanged().hasOnly(['state', 'turn', 'status', 'winner', 'moves', 'lastMoveAt', 'presence', 'updatedAt'])
+          && n.state is string && n.state.size() <= 4000
+          && n.moves == o.moves + 1
+          && n.turn in o.players
+          && bgNear(n.lastMoveAt)
+          && ((n.status == 'playing' && n.winner == null)
+              || (n.status == 'won' && n.winner == me)
+              || (n.status == 'draw' && n.winner == null))
+          && bgOwnPresence();
+      }
+      allow read: if signedIn() && (resource == null
+        ? request.auth.uid in gameId.split('_')
+        : request.auth.uid in resource.data.players);
+      allow create: if bgFresh(request.resource.data);
+      allow update: if bgPlayer() && (
+        // New invite / rematch after a finished, declined or expired one.
+        ((resource.data.status in ['won', 'draw', 'declined'] || bgExpired(resource.data))
+          && bgFresh(request.resource.data))
+        // Accept: only the invited player, within 10 minutes; the move clock starts.
+        || (resource.data.status == 'invited' && !bgExpired(resource.data)
+          && request.auth.uid != resource.data.inviter
+          && request.resource.data.status == 'playing'
+          && bgChanged().hasOnly(['status', 'lastMoveAt', 'presence', 'updatedAt'])
+          && bgNear(request.resource.data.lastMoveAt)
+          && bgOwnPresence())
+        // Not now (invitee) / cancel (inviter).
+        || (resource.data.status == 'invited' && request.resource.data.status == 'declined'
+          && bgChanged().hasOnly(['status', 'updatedAt']))
+        || bgMove()
+        // Give up: the other player wins.
+        || (resource.data.status == 'playing' && request.resource.data.status == 'won'
+          && request.resource.data.winner != request.auth.uid && request.resource.data.winner in resource.data.players
+          && bgChanged().hasOnly(['status', 'winner', 'updatedAt']))
+        // Strangers: 3 days (259200000 ms) without a move -> draw. Contacts: never.
+        || (resource.data.status == 'playing' && resource.data.contact == false
+          && request.time.toMillis() - resource.data.lastMoveAt >= 259200000
+          && request.resource.data.status == 'draw'
+          && bgChanged().hasOnly(['status', 'updatedAt']))
+        || (bgChanged().hasOnly(['presence']) && bgOwnPresence())
+      );
+      allow delete: if bgPlayer();
+    }
+
     // Task 50: the first 500 members (server-side count on the free plan). meta/founding.count only
     // grows by one, in the same write as the new member's own foundingMembers/{uid} row, whose
     // number must be the new count. Nobody can take two places, edit or delete one.

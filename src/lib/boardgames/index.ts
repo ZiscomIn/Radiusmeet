@@ -1,0 +1,14 @@
+/** Task 54: all board games by kind. */
+import type { BoardKind, GameDef } from "./core";
+import { snakes } from "./snakes";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const BOARD_GAMES: Partial<Record<BoardKind, GameDef<any, any>>> = {
+  snakes,
+};
+export function gameDef(kind: BoardKind) {
+  const d = BOARD_GAMES[kind];
+  if (!d) throw new Error(`unknown game ${kind}`);
+  return d;
+}
+export * from "./core";

@@ -157,6 +157,105 @@ async function openMemberChat(page, tag = "m") {
   }, tag);
 }
 
+// Task 54: shared UI flow for a board game against a demo bot + two same-device accounts.
+// playTurn() makes one move for me (the board must be on my turn).
+async function boardGameUi(page, kind, playTurn) {
+  await freshUser(page, { email: `bg${kind}@t.io` });
+  const { conversationId, peer } = await openSampleChat(page);
+  await page.goto(`${BASE}/chats/${conversationId}`);
+  await page.getByTestId("game-start").waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => !document.querySelector("[data-testid=game-start]")?.disabled, null, { timeout: 10000 });
+  await page.getByTestId("game-start").click();
+  await page.getByTestId(`game-help-${kind}`).click();
+  await page.getByTestId("game-rules").waitFor({ timeout: 5000 });
+  assert((await page.getByTestId("game-rules").innerText()).length > 100, "How to play text missing");
+  await page.getByTestId("game-rules-close").click();
+  await page.getByTestId(`game-pick-${kind}`).click();
+  await page.getByText("🎮 invited you to play").first().waitFor({ timeout: 10000 });
+  const boardSel = page.getByTestId("bg-board");
+  await boardSel.waitFor({ timeout: 10000 });
+  assert(await boardSel.getAttribute("data-kind") === kind, "wrong game opened");
+  { const nm = await page.getByTestId("bg-peer-name").innerText(); assert(nm.includes(peer.display_name), `board should show the opponent (${nm})`); }
+  assert(await page.getByPlaceholder("Message").isVisible(), "chat strip must stay visible under the board");
+  // How to play can be opened during the game.
+  await page.getByTestId("bg-help").click();
+  await page.getByTestId("game-rules").waitFor({ timeout: 5000 });
+  await page.getByTestId("game-rules-close").click();
+  const turnIsMine = () => page.waitForFunction(() => {
+    const b = document.querySelector("[data-testid=bg-board]");
+    return !b || b.dataset.status !== "playing" || b.dataset.turn === "me";
+  }, null, { timeout: 15000 });
+  const movesNow = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0);
+  // A few turns: my move, then the bot answers.
+  for (let i = 0; i < 3; i++) {
+    await turnIsMine();
+    if (await boardSel.getAttribute("data-status") !== "playing") break;
+    const before = await movesNow();
+    await playTurn(i);
+    await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) > b, before, { timeout: 8000 });
+  }
+  const saved = await movesNow();
+  assert(saved >= 3, `moves should be played and saved (${saved})`);
+  await page.reload();
+  await boardSel.waitFor({ timeout: 15000 });
+  assert(await movesNow() >= saved, "game not kept after a reload");
+  await page.screenshot({ path: path.join(OUT, `boardgame-${kind}.png`) });
+  // Contact game: no limit, a friendly reminder after 3 days.
+  const age = async (contact) => page.evaluate(([c]) => {
+    const all = JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}");
+    const id = Object.keys(all)[0];
+    all[id] = { ...all[id], contact: c, lastMoveAt: Date.now() - 3 * 24 * 3600_000 - 60_000 };
+    localStorage.setItem("radiusmeet.boardgames.v1", JSON.stringify(all));
+  }, [contact]);
+  if ((await boardSel.getAttribute("data-status")) === "playing") {
+    await turnIsMine();
+    await age(true);
+    await page.reload();
+    await page.getByTestId("bg-reminder").waitFor({ timeout: 15000 });
+    assert(await boardSel.getAttribute("data-status") === "playing", "contact game must not end after 3 days");
+    // Stranger game: 3 days without a move -> draw.
+    await age(false);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector("[data-testid=bg-board]")?.dataset.status === "draw", null, { timeout: 15000 });
+    assert(/3 days/.test(await page.getByTestId("bg-status").innerText()), "draw reason should be shown");
+  }
+  // Rematch, then give up (the bot wins), then close deletes the game.
+  await page.getByTestId("bg-rematch").click();
+  await page.waitForFunction(() => document.querySelector("[data-testid=bg-board]")?.dataset.status === "playing", null, { timeout: 10000 });
+  assert(await movesNow() === 0, "rematch should start a fresh board");
+  await page.getByTestId("bg-resign").click();
+  await page.waitForFunction(() => document.querySelector("[data-testid=bg-board]")?.dataset.status === "won", null, { timeout: 5000 });
+  assert(/wins/.test(await page.getByTestId("bg-status").innerText()), "giving up: the other player wins");
+  const tokens = await inApp(page, async ({ store }) => store.getWallet().credits);
+  await page.getByTestId("bg-close").click();
+  await boardSel.waitFor({ state: "detached", timeout: 5000 });
+  assert(await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}")).length) === 0, "closing must delete the game and its moves");
+  assert(await inApp(page, async ({ store }) => store.getWallet().credits) === tokens, "games must not change tokens");
+
+  // Two accounts on one device: A invites, B sees the card (with How to play) and accepts.
+  const A = await freshUser(page, { email: `bg${kind}a@t.io` });
+  const B = await freshUser(page, { email: `bg${kind}b@t.io`, gender: "woman" });
+  await inApp(page, async ({ store, arg }) => { store.localSignOut(); await store.localSignIn(arg, "test1234"); }, `bg${kind}a@t.io`);
+  const convA = await inApp(page, async ({ api, arg }) => (await api.openChat({ data: { peerId: arg, peerKind: "user" } })).conversationId, B);
+  await page.goto(`${BASE}/chats/${convA}`);
+  await page.getByTestId("game-start").waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => !document.querySelector("[data-testid=game-start]")?.disabled, null, { timeout: 10000 });
+  await page.getByTestId("game-start").click();
+  await page.getByTestId(`game-pick-${kind}`).click();
+  await page.getByTestId("bg-waiting").waitFor({ timeout: 5000 });
+  await inApp(page, async ({ store, arg }) => { store.localSignOut(); await store.localSignIn(arg, "test1234"); }, `bg${kind}b@t.io`);
+  const convB = await inApp(page, async ({ api, arg }) => (await api.openChat({ data: { peerId: arg, peerKind: "user" } })).conversationId, A);
+  await page.goto(`${BASE}/chats/${convB}`);
+  await page.getByTestId("bg-invite").waitFor({ timeout: 15000 });
+  assert(await page.getByTestId("bg-invite").getAttribute("data-kind") === kind, "invite card shows the game");
+  await page.getByTestId("bg-invite-help").click();
+  await page.getByTestId("game-rules").waitFor({ timeout: 5000 });
+  await page.getByTestId("game-rules-close").click();
+  await page.getByTestId("bg-accept").click();
+  await boardSel.waitFor({ timeout: 5000 });
+  assert(await boardSel.getAttribute("data-turn") === "peer", "the inviter moves first");
+}
+
 // ---------- suites ----------
 const suites = {
 
@@ -1362,6 +1461,7 @@ const suites = {
     await page.waitForFunction(() => !document.querySelector("[data-testid=game-start]")?.disabled, null, { timeout: 10000 });
     const freeBefore = await inApp(page, async ({ api, arg }) => (await api.getChat({ data: { conversationId: arg } })).wallet.free_sends_left, conversationId);
     await page.getByTestId("game-start").click();
+    await page.getByTestId("game-pick-ttt").click();
     await page.getByText("🎮 invited you to play").first().waitFor({ timeout: 10000 });
     { const freeAfter = await inApp(page, async ({ api, arg }) => (await api.getChat({ data: { conversationId: arg } })).wallet.free_sends_left, conversationId);
       assert(freeAfter === freeBefore, `invite chat line must be free (${freeBefore} -> ${freeAfter})`); }
@@ -1413,6 +1513,7 @@ const suites = {
     await page.getByTestId("game-start").waitFor({ timeout: 15000 });
     await page.waitForFunction(() => !document.querySelector("[data-testid=game-start]")?.disabled, null, { timeout: 10000 });
     await page.getByTestId("game-start").click();
+    await page.getByTestId("game-pick-ttt").click();
     await page.getByTestId("game-waiting").waitFor({ timeout: 5000 });
     await inApp(page, async ({ store }) => { store.localSignOut(); await store.localSignIn("tttb@t.io", "test1234"); });
     const convB = await inApp(page, async ({ api, arg }) => (await api.openChat({ data: { peerId: arg, peerKind: "user" } })).conversationId, A);
@@ -1423,6 +1524,35 @@ const suites = {
     await page.getByTestId("game-board").waitFor({ timeout: 5000 });
     assert(/turn/.test(await page.getByTestId("game-status").innerText()) && await page.getByTestId("game-cell-4").isDisabled(), "inviter moves first; B must wait");
     await page.screenshot({ path: path.join(OUT, "tictactoe-accept.png") });
+  },
+
+  // Task 54: board games. Logic checks, then a demo-bot game through the UI (picker, How to play,
+  // moves, saved across a reload, 3-day rules, give up, rematch, quit deletes it) and two accounts.
+  async snakes(page) {
+    const logic = await page.evaluate(async () => {
+      const c = await import("/src/lib/boardgames/core.ts");
+      const { snakes } = await import("/src/lib/boardgames/snakes.ts");
+      let g = { ...c.newInvite(snakes, "a", "b", false), status: "playing" };
+      const wrongTurn = c.applyBoardMove(snakes, g, "b", { roll: 3 });
+      const badRoll = c.applyBoardMove(snakes, g, "a", { roll: 7 });
+      const ladder = c.applyBoardMove(snakes, g, "a", { roll: 1 }); // 1 -> 38
+      const six = c.applyBoardMove(snakes, g, "a", { roll: 6 }); // extra turn
+      const near = { ...g, state: JSON.stringify({ pos: [97, 0], last: null }) };
+      const over = c.applyBoardMove(snakes, near, "a", { roll: 5 });
+      const win = c.applyBoardMove(snakes, near, "a", { roll: 3 });
+      const snake = c.applyBoardMove(snakes, { ...g, state: JSON.stringify({ pos: [14, 0], last: null }) }, "a", { roll: 2 });
+      return { wrongTurn, badRoll, ladder: JSON.parse(ladder.state).pos[0], ladderTurn: ladder.turn, sixTurn: six.turn,
+        over: JSON.parse(over.state).pos[0], win: [win.status, win.winner], snake: JSON.parse(snake.state).pos[0],
+        stale: c.isStale({ ...g, lastMoveAt: Date.now() - c.MOVE_LIMIT_MS }), draw: c.timeoutDraw({ ...g, lastMoveAt: 0 })?.status,
+        contactDraw: c.timeoutDraw({ ...g, contact: true, lastMoveAt: 0 }) ?? null };
+    });
+    assert(logic.wrongTurn === "not_your_turn" && logic.badRoll === "bad_roll", `snakes checks ${JSON.stringify(logic)}`);
+    assert(logic.ladder === 38 && logic.ladderTurn === "b" && logic.sixTurn === "a", `ladder / six ${JSON.stringify(logic)}`);
+    assert(logic.over === 97 && logic.win[0] === "won" && logic.win[1] === "a" && logic.snake === 6, `exact 100 / snake ${JSON.stringify(logic)}`);
+    assert(logic.stale && logic.draw === "draw" && logic.contactDraw === null, `3-day rule ${JSON.stringify(logic)}`);
+    await boardGameUi(page, "snakes", async () => {
+      await page.getByTestId("snakes-roll").click();
+    });
   },
 
   async paywall(page) {

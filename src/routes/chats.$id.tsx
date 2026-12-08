@@ -9,6 +9,8 @@ import { Portrait } from "@/components/portrait";
 import { SafetyMenu } from "@/components/safety-menu";
 import { PeerProfileSheet } from "@/components/peer-profile-sheet";
 import { GameBoard, GameInviteCard, useTicTacToe } from "@/components/tictactoe";
+import { BoardGameView, BoardInviteCard, GamePicker, useBoardGame } from "@/components/board-games";
+import type { BoardKind } from "@/lib/boardgames";
 import { EARLY_PRICES_NOTE, ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, gift3DPrice, isGift3DId } from "@/lib/economy";
 import { Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
@@ -106,10 +108,13 @@ function Thread() {
   // Task 76: free tic-tac-toe in any chat.
   const ttt = useTicTacToe(q.data?.peerKind, q.data?.peerId);
   // Task 91 / BUG-055: every invite (first, re-invite after expiry, rematch) posts the free chat line.
-  const inviteToGame = () =>
-    void ttt.invite().then(() =>
-      sendGameInviteLine({ data: { conversationId: id } }).then(() => qc.invalidateQueries({ queryKey: ["chat", id] })),
-    );
+  const postInviteLine = () =>
+    sendGameInviteLine({ data: { conversationId: id } }).then(() => qc.invalidateQueries({ queryKey: ["chat", id] }));
+  const inviteToGame = () => void ttt.invite().then(postInviteLine);
+  // Task 54: board games (snakes and ladders, checkers, ludo, chess); one game at a time per chat.
+  const board = useBoardGame(q.data?.peerKind, q.data?.peerId, Boolean(q.data?.wallet.contact));
+  const inviteToBoard = (k: BoardKind) => void board.invite(k).then(postInviteLine);
+  const [showPicker, setShowPicker] = useState(false);
   // Real members: live Firestore listener for this chat (BUG-017).
   useEffect(() => {
     if (!isMemberChat) return;
@@ -457,6 +462,18 @@ function Thread() {
 
       <GameInviteCard t={ttt} peer={data.peer} onInvite={inviteToGame} />
       <GameBoard t={ttt} peer={data.peer} onInvite={inviteToGame} />
+      <BoardInviteCard t={board} peer={data.peer} onInvite={inviteToBoard} />
+      <BoardGameView t={board} peer={data.peer} onInvite={inviteToBoard} />
+      {showPicker ? (
+        <GamePicker
+          onClose={() => setShowPicker(false)}
+          onPick={(g) => {
+            setShowPicker(false);
+            if (g === "ttt") inviteToGame();
+            else inviteToBoard(g);
+          }}
+        />
+      ) : null}
       {showGifts ? <PrefetchGift3D /> : null}
       {popup ? <Gift3DPopup key={popup.key} id={popup.gift} onDone={() => setPopup(null)} /> : null}
       {showGifts ? (
@@ -575,10 +592,10 @@ function Thread() {
         <button
           type="button"
           data-testid="game-start"
-          aria-label="Play tic-tac-toe"
+          aria-label="Play a game"
           className="h-9 rounded-full border border-border px-3 text-sm"
-          disabled={isBlocked || !ttt.ready || ttt.busy}
-          onClick={inviteToGame}
+          disabled={isBlocked || !ttt.ready || ttt.busy || !board.ready || board.busy}
+          onClick={() => setShowPicker(true)}
         >
           🎮
         </button>
