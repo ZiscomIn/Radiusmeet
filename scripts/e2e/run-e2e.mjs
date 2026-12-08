@@ -1555,6 +1555,44 @@ const suites = {
     });
   },
 
+  async checkers(page) {
+    const logic = await page.evaluate(async () => {
+      const c = await import("/src/lib/boardgames/core.ts");
+      const k = await import("/src/lib/boardgames/checkers.ts");
+      const def = k.checkers;
+      let g = { ...c.newInvite(def, "a", "b", false), status: "playing" };
+      const first = k.legalCheckers(def.init(), 0).length;
+      const back = c.applyBoardMove(def, g, "a", { from: 40, to: 49 }); // backwards onto a piece
+      const ok = c.applyBoardMove(def, g, "a", { from: 40, to: 33 });
+      // Forced capture + double jump: a man at 44, foes at 35 and 19 -> must jump 44->26, then 26->12.
+      const B = (pieces) => { const a = Array(64).fill("."); for (const [i, p] of pieces) a[i] = p; return a.join(""); };
+      const s1 = { b: B([[44, "a"], [35, "z"], [19, "z"], [1, "z"], [62, "a"]]), jump: -1, quiet: 0, last: null };
+      const forced = k.legalCheckers(s1, 0);
+      let g2 = { ...g, state: JSON.stringify(s1) };
+      const step = c.applyBoardMove(def, g2, "a", { from: 62, to: 53 });
+      g2 = c.applyBoardMove(def, g2, "a", { from: 44, to: 26 });
+      const again = g2.turn;
+      g2 = c.applyBoardMove(def, g2, "a", { from: 26, to: 12 });
+      const after = JSON.parse(g2.state);
+      // Promotion + win: the last foe piece is taken.
+      const s3 = { b: B([[10, "a"], [55, "z"]]), jump: -1, quiet: 0, last: null };
+      const prom = c.applyBoardMove(def, { ...g, state: JSON.stringify(s3) }, "a", { from: 10, to: 3 });
+      const s4 = { b: B([[19, "A"], [10, "z"]]), jump: -1, quiet: 0, last: null };
+      const win = c.applyBoardMove(def, { ...g, state: JSON.stringify(s4) }, "a", { from: 19, to: 1 });
+      return { first, back, okTurn: ok.turn, forced: forced.map((m) => m.to), step, again, after: [after.b[12], after.b[35], after.b[19], g2.turn],
+        prom: JSON.parse(prom.state).b[3], win: [win.status, win.winner] };
+    });
+    assert(logic.first === 7 && logic.back === "illegal" && logic.okTurn === "b", `checkers basics ${JSON.stringify(logic)}`);
+    assert(JSON.stringify(logic.forced) === "[26]" && logic.step === "illegal" && logic.again === "a", `forced capture ${JSON.stringify(logic)}`);
+    assert(JSON.stringify(logic.after) === JSON.stringify(["a", ".", ".", "b"]), `double jump ${JSON.stringify(logic)}`);
+    assert(logic.prom === "A" && logic.win[0] === "won" && logic.win[1] === "a", `king / win ${JSON.stringify(logic)}`);
+    await boardGameUi(page, "checkers", async () => {
+      const sel = page.locator("[data-testid^=ck-][data-movable]").first();
+      await sel.click();
+      await page.locator("[data-testid^=ck-][data-target]").first().click();
+    });
+  },
+
   async paywall(page) {
     // Default mode: switch is OFF, text chat is free and unlimited.
     await freshUser(page, { email: "pwoff@t.io" });

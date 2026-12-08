@@ -32,6 +32,7 @@ import {
   type Side,
 } from "@/lib/boardgames";
 import { SnakesBoard } from "@/components/boardgames/snakes-board";
+import { CheckersBoard } from "@/components/boardgames/checkers-board";
 
 type Peer = { name: string; photo: string | null; hue: number };
 
@@ -297,6 +298,8 @@ function renderBoard(kind: BoardKind, p: BoardProps): ReactNode {
   switch (kind) {
     case "snakes":
       return <SnakesBoard {...p} />;
+    case "checkers":
+      return <CheckersBoard {...p} />;
     default:
       return null;
   }
