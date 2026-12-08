@@ -1593,6 +1593,39 @@ const suites = {
     });
   },
 
+  async ludo(page) {
+    const logic = await page.evaluate(async () => {
+      const c = await import("/src/lib/boardgames/core.ts");
+      const { ludo } = await import("/src/lib/boardgames/ludo.ts");
+      const g = { ...c.newInvite(ludo, "a", "b", false), status: "playing" };
+      const st = (s) => ({ ...g, state: JSON.stringify(s) });
+      const S = (t0, t1, extra = {}) => ({ t: [t0, t1], roll: 0, sixes: 0, last: null, ...extra });
+      const pickFirst = c.applyBoardMove(ludo, g, "a", { token: 0 });
+      const noSix = c.applyBoardMove(ludo, g, "a", { roll: 4 }); // all in the yard: pass
+      const six = c.applyBoardMove(ludo, g, "a", { roll: 6 });
+      const out = c.applyBoardMove(ludo, six, "a", { token: 2 });
+      // Capture: red piece at 3 rolls 2 -> square 5; yellow piece at progress 31 = square 5.
+      const cut = c.applyBoardMove(ludo, st(S([3, -1, -1, -1], [31, -1, -1, -1], { roll: 2 })), "a", { token: 0 });
+      // Safe square 8: no capture (yellow at progress 34 = square 8).
+      const safe = c.applyBoardMove(ludo, st(S([6, -1, -1, -1], [34, -1, -1, -1], { roll: 2 })), "a", { token: 0 });
+      const overshoot = c.applyBoardMove(ludo, st(S([54, -1, -1, -1], [-1, -1, -1, -1], { roll: 5 })), "a", { token: 0 });
+      const win = c.applyBoardMove(ludo, st(S([54, 56, 56, 56], [-1, -1, -1, -1], { roll: 2 })), "a", { token: 0 });
+      const third = c.applyBoardMove(ludo, st(S([5, -1, -1, -1], [-1, -1, -1, -1], { sixes: 2 })), "a", { roll: 6 });
+      return { pickFirst, noSixTurn: noSix.turn, sixTurn: six.turn, out: [JSON.parse(out.state).t[0][2], out.turn],
+        cut: [JSON.parse(cut.state).t[1][0], cut.turn], safe: [JSON.parse(safe.state).t[1][0], safe.turn],
+        overshoot, win: [win.status, win.winner], third: [JSON.parse(third.state).roll, third.turn] };
+    });
+    assert(logic.pickFirst === "roll_first" && logic.noSixTurn === "b" && logic.sixTurn === "a", `ludo roll ${JSON.stringify(logic)}`);
+    assert(JSON.stringify(logic.out) === JSON.stringify([0, "a"]), `six brings a piece out + roll again ${JSON.stringify(logic)}`);
+    assert(JSON.stringify(logic.cut) === JSON.stringify([-1, "a"]) && JSON.stringify(logic.safe) === JSON.stringify([34, "b"]), `capture / safe ${JSON.stringify(logic)}`);
+    assert(logic.overshoot === "illegal" && logic.win[0] === "won" && logic.win[1] === "a", `exact home / win ${JSON.stringify(logic)}`);
+    assert(JSON.stringify(logic.third) === JSON.stringify([0, "b"]), `three sixes lose the turn ${JSON.stringify(logic)}`);
+    await boardGameUi(page, "ludo", async () => {
+      if (await page.getByTestId("ludo-pick").count()) await page.locator("[data-testid^=ludo-token-][data-movable]").first().click();
+      else await page.getByTestId("ludo-roll").click();
+    });
+  },
+
   async paywall(page) {
     // Default mode: switch is OFF, text chat is free and unlimited.
     await freshUser(page, { email: "pwoff@t.io" });
