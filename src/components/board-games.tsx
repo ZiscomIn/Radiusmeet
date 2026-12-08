@@ -34,6 +34,7 @@ import {
 import { SnakesBoard } from "@/components/boardgames/snakes-board";
 import { CheckersBoard } from "@/components/boardgames/checkers-board";
 import { LudoBoard } from "@/components/boardgames/ludo-board";
+import { ChessBoard } from "@/components/boardgames/chess-board";
 
 type Peer = { name: string; photo: string | null; hue: number };
 
@@ -303,6 +304,8 @@ function renderBoard(kind: BoardKind, p: BoardProps): ReactNode {
       return <CheckersBoard {...p} />;
     case "ludo":
       return <LudoBoard {...p} />;
+    case "chess":
+      return <ChessBoard {...p} />;
     default:
       return null;
   }

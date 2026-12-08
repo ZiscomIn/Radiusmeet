@@ -1626,6 +1626,55 @@ const suites = {
     });
   },
 
+  async chess(page) {
+    const logic = await page.evaluate(async () => {
+      const c = await import("/src/lib/boardgames/core.ts");
+      const { chess, legalChess } = await import("/src/lib/boardgames/chess.ts");
+      const sq = (n) => (8 - Number(n[1])) * 8 + (n.charCodeAt(0) - 97);
+      const g0 = { ...c.newInvite(chess, "a", "b", false), status: "playing" };
+      const play = (g, list) => {
+        for (const [i, mv] of list.entries()) {
+          const [f, t, promo] = mv.split("-");
+          const r = c.applyBoardMove(chess, g, i % 2 === 0 ? g.turn : g.turn, { from: sq(f), to: sq(t), promo });
+          if (typeof r === "string") return `${mv}: ${r}`;
+          g = r;
+        }
+        return g;
+      };
+      const S = (b, extra = {}) => ({ ...g0, state: JSON.stringify({ b, c: "", ep: -1, half: 0, last: null, check: false, ...extra }) });
+      const B = (pieces) => { const a = Array(64).fill("."); for (const [n, p] of pieces) a[sq(n)] = p; return a.join(""); };
+      const first = legalChess(chess.init(), 0).length;
+      const wrongTurn = c.applyBoardMove(chess, g0, "b", { from: sq("e7"), to: sq("e5") });
+      const bad = c.applyBoardMove(chess, g0, "a", { from: sq("e2"), to: sq("e5") });
+      const mate = play(g0, ["f2-f3", "e7-e5", "g2-g4", "d8-h4"]);
+      // Castling both ways, not through check.
+      const cs = S(B([["e1", "K"], ["h1", "R"], ["a1", "R"], ["e8", "k"]]), { c: "KQ" });
+      const oo = c.applyBoardMove(chess, cs, "a", { from: sq("e1"), to: sq("g1") });
+      const blocked = c.applyBoardMove(chess, S(B([["e1", "K"], ["h1", "R"], ["e8", "k"], ["f8", "r"]]), { c: "K" }), "a", { from: sq("e1"), to: sq("g1") });
+      // En passant.
+      const ep = play(S(B([["e1", "K"], ["e8", "k"], ["e5", "P"], ["d7", "p"]]), {}), ["e1-e2", "d7-d5", "e5-d6"]);
+      // Promotion to a knight; pinned piece can't move; stalemate.
+      const pr = c.applyBoardMove(chess, S(B([["e1", "K"], ["e8", "k"], ["a7", "P"]])), "a", { from: sq("a7"), to: sq("a8"), promo: "n" });
+      const pin = c.applyBoardMove(chess, S(B([["e1", "K"], ["e2", "B"], ["e8", "r"], ["a8", "k"]])), "a", { from: sq("e2"), to: sq("d3") });
+      const stale = c.applyBoardMove(chess, S(B([["a8", "k"], ["c6", "K"], ["b5", "Q"]])), "a", { from: sq("b5"), to: sq("b6") });
+      const bare = c.applyBoardMove(chess, S(B([["a8", "k"], ["e4", "K"], ["e5", "p"]])), "a", { from: sq("e4"), to: sq("e5") });
+      return { first, wrongTurn, bad, mate: typeof mate === "string" ? mate : [mate.status, mate.winner],
+        oo: [JSON.parse(oo.state).b[sq("g1")], JSON.parse(oo.state).b[sq("f1")]], blocked,
+        ep: typeof ep === "string" ? ep : JSON.parse(ep.state).b[sq("d5")],
+        pr: JSON.parse(pr.state).b[sq("a8")], pin, stale: stale.status, bare: bare.status };
+    });
+    assert(logic.first === 20 && logic.wrongTurn === "not_your_turn" && logic.bad === "illegal", `chess basics ${JSON.stringify(logic)}`);
+    assert(JSON.stringify(logic.mate) === JSON.stringify(["won", "b"]), `fool's mate ${JSON.stringify(logic)}`);
+    assert(JSON.stringify(logic.oo) === JSON.stringify(["K", "R"]) && logic.blocked === "illegal", `castling ${JSON.stringify(logic)}`);
+    assert(logic.ep === "." && logic.pr === "N" && logic.pin === "illegal", `en passant / promotion / pin ${JSON.stringify(logic)}`);
+    assert(logic.stale === "draw" && logic.bare === "draw", `stalemate / bare kings ${JSON.stringify(logic)}`);
+    await boardGameUi(page, "chess", async () => {
+      await page.locator("[data-testid^=ch-][data-movable]").first().click();
+      await page.locator("[data-testid^=ch-][data-target]").first().click();
+      if (await page.getByTestId("ch-promo").count()) await page.getByTestId("ch-promo-q").click();
+    });
+  },
+
   async paywall(page) {
     // Default mode: switch is OFF, text chat is free and unlimited.
     await freshUser(page, { email: "pwoff@t.io" });
