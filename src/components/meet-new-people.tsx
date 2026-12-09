@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getMe, setDiscoverable, setPublicCard } from "@/lib/local-api";
+import { Link } from "@tanstack/react-router";
+import { acceptCommunityRules, getMe, setDiscoverable, setPublicCard } from "@/lib/local-api";
 import { ABOUT_MAX, ABOUT_PRESETS, CHAT_GOALS, MAX_GOALS, ageRange, type ChatGoal } from "@/lib/public-card";
 import { Portrait } from "@/components/portrait";
 import { maskName, maskText } from "@/lib/word-filter";
@@ -14,9 +15,9 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
   const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const p = meQ.data?.profile;
   const returning = Boolean(p?.meet_intro_done);
+  const rulesDone = Boolean(p?.rules_accepted);
   const [step, setStep] = useState(returning ? 4 : 1);
-  const [adult, setAdult] = useState(false);
-  const [rules, setRules] = useState(false);
+  const after1 = rulesDone ? 3 : 2;
   const [busy, setBusy] = useState(false);
   const firstName = (p?.display_name ?? "").trim().split(/\s+/)[0] ?? "";
 
@@ -45,30 +46,25 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
             </ul>
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
-              <button type="button" className={btn} data-testid="meet-next" onClick={() => setStep(2)}>Continue</button>
+              <button type="button" className={btn} data-testid="meet-next" onClick={() => setStep(after1)}>Continue</button>
             </div>
           </>
         ) : step === 2 ? (
           <>
-            <h2 className="mt-1 font-display text-2xl">18+ and the rules</h2>
-            <label className="mt-3 flex items-start gap-2 text-sm">
-              <input type="checkbox" data-testid="meet-adult" checked={adult} onChange={(e) => setAdult(e.target.checked)} className="mt-1" />
-              <span>I'm 18 or older.</span>
-            </label>
-            <label className="mt-2 flex items-start gap-2 text-sm">
-              <input type="checkbox" data-testid="meet-rules" checked={rules} onChange={(e) => setRules(e.target.checked)} className="mt-1" />
-              <span>I'll be respectful: no harassment, nudity, scams or asking for money. Breaking the rules can get me banned.</span>
-            </label>
-            <div className="mt-5 flex justify-end gap-2">
-              <button type="button" className={ghost} onClick={onClose}>Not now</button>
-              <button type="button" className={btn} data-testid="meet-next" disabled={!adult || !rules} onClick={() => setStep(3)}>Continue</button>
-            </div>
+            <RulesConfirm
+              onCancel={onClose}
+              cancelLabel="Not now"
+              onAccept={() => {
+                void acceptCommunityRules();
+                setStep(3);
+              }}
+            />
           </>
         ) : step === 3 ? (
           <>
             <h2 className="mt-1 font-display text-2xl">Your public card</h2>
             <p className="mt-1 text-sm text-muted">What new people see. Change it any time on the You page.</p>
-            <PublicCardEditor saveLabel="Looks good" saveTestId="meet-next" onBack={() => setStep(2)} onSaved={() => setStep(4)} />
+            <PublicCardEditor saveLabel="Looks good" saveTestId="meet-next" onBack={() => setStep(after1 === 2 ? 2 : 1)} onSaved={() => setStep(4)} />
           </>
         ) : (
           <>
@@ -86,6 +82,37 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
             </div>
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * vc19: the 18+ / rules step in positive wording (end of setup with Find friends ON, and the first
+ * time an existing user turns Find friends on). The full Community rules are behind a link.
+ */
+export function RulesConfirm({ onAccept, onCancel, cancelLabel = "Back", busy = false }: { onAccept: () => void; onCancel: () => void; cancelLabel?: string; busy?: boolean }) {
+  const [adult, setAdult] = useState(false);
+  const [kind, setKind] = useState(false);
+  return (
+    <div data-testid="rules-step">
+      <h2 className="mt-1 font-display text-2xl">Welcome to Find friends</h2>
+      <p className="mt-2 text-sm text-muted">A friendly place to meet people nearby. Please confirm:</p>
+      <label className="mt-3 flex items-start gap-2 text-sm">
+        <input type="checkbox" data-testid="meet-adult" checked={adult} onChange={(e) => setAdult(e.target.checked)} className="mt-1" />
+        <span>I'm 18 or older</span>
+      </label>
+      <label className="mt-2 flex items-start gap-2 text-sm">
+        <input type="checkbox" data-testid="meet-rules" checked={kind} onChange={(e) => setKind(e.target.checked)} className="mt-1" />
+        <span>I'll be kind and respectful to everyone</span>
+      </label>
+      <p className="mt-3 text-xs text-muted">
+        Read the full{" "}
+        <Link to="/fair-use" target="_blank" data-testid="rules-link" className="underline">Community rules</Link>
+      </p>
+      <div className="mt-5 flex justify-end gap-2">
+        <button type="button" className="rounded-full border border-border px-5 py-2 text-sm text-fg" onClick={onCancel}>{cancelLabel}</button>
+        <button type="button" className="rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg disabled:opacity-50" data-testid="meet-next" disabled={!adult || !kind || busy} onClick={onAccept}>Continue</button>
       </div>
     </div>
   );

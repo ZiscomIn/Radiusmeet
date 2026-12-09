@@ -157,6 +157,19 @@ async function openMemberChat(page, tag = "m") {
   }, tag);
 }
 
+// Task 55: free emoji bar under any game board: pops for me, the demo bot reacts back, rate-limited, free.
+async function checkReactions(page) {
+  await page.getByTestId("game-react-bar").waitFor({ timeout: 10000 });
+  const tokens = await inApp(page, async ({ store }) => store.getWallet().credits);
+  await page.getByTestId("game-react-9").click();
+  await page.locator("[data-testid=game-react-pop][data-by=me][data-emoji='🔥']").first().waitFor({ timeout: 3000 });
+  assert(await page.getByTestId("game-react-bar").getAttribute("data-cooling") === "1", "reactions must be rate-limited");
+  assert(await page.getByTestId("game-react-0").isDisabled(), "emoji buttons disabled while cooling down");
+  await page.locator("[data-testid=game-react-pop][data-by=peer]").first().waitFor({ timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("[data-testid=game-react-bar]")?.dataset.cooling === "0", null, { timeout: 5000 });
+  assert(await inApp(page, async ({ store }) => store.getWallet().credits) === tokens, "reactions must be free");
+}
+
 // Task 54: shared UI flow for a board game against a demo bot + two same-device accounts.
 // playTurn() makes one move for me (the board must be on my turn).
 async function boardGameUi(page, kind, playTurn, afterReload) {
@@ -181,6 +194,7 @@ async function boardGameUi(page, kind, playTurn, afterReload) {
   await page.getByTestId("bg-help").click();
   await page.getByTestId("game-rules").waitFor({ timeout: 5000 });
   await page.getByTestId("game-rules-close").click();
+  await checkReactions(page);
   const turnIsMine = () => page.waitForFunction(() => {
     const b = document.querySelector("[data-testid=bg-board]");
     return !b || b.dataset.status !== "playing" || b.dataset.turn === "me";
@@ -1474,6 +1488,7 @@ const suites = {
     await page.getByTestId("game-board").waitFor({ timeout: 10000 });
     { const nm = await page.getByTestId("game-peer-name").innerText(); assert(nm.includes(peer.display_name), `board should show the opponent name (${nm})`); }
     assert(await page.getByPlaceholder("Message").isVisible(), "chat strip must stay visible under the board");
+    await checkReactions(page);
     // First move, then reload: the game is kept.
     await page.getByTestId("game-cell-0").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=game-cell-0]")?.dataset.mark === "X", null, { timeout: 5000 });
@@ -1556,8 +1571,64 @@ const suites = {
     assert(logic.ladder === 38 && logic.ladderTurn === "b" && logic.sixTurn === "a", `ladder / six ${JSON.stringify(logic)}`);
     assert(logic.over === 97 && logic.win[0] === "won" && logic.win[1] === "a" && logic.snake === 6, `exact 100 / snake ${JSON.stringify(logic)}`);
     assert(logic.stale && logic.draw === "draw" && logic.contactDraw === null, `3-day rule ${JSON.stringify(logic)}`);
+    // 54b: 3D board first; every move walks box by box (both pieces, mine and the bot's), then slides.
+    const walkCheck = async (turnIsMine, movesNow, label) => {
+      await turnIsMine();
+      if ((await page.getByTestId("bg-board").getAttribute("data-status")) !== "playing") return;
+      await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=snakes-board]");
+        window.__snSeq = [el.dataset.shown];
+        window.__snObs?.disconnect();
+        window.__snObs = new MutationObserver(() => {
+          const v = el.dataset.shown;
+          if (v !== window.__snSeq.at(-1)) window.__snSeq.push(v);
+        });
+        window.__snObs.observe(el, { attributes: true, attributeFilter: ["data-shown"] });
+      });
+      const before = await movesNow();
+      await page.getByTestId("snakes-roll").click({ timeout: 20000 });
+      await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) > b, before, { timeout: 8000 });
+      await page.waitForTimeout(300);
+      await page.waitForFunction(() => document.querySelector("[data-testid=snakes-board]")?.dataset.busy === "0", null, { timeout: 30000 });
+      const r = await page.evaluate(async () => {
+        const { LADDERS, SNAKES } = await import("/src/lib/boardgames/snakes.ts");
+        const g = Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0];
+        const seq = window.__snSeq.map((s) => s.split(",").map(Number));
+        const bad = [];
+        for (let i = 1; i < seq.length; i++) for (const w of [0, 1]) {
+          const a = seq[i - 1][w], b = seq[i][w];
+          if (a !== b && b !== a + 1 && LADDERS[a] !== b && SNAKES[a] !== b) bad.push([a, b]);
+        }
+        return { seq: window.__snSeq, bad, pos: JSON.parse(g.state).pos.join(","), shown: document.querySelector("[data-testid=snakes-board]").dataset.shown };
+      });
+      assert(r.bad.length === 0, `${label}: pieces must walk one box at a time ${JSON.stringify(r)}`);
+      assert(r.shown === r.pos, `${label}: shown squares differ from the game ${JSON.stringify(r)}`);
+      return r;
+    };
     await boardGameUi(page, "snakes", async () => {
-      await page.getByTestId("snakes-roll").click();
+      await page.getByTestId("snakes-roll").click({ timeout: 20000 });
+    }, async ({ turnIsMine, movesNow }) => {
+      assert(await page.getByTestId("snakes-3d").count() === 1 && await page.getByTestId("snakes-2d").count() === 0, "3D board expected first");
+      await page.locator("[data-testid=sn3d-host][data-loaded='1']").waitFor({ timeout: 30000 });
+      const r3 = await walkCheck(turnIsMine, movesNow, "3D");
+      if (r3) {
+        await page.waitForFunction(() => document.querySelector("[data-testid=sn3d-host]")?.dataset.animating === "0", null, { timeout: 8000 });
+        const d = await page.evaluate(() => document.querySelector("[data-testid=sn3d-host]").__drawn());
+        assert(d === r3.pos, `3D pawns not on their squares: drawn ${d}, game ${r3.pos}`);
+      }
+      await page.screenshot({ path: path.join(OUT, "boardgame-snakes-3d.png") });
+      fs.mkdirSync(path.resolve("assets-src/screens/games3d"), { recursive: true });
+      await page.getByTestId("snakes-3d").screenshot({ path: path.resolve("assets-src/screens/games3d/snakes-3d-app.png") });
+      // Manual switch to 2D: same box-by-box walk.
+      await page.getByTestId("snakes-view").click();
+      await page.getByTestId("snakes-2d").waitFor({ timeout: 5000 });
+      await walkCheck(turnIsMine, movesNow, "2D");
+      // 3D fails (model can't load) -> 2D fallback by itself.
+      await page.route("**/games3d/snakes.glb", (r) => r.abort());
+      await page.reload();
+      await page.getByTestId("snakes-2d").waitFor({ timeout: 30000 });
+      assert(await page.getByTestId("snakes-3d").count() === 0, "2D fallback expected when the 3D model fails");
+      await page.unroute("**/games3d/snakes.glb");
     });
   },
 
@@ -1675,13 +1746,14 @@ const suites = {
     assert(logic.ep === "." && logic.pr === "N" && logic.pin === "illegal", `en passant / promotion / pin ${JSON.stringify(logic)}`);
     assert(logic.stale === "draw" && logic.bare === "draw", `stalemate / bare kings ${JSON.stringify(logic)}`);
     await boardGameUi(page, "chess", async () => {
+      // 54b-fix: 3D is always first; these quick turns use the 2D grid (manual 2D/3D switch).
+      if (await page.getByTestId("ch-3d").count()) await page.getByTestId("ch-view").click();
       await page.locator("[data-testid^=ch-][data-movable]").first().click();
       await page.locator("[data-testid^=ch-][data-target]").first().click();
       if (await page.getByTestId("ch-promo").count()) await page.getByTestId("ch-promo-q").click();
     }, async ({ boardSel, turnIsMine, movesNow }) => {
-      // Task 54b: headless Chromium has software WebGL, so the 2D board is the default (low-end fallback).
-      assert(await page.getByTestId("ch-3d").count() === 0 && await page.getByTestId("ch-0").count() === 1, "2D fallback expected on software WebGL");
-      await page.getByTestId("ch-view").click();
+      // 54b-fix: 3D opens first on every device (even software WebGL); no saved 2D choice after a reload.
+      assert(await page.getByTestId("ch-3d").count() === 1 && await page.getByTestId("ch-0").count() === 0, "3D board expected first");
       await page.locator("[data-testid=ch3d-host][data-loaded='1']").waitFor({ timeout: 30000 });
       if ((await boardSel.getAttribute("data-status")) === "playing") {
         await turnIsMine();
@@ -1703,7 +1775,8 @@ const suites = {
         await tapSq(mv.from);
         await tapSq(mv.to);
         await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) > b, before, { timeout: 8000 });
-        await page.waitForFunction(() => document.querySelector("[data-testid=ch3d-host]")?.dataset.animating === "0", null, { timeout: 8000 });
+        // the move lands in storage a moment before the scene picks it up: wait for the drawn pieces too
+        await page.waitForFunction(() => { const h = document.querySelector("[data-testid=ch3d-host]"); return h?.dataset.animating === "0" && h.__drawn() === h.dataset.board; }, null, { timeout: 8000 }).catch(() => {});
       }
       // Every drawn piece sits on its own square, no leftovers (e.g. a captured piece that never sank).
       {
@@ -1714,10 +1787,21 @@ const suites = {
         assert(d.drawn === d.board, `3D pieces differ from the board: ${JSON.stringify(d)}`);
       }
       await page.screenshot({ path: path.join(OUT, "boardgame-chess-3d.png") });
-      // Back to 2D: the choice is remembered.
+      // Colour rule: a1 dark, h1 light (light square at each player's bottom-right) in 2D.
       await page.getByTestId("ch-view").click();
       await page.getByTestId("ch-0").waitFor({ timeout: 5000 });
-      assert(await page.evaluate(() => localStorage.getItem("radiusmeet.chess3d")) === "off", "2D/3D choice not saved");
+      {
+        const bg = (sq) => page.getByTestId(`ch-${sq}`).evaluate((e) => getComputedStyle(e).backgroundColor);
+        const [a1, h1, a8, d1, d8] = await Promise.all([56, 63, 0, 59, 3].map(bg));
+        const lum = (c) => c.match(/\d+/g).slice(0, 3).reduce((a, b) => a + +b, 0);
+        assert(lum(h1) > lum(a1) && a8 === h1 && d1 === h1 && d8 === a1, `square colours wrong ${JSON.stringify({ a1, h1, a8, d1, d8 })}`);
+      }
+      // 3D fails (model can't load) -> 2D fallback by itself.
+      await page.route("**/games3d/chess.glb", (r) => r.abort());
+      await page.reload();
+      await page.getByTestId("ch-0").waitFor({ timeout: 30000 });
+      assert(await page.getByTestId("ch-3d").count() === 0, "2D fallback expected when the 3D model fails");
+      await page.unroute("**/games3d/chess.glb");
     });
   },
 
@@ -2243,7 +2327,7 @@ const suites = {
     const before = await inApp(page, async ({ store }) => store.getWallet().credits);
     await page.getByRole("button", { name: /^[$₹]\d/ }).first().click();
     if (await page.getByTestId("purchase-agree-box").count()) await page.getByTestId("purchase-agree-box").check(); // task 38
-    await page.getByRole("button", { name: /Add credits \(sandbox\)/ }).click();
+    await page.getByRole("button", { name: /Add tokens \(sandbox\)/ }).click();
     await page.waitForTimeout(1000);
     const after = await inApp(page, async ({ store }) => store.getWallet().credits);
     assert(after > before, "wallet UI purchase did not add credits");
@@ -2620,6 +2704,18 @@ const suites = {
     }, bId);
     assert(rev.state.blocked && !rev.state.blockedByMe, "blocked-by-peer not detected");
     assert(!rev.msg.ok && !rev.call.ok, "a blocked person could still message / call");
+    // Follow-up to task 55: blocked = no game and no in-game reactions (local store matches the rules).
+    const gr = await inApp(page, async ({ store, arg }) => {
+      const m = await import("/src/lib/game-reactions.ts");
+      const me = store.getSessionUserId();
+      const err = await m.localReactionStore.send([me, arg].sort().join("_"), me, "😊").then(() => "", (e) => String(e?.message));
+      return { err, first: m.REACTION_EMOJIS.slice(0, 2) };
+    }, bId);
+    assert(gr.err === "blocked", "a blocked person could still send a game reaction: " + gr.err);
+    assert(gr.first.join("") === "😊🙂", "smiles should come first in the emoji bar");
+    await page.goto(`${BASE}/chats/${rev.conversationId}`);
+    await page.getByTestId("blocked-banner").waitFor({ timeout: 15000 });
+    assert(await page.getByTestId("game-start").isDisabled(), "a blocked person could still open a game");
 
     // UI: report + block from the chat screen.
     await page.goto(`${BASE}/chats/${conversationId}`);
@@ -3102,7 +3198,7 @@ const suites = {
     await page.getByRole("button", { name: /^[$₹]\d/ }).first().click();
     await page.getByTestId("purchase-agree").waitFor();
     assert((await page.getByTestId("purchase-agree").innerText()).includes(CLAUSE), "purchase notice missing the clause");
-    const buyBtn = page.getByRole("button", { name: /Add credits \(sandbox\)|Buy with Play|Purchases unavailable/ });
+    const buyBtn = page.getByRole("button", { name: /Add tokens \(sandbox\)|Buy with Play|Purchases unavailable/ });
     assert(await buyBtn.isDisabled(), "buy enabled before I agree");
     await page.getByTestId("purchase-agree-box").check();
     assert(!(await buyBtn.isDisabled()), "buy still disabled after I agree");
@@ -3398,6 +3494,19 @@ const suites = {
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("chats-tab-contacts").click();
     await page.getByTestId("contact-row").first().waitFor({ timeout: 15000 });
+    // Task 108b: unread contact activity shows as a number on the Contacts tab (hidden while that tab is open).
+    await inApp(page, async ({ api, store, arg }) => {
+      const o = await api.openContactChat({ data: { peerId: arg } });
+      store.setLocalUnread(o.conversationId, 3);
+      return o;
+    }, A).then((o) => assert(o.ok, `open contact chat: ${JSON.stringify(o)}`));
+    await page.reload();
+    await page.getByTestId("chats-tab-find").click();
+    await page.getByTestId("tab-badge-contacts").waitFor({ timeout: 10000 });
+    assert((await page.getByTestId("tab-badge-contacts").innerText()).trim() === "3", "task 108b: Contacts tab badge counts contact activity");
+    assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: contact activity doesn't badge Find new people");
+    await page.getByTestId("chats-tab-contacts").click();
+    assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: badge clears on the open tab");
     // Task 108: "Free chat" gradient card above Send request; "Invite people" in the top menu.
     assert(/Free chat: contacts you add here chat with you for free, no tokens\./.test(await page.getByTestId("free-chat-card").innerText()), "Free chat card in Add a contact");
     const cardY = (await page.getByTestId("free-chat-card").boundingBox()).y;
@@ -3434,8 +3543,9 @@ const suites = {
       // Task 108: a NEW account is Discoverable by default ("Find new friends nearby?" ON).
       store.localSignOut();
       await store.localSignUp("disD@t.io", "test1234");
-      await api.saveProfile({ data: { displayName: "Dflt", age: 30, gender: "man", seeking: "women", bio: "Hi", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disD@t.io", phone: "+15550109998", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50 } });
+      await api.saveProfile({ data: { displayName: "Dflt", age: 30, gender: "man", seeking: "women", bio: "Hi", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disD@t.io", phone: "+15550109998", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50, rulesAccepted: true } });
       out.defaultOn = (await api.getMe()).profile.discoverable === true;
+      out.rulesSaved = (await api.getMe()).profile.rules_accepted === true; // vc19: setup rules step
       // Editing the profile later keeps the user's own setting.
       await api.setDiscoverable({ data: { on: false } });
       await api.saveProfile({ data: { displayName: "Dflt", age: 30, gender: "man", seeking: "women", bio: "Hi 2", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disD@t.io", phone: "+15550109998", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50, findNewFriends: true } });
@@ -3446,6 +3556,7 @@ const suites = {
       out.N = store.getSessionUserId();
       const me = (await api.getMe()).profile;
       out.newOff = me.discoverable === false && me.findable === false;
+      out.newNoRules = me.rules_accepted === false;
       const d = await api.listDiscover();
       out.newDiscover = { hidden: d.hidden, n: d.people.length };
       const oc = await api.openChat({ data: { peerId: arg.W, peerKind: "user" } });
@@ -3459,6 +3570,7 @@ const suites = {
     }, { W, px: PIXEL });
     assert(r.oldOn, "an account from before the switch must stay in Meet new people");
     assert(r.defaultOn, "task 108: a new account must be Discoverable by default");
+    assert(r.rulesSaved && r.newNoRules, "vc19: the setup 18+ / rules confirm is stored only when given");
     assert(r.editKeeps, "task 108: editing the profile keeps the user's Discoverable setting");
     assert(r.newOff, "\"Find new friends nearby?\" OFF at setup = Contacts-only, \"can find me\" off");
     assert(r.newDiscover.hidden === true && r.newDiscover.n === 0, "Discover (and demo profiles) hidden while off");
@@ -3476,7 +3588,8 @@ const suites = {
     await page.getByTestId("bottom-tabs").waitFor();
     assert(!/Find\n|Find$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Find tab while Discoverable is off");
     assert(await page.getByTestId("discoverable-button").getAttribute("aria-checked") === "false", "Discoverable button shows OFF");
-    assert(/Find new friends/.test(await page.locator("body").innerText()), "label under the Discoverable button");
+    assert(/Find friends OFF/.test(await page.getByTestId("discoverable-button").innerText()), "task 108c: button reads Find friends OFF");
+    assert(!/Discoverable/.test(await page.locator("body").innerText()), "task 108c: no Discoverable wording on the home");
     const body = await page.locator("body").innerText();
     assert(!/stranger/i.test(body), "no \"strangers\" wording");
     // Task 66 step 2: no share link on the You page while OFF.
@@ -3496,13 +3609,18 @@ const suites = {
     await page.getByTestId("chats-tab-contacts").waitFor();
     await page.waitForTimeout(800);
     assert(await page.getByTestId("meet-invite").count() === 0, "invite card is not repeated after dismiss");
-    await page.getByTestId("chats-tab-find").click();
-    await page.getByTestId("find-off").waitFor();
-    assert(/Turn on Discoverable/.test(await page.getByTestId("meet-enter").innerText()), "greyed Find tab offers Turn on Discoverable");
-    assert(await page.getByTestId("discoverable-badge").count() === 0, "no badge while Discoverable is off");
-    await page.getByTestId("meet-enter").click();
+    // vc19: heading "Home"; the Find new people tab is hidden while Find friends is OFF.
+    assert((await page.locator("h1").first().innerText()).trim() === "Home", "home heading is Home");
+    assert(await page.getByTestId("chats-tab-find").count() === 0, "no Find new people tab while Find friends is off");
+    assert(await page.getByTestId("tab-badge-find").count() === 0, "no Find new people badge while Find friends is off");
+    await page.getByTestId("discoverable-button").click();
     await page.getByTestId("meet-flow").waitFor();
     await page.getByTestId("meet-next").click();
+    await page.getByTestId("rules-step").waitFor();
+    const rulesTxt = await page.getByTestId("rules-step").innerText();
+    assert(/I'm 18 or older/.test(rulesTxt) && /kind and respectful to everyone/.test(rulesTxt), "positive 18+ / rules wording");
+    assert(!/harassment|nudity|scam|banned/i.test(rulesTxt), `no list of bad behaviours up front: ${rulesTxt}`);
+    assert(/fair-use/.test(await page.getByTestId("rules-link").getAttribute("href")), "full Community rules behind a link");
     assert(await page.getByTestId("meet-next").isDisabled(), "18+ and rules must be ticked first");
     await page.getByTestId("meet-adult").check();
     await page.getByTestId("meet-rules").check();
@@ -3602,8 +3720,9 @@ const suites = {
 
     // Task 108: on the home (contacts) screen stranger activity is only a badge on the Discoverable button.
     await page.getByTestId("chats-tab-contacts").click();
-    await page.getByTestId("discoverable-badge").waitFor({ timeout: 10000 });
-    assert((await page.getByTestId("discoverable-badge").innerText()).trim() === "2", "badge counts stranger messages");
+    await page.getByTestId("tab-badge-find").waitFor({ timeout: 10000 });
+    assert((await page.getByTestId("tab-badge-find").innerText()).trim() === "2", "task 108b: Find new people tab badge counts stranger messages");
+    assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: stranger messages don't badge the Contacts tab");
     const quiet = await page.evaluate(async () => {
       const w = await import("/src/lib/stranger-world.ts");
       const home = w.strangerAlertsLoud(true, "/chats");
@@ -3617,13 +3736,16 @@ const suites = {
       return { home, loudFind, loudOff, badgeFind };
     });
     assert(!quiet.home && quiet.loudFind && !quiet.loudOff && !quiet.badgeFind, `stranger alert rules: ${JSON.stringify(quiet)}`);
-    await page.getByTestId("discoverable-badge").click();
+    await page.getByTestId("tab-badge-find").click();
     assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "tapping the badge opens Find new people");
+    assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: badge clears on the open tab");
+    await page.getByTestId("chats-tab-contacts").click();
     // Turning Discoverable OFF from the button hides the badge.
     await page.getByTestId("discoverable-button").click();
     await page.getByTestId("meet-leave-confirm").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "false", null, { timeout: 15000 });
-    assert(await page.getByTestId("discoverable-badge").count() === 0, "OFF hides the badge");
+    assert(await page.getByTestId("tab-badge-find").count() === 0, "OFF hides the Find new people badge");
+    assert(await page.getByTestId("chats-tab-find").count() === 0, "vc19: OFF hides the Find new people tab");
 
     // Tokens to someone who is away are charged only once they can read it (back ON).
     const pay = await inApp(page, async ({ api, store, arg }) => {
@@ -3699,6 +3821,7 @@ try {
     } catch (e) {
       const shot = path.join(OUT, `FAIL_${name}.png`);
       await page.screenshot({ path: shot }).catch(() => {});
+      if (process.env.E2E_STACK) console.log(e.stack);
       results.push({ suite: name, status: "fail", ms: Date.now() - t0, error: e.message, screenshot: shot });
     }
     await context.close();

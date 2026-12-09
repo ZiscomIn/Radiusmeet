@@ -128,6 +128,7 @@ import {
   setLocalDiscoverable,
   setLocalFindable,
   setLocalMeetIntroDone,
+  setLocalRulesAccepted,
   setLocalPublicCard,
   CONTACT_REQUESTS_PER_DAY,
   type ContactLink,
@@ -814,6 +815,7 @@ export async function getMe() {
       discoverable: isDiscoverableProfile(profile),
       findable: profile.findable === true,
       meet_intro_done: Boolean(profile.meetIntroDone),
+      rules_accepted: Boolean(profile.rulesAccepted || profile.meetIntroDone),
       about_public: profile.aboutPublic !== false,
       goals: cleanGoals(profile.goals),
       age_range: ageRange(profile.age),
@@ -947,6 +949,7 @@ export async function saveProfile(args: {
     searchRadiusKm: number;
     /** Task 108: "Find new friends nearby?" at the end of setup (new accounts only, default ON). */
     findNewFriends?: boolean;
+    rulesAccepted?: boolean;
   };
 }) {
   const d = args.data;
@@ -965,6 +968,7 @@ export async function saveProfile(args: {
   const isNew = !getProfile();
   const local = saveLocalProfile({
     ...(isNew ? { discoverable: d.findNewFriends !== false, findable: false } : {}),
+    ...(d.rulesAccepted ? { rulesAccepted: true } : {}),
     displayName: d.displayName,
     age: d.age,
     gender: d.gender,
@@ -3447,6 +3451,12 @@ export async function setFindable(args: { data: { on: boolean } }) {
 }
 
 /** Task 66: enter (true) or leave (false) Meet new people. Off = fully hidden from strangers. */
+/** vc19: the 18+ / Community rules confirm (Find friends flow). */
+export async function acceptCommunityRules() {
+  setLocalRulesAccepted();
+  return { ok: true as const };
+}
+
 export async function setDiscoverable(args: { data: { on: boolean } }) {
   const p = setLocalDiscoverable(args.data.on);
   if (!p) return { ok: false as const };

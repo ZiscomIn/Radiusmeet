@@ -5,6 +5,7 @@ import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { HOBBY_OPTIONS, type SmokeDrink } from "@/lib/economy";
 import { saveProfile, saveSelfie } from "@/lib/local-api";
+import { RulesConfirm } from "@/components/meet-new-people";
 import { SelfieCapture } from "@/components/selfie-capture";
 import { getRoundedPosition, nearestCity, RADIUS_CHOICES, setLocationConsent } from "@/lib/geo";
 import { getProfile, getSessionAccount, localSignOut, photoId } from "@/lib/local-store";
@@ -53,6 +54,8 @@ function Setup() {
   // Task 108: new accounts are Discoverable by default; editing an existing profile hides the switch.
   const [isNewAccount] = useState(() => !getProfile());
   const [findNew, setFindNew] = useState(true);
+  // vc19: Find friends ON at the end of setup -> the 18+ / rules step before saving.
+  const [rulesStep, setRulesStep] = useState(false);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -75,7 +78,7 @@ function Setup() {
           lat,
           lng,
           searchRadiusKm: radiusKm,
-          ...(isNewAccount ? { findNewFriends: findNew } : {}),
+          ...(isNewAccount ? { findNewFriends: findNew, ...(findNew ? { rulesAccepted: true } : {}) } : {}),
         },
       });
       if (selfie) await saveSelfie({ data: selfie });
@@ -226,6 +229,10 @@ function Setup() {
           }
           if (!area.trim() || area.trim().length < 2) {
             setError("Please enter your city or area.");
+            return;
+          }
+          if (isNewAccount && findNew) {
+            setRulesStep(true);
             return;
           }
           save.mutate();
@@ -500,6 +507,18 @@ function Setup() {
           {save.isPending ? "Saving…" : "Enter RadiusMeet"}
         </button>
       </form>
+      {rulesStep ? (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-3 sm:items-center" role="dialog" aria-modal="true" data-testid="setup-rules">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-border bg-surface p-5">
+            <RulesConfirm
+              busy={save.isPending}
+              onCancel={() => setRulesStep(false)}
+              onAccept={() => save.mutate()}
+            />
+            {error ? <p className="mt-2 text-sm text-primary">{error}</p> : null}
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 }

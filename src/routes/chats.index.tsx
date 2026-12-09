@@ -102,7 +102,7 @@ function Inbox() {
       aria-selected={active === id}
       data-testid={`chats-tab-${id}`}
       onClick={() => setActive(id)}
-      className={`flex-1 rounded-full px-3 py-1.5 text-sm ${active === id ? "bg-primary text-primary-fg font-semibold" : "text-muted"} ${id === "find" && !discoverable ? "opacity-60" : ""}`}
+      className={`flex-1 rounded-full px-3 py-1.5 text-sm ${active === id ? "bg-primary text-primary-fg font-semibold" : "text-muted"}`}
     >
       <span className="relative inline-block">
         {label}
@@ -121,7 +121,7 @@ function Inbox() {
   return (
     <div className="px-5">
       <div className="flex items-start justify-between gap-2">
-        <h1 className="mt-1 font-display text-3xl">Chats</h1>
+        <h1 className="mt-1 font-display text-3xl">Home</h1>
         <div className="flex items-start gap-2">
           <div className="flex flex-col items-center">
             <div className="relative">
@@ -191,9 +191,9 @@ function Inbox() {
       ) : null}
       <div className="mt-3 flex gap-1 rounded-full border border-border p-1" role="tablist">
         {tabBtn("contacts", "Contacts")}
-        {tabBtn("find", "Find new people")}
+        {discoverable ? tabBtn("find", "Find new people") : null}
       </div>
-      {invite && active === "contacts" ? (
+      {invite && (active === "contacts" || !discoverable) ? (
         <div data-testid="meet-invite" className="mt-4 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
           <div className="flex items-start gap-3">
             <span className="text-2xl" aria-hidden>👋</span>
@@ -212,24 +212,8 @@ function Inbox() {
           </div>
         </div>
       ) : null}
-      {active === "contacts" ? <ContactsTab /> : discoverable ? (
+      {active === "contacts" || !discoverable ? <ContactsTab /> : (
         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
-      ) : (
-        <div className="mt-5" data-testid="find-off">
-          <div data-testid="meet-card" className="rounded-3xl border border-border bg-surface px-5 py-6 text-center">
-            <div className="pointer-events-none opacity-40 grayscale" aria-hidden>
-              <span className="text-4xl">👋</span>
-              <p className="mt-2 font-display text-xl">Find new people</p>
-              <p className="mt-1 text-sm text-muted">Discover cards, search and chats with new people nearby.</p>
-            </div>
-            <p className="mt-3 text-sm text-muted">
-              Find friends is off: new people see you offline. They can still message you; you'll see it when you turn it on.
-            </p>
-            <button type="button" data-testid="meet-enter" className="mt-4 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg" onClick={() => setFlow(true)}>
-              Turn on Find friends
-            </button>
-          </div>
-        </div>
       )}
       {flow ? (
         <MeetNewPeopleFlow

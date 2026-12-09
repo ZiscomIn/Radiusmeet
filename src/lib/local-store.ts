@@ -97,6 +97,8 @@ export type LocalProfile = {
   findable?: boolean;
   /** Task 66: the "Enter Meet new people" intro was finished once (not repeated on return). */
   meetIntroDone?: boolean;
+  /** vc19: confirmed "I'm 18 or older" + "I'll be kind and respectful" (setup or Find friends flow). */
+  rulesAccepted?: boolean;
   /** Task 66 step 2: strangers may see my About line (missing = yes; contacts always see it). */
   aboutPublic?: boolean;
   /** Task 66 step 2: up to 3 chat goals on my public card. */
@@ -834,6 +836,7 @@ export function saveLocalProfile(
     ...keepField("discoverable", data.discoverable, s.profiles[userId]?.discoverable),
     ...keepField("findable", data.findable, s.profiles[userId]?.findable),
     ...keepField("meetIntroDone", data.meetIntroDone, s.profiles[userId]?.meetIntroDone),
+    ...keepField("rulesAccepted", data.rulesAccepted, s.profiles[userId]?.rulesAccepted),
     ...keepField("aboutPublic", data.aboutPublic, s.profiles[userId]?.aboutPublic),
     ...keepField("goals", data.goals, s.profiles[userId]?.goals),
   };
@@ -2592,7 +2595,7 @@ export function findLocalByContact(q: string): LocalProfile | null {
   return null;
 }
 
-function setMyFlag(k: "discoverable" | "findable" | "meetIntroDone", on: boolean): LocalProfile | null {
+function setMyFlag(k: "discoverable" | "findable" | "meetIntroDone" | "rulesAccepted", on: boolean): LocalProfile | null {
   const s = read();
   const me = s.sessionUserId;
   const p = me ? s.profiles[me] : null;
@@ -2621,4 +2624,7 @@ export function setLocalPublicCard(v: { bio: string; aboutPublic: boolean; goals
 }
 export function setLocalMeetIntroDone() {
   return setMyFlag("meetIntroDone", true);
+}
+export function setLocalRulesAccepted() {
+  return setMyFlag("rulesAccepted", true);
 }
