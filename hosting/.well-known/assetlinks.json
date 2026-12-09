@@ -4,7 +4,7 @@
     "target": {
       "namespace": "android_app",
       "package_name": "app.radiusmeet.android",
-      "sha256_cert_fingerprints": ["REPLACE_WITH_PLAY_APP_SIGNING_SHA256", "REPLACE_WITH_UPLOAD_KEY_SHA256"]
+      "sha256_cert_fingerprints": ["55:39:60:C4:62:FC:9B:15:1C:64:18:2C:08:B6:5A:F8:0C:F3:AF:6A:36:A6:46:91:86:7A:3B:E3:B4:60:B6:8A", "55:DE:03:22:32:32:B6:AC:54:FB:74:BD:24:F8:17:CC:81:55:FD:82:7E:76:66:66:E2:40:AC:7D:11:CA:F3:49", "18:0F:EA:F2:E7:98:A8:48:10:F3:88:81:7C:9D:5C:AF:82:9E:16:78:91:AD:9D:97:30:45:3D:F8:4D:F3:15:E7"]
     }
   }
 ]
