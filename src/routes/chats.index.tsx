@@ -89,8 +89,12 @@ function Inbox() {
     await Promise.all(["inbox", "me", "discover", "contacts"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
   };
   const strangerRows = (q.data?.conversations ?? []).filter((c) => !c.contact);
-  // Badge on the Discoverable button: stranger messages + silenced calls (none while OFF).
-  const badge = discoverable ? (q.data?.stranger_unread ?? 0) + silencedCalls : 0;
+  // Task 108b: number bubbles on the home tabs. Find new people: stranger messages + silenced
+  // calls (none while Find friends is OFF). Contacts: unread contact activity. Hidden on the open tab.
+  const badges: Record<HomeTab, number> = {
+    contacts: q.data?.contact_unread ?? 0,
+    find: discoverable ? (q.data?.stranger_unread ?? 0) + silencedCalls : 0,
+  };
   const tabBtn = (id: HomeTab, label: string) => (
     <button
       type="button"
@@ -100,7 +104,18 @@ function Inbox() {
       onClick={() => setActive(id)}
       className={`flex-1 rounded-full px-3 py-1.5 text-sm ${active === id ? "bg-primary text-primary-fg font-semibold" : "text-muted"} ${id === "find" && !discoverable ? "opacity-60" : ""}`}
     >
-      {label}
+      <span className="relative inline-block">
+        {label}
+        {active !== id && badges[id] > 0 ? (
+          <span
+            data-testid={`tab-badge-${id}`}
+            aria-label={`${badges[id]} new`}
+            className="absolute -top-2.5 -right-4 min-w-5 rounded-full bg-emerald-500 px-1.5 py-0.5 text-center text-[10px] font-bold leading-none text-black"
+          >
+            {badges[id] > 99 ? "99+" : badges[id]}
+          </span>
+        ) : null}
+      </span>
     </button>
   );
   return (
@@ -114,7 +129,7 @@ function Inbox() {
                 type="button"
                 role="switch"
                 aria-checked={discoverable}
-                aria-label="Discoverable"
+                aria-label="Find friends"
                 data-testid="discoverable-button"
                 onClick={() => (discoverable ? setLeave(true) : setFlow(true))}
                 className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold ${
@@ -122,21 +137,10 @@ function Inbox() {
                 }`}
               >
                 <span className={`size-2 rounded-full ${discoverable ? "bg-emerald-400" : "bg-muted"}`} aria-hidden />
-                Discoverable {discoverable ? "ON" : "OFF"}
+                Find friends {discoverable ? "ON" : "OFF"}
               </button>
-              {badge > 0 ? (
-                <button
-                  type="button"
-                  data-testid="discoverable-badge"
-                  aria-label={`${badge} new from new people`}
-                  onClick={() => setActive("find")}
-                  className="absolute -top-2 -right-2 min-w-5 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-black"
-                >
-                  {badge > 99 ? "99+" : badge}
-                </button>
-              ) : null}
             </div>
-            <span className="mt-0.5 text-[10px] text-muted">Find new friends</span>
+            <span className="mt-0.5 text-[10px] text-muted">New people nearby</span>
           </div>
           <div className="relative">
             <button
@@ -167,11 +171,11 @@ function Inbox() {
                 </button>
                 {discoverable ? (
                   <button type="button" role="menuitem" data-testid="menu-leave-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setLeave(true); }}>
-                    Turn off Discoverable
+                    Turn off Find friends
                   </button>
                 ) : (
                   <button type="button" role="menuitem" data-testid="menu-enter-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setFlow(true); }}>
-                    Turn on Discoverable
+                    Turn on Find friends
                   </button>
                 )}
               </div>
@@ -194,7 +198,7 @@ function Inbox() {
           <div className="flex items-start gap-3">
             <span className="text-2xl" aria-hidden>👋</span>
             <div className="flex-1">
-              <p className="font-medium">Want to meet new people nearby?</p>
+              <p className="font-medium">Want to find new friends nearby?</p>
               <p className="mt-0.5 text-xs text-muted">Optional. Your contacts don't change and you can turn it off any time.</p>
               <div className="mt-2 flex gap-2">
                 <button type="button" data-testid="meet-invite-open" className="rounded-full bg-primary px-3 py-1 text-xs font-semibold text-primary-fg" onClick={() => { closeInvite(); setFlow(true); }}>
@@ -219,10 +223,10 @@ function Inbox() {
               <p className="mt-1 text-sm text-muted">Discover cards, search and chats with new people nearby.</p>
             </div>
             <p className="mt-3 text-sm text-muted">
-              Discoverable is off: new people see you offline. They can still message you; you'll see it when you turn it on.
+              Find friends is off: new people see you offline. They can still message you; you'll see it when you turn it on.
             </p>
             <button type="button" data-testid="meet-enter" className="mt-4 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg" onClick={() => setFlow(true)}>
-              Turn on Discoverable
+              Turn on Find friends
             </button>
           </div>
         </div>

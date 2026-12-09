@@ -41,7 +41,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
             </p>
             <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
               <li>Your contacts and their free chats don't change.</li>
-              <li>Turn it off any time with the Discoverable button on Chats. Then you look offline to new people.</li>
+              <li>Turn it off any time with the Find friends button on Chats. Then you look offline to new people.</li>
             </ul>
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
@@ -72,7 +72,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
           </>
         ) : (
           <>
-            <h2 className="mt-1 font-display text-2xl">{returning ? "Turn on Discoverable?" : "Stay safe"}</h2>
+            <h2 className="mt-1 font-display text-2xl">{returning ? "Turn on Find friends?" : "Stay safe"}</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
               <li>New people see your public card: first name, photos, age range, About (if you allow it), chat goals and a rough distance.</li>
               <li>They never see your phone number, email, exact age, area name, contacts, last seen or exact location.</li>
@@ -81,7 +81,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
               <button type="button" className={btn} data-testid="meet-turn-on" disabled={busy} onClick={() => void enter()}>
-                Turn on Discoverable
+                Turn on Find friends
               </button>
             </div>
           </>
@@ -97,7 +97,7 @@ export function LeaveMeetConfirm({ onClose, onLeft }: { onClose: () => void; onL
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-3 sm:items-center" role="dialog" aria-modal="true" data-testid="meet-leave">
       <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-5">
-        <h2 className="font-display text-2xl">Turn off Discoverable?</h2>
+        <h2 className="font-display text-2xl">Turn off Find friends?</h2>
         <p className="mt-2 text-sm text-muted">
           You'll look offline to new people and leave Discover. They can still message you; you get no
           notifications or badges until you turn it back on. Your contacts don't change.

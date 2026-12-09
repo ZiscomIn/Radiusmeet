@@ -168,6 +168,7 @@ export const PRIVACY: LegalDoc = {
       h: "Who can see it",
       p: [
         "Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.",
+        "Find friends: while Find friends is ON, new people nearby can find your public profile and message you. Turn it OFF any time with the Find friends button on Chats: new people then see you offline and only your contacts can chat with you.",
         "The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.",
         "Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.",
       ],

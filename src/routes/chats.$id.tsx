@@ -332,7 +332,7 @@ function Thread() {
 
       {isPaused && !safetyQ.data?.blocked ? (
         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="paused-banner">
-          This chat is paused because Discoverable is off. Turn it on (top right of Chats) to reply. Contacts can always chat for free.
+          This chat is paused because Find friends is off. Turn it on (top right of Chats) to reply. Contacts can always chat for free.
         </p>
       ) : q.data?.away && !isBlocked ? (
         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="away-banner">

@@ -487,7 +487,7 @@ function Setup() {
 
         {isNewAccount ? (
           <label className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
-            <span>Find new friends nearby?</span>
+            <span>Find friends: let new people nearby find you?</span>
             <input type="checkbox" role="switch" data-testid="setup-find-new" checked={findNew} onChange={(e) => setFindNew(e.target.checked)} className="size-5" />
           </label>
         ) : null}

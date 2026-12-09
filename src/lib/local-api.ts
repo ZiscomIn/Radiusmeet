@@ -1626,6 +1626,8 @@ export async function listInbox() {
     stranger_unread: discoverable
       ? convs.reduce((n, c) => n + (!(c.peerKind === "user" && isContactConversation(c.id)) ? (c.unread ?? 0) : 0), 0)
       : 0,
+    // Task 108b: unread contact activity (messages, gifts, calls, game moves) for the Contacts tab badge.
+    contact_unread: convs.reduce((n, c) => n + (c.peerKind === "user" && isContactConversation(c.id) ? (c.unread ?? 0) : 0), 0),
     conversations: convs.map((c) => {
       let peerName = "Chat";
       let peerAge: number | null = null;
@@ -1835,7 +1837,7 @@ async function isConversationBlocked(conversationId: string): Promise<boolean> {
   return remoteIsBlockedEitherWay(conv.peerId).catch(() => false);
 }
 
-export const PAUSED_MESSAGE = "This chat is paused: Discoverable is off. Contacts can always chat.";
+export const PAUSED_MESSAGE = "This chat is paused: Find friends is off. Contacts can always chat.";
 
 /**
  * Task 66 + 108: a chat with someone who is not my contact is frozen while *I* am not Discoverable

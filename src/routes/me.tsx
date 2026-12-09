@@ -305,7 +305,7 @@ function StrangerNotifyBox() {
       <p className="text-xs text-muted">New people (Find new people)</p>
       {opt("badge", "Badge only (no sound)")}
       {opt("loud", "Loud: sound and/or vibration (uses the switches above)")}
-      <p className="text-[11px] text-muted">On the Chats home, new people only ever show as a number on the Discoverable button.</p>
+      <p className="text-[11px] text-muted">On the Chats home, new people only ever show as a number on the Find friends button.</p>
       {PUSH_READY ? (
         <label className="mt-2 flex items-center gap-2 border-t border-border pt-2">
           <input
