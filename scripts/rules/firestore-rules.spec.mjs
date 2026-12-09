@@ -1047,6 +1047,7 @@ describe("task 55: free in-game emoji reactions", () => {
   test("players only, own doc, fixed emoji list, exact fields", async () => {
     await assertSucceeds(setDoc(r(A), ok()));
     await assertSucceeds(getDoc(r(B, A)));
+    await assertSucceeds(setDoc(doc(db(B), "gameReactions", CONV, "from", B), ok("😊")));
     await assertFails(getDoc(doc(db(C), "gameReactions", CONV, "from", A)));
     await assertFails(setDoc(doc(db(C), "gameReactions", CONV, "from", C), ok()));
     await assertFails(setDoc(r(B, A), ok()));

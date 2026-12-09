@@ -6,8 +6,9 @@
  */
 import { collection, doc, onSnapshot, serverTimestamp, setDoc } from "firebase/firestore";
 import { getFirebaseDb } from "@/lib/firebase";
+import { getSessionUserId, isBlockedEitherWay } from "@/lib/local-store";
 
-export const REACTION_EMOJIS = ["😀", "😂", "😍", "😮", "😢", "👍", "👏", "🔥"] as const;
+export const REACTION_EMOJIS = ["😊", "🙂", "😀", "😂", "😍", "😮", "😢", "👍", "👏", "🔥"] as const;
 export const REACTION_GAP_MS = 2000;
 
 export type Reaction = { by: string; emoji: string; k: string };
@@ -55,6 +56,10 @@ export const localReactionStore: ReactionStore = {
     return () => void set!.delete(cb);
   },
   async send(pairId, me, emoji) {
+    // Same as the cloud rules: no reactions between blocked people (either way).
+    const self = getSessionUserId();
+    const other = pairId.split("_").find((u) => u !== self);
+    if (self && other && pairId.split("_").includes(self) && isBlockedEitherWay(other)) throw new Error("blocked");
     const all = lsRead();
     const r = { emoji, k: newKey(), at: Date.now() };
     all[pairId] = { ...(all[pairId] ?? {}), [me]: r };

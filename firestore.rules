@@ -586,7 +586,7 @@ service cloud.firestore {
       }
       function grOk(d) {
         return d.keys().hasOnly(['emoji', 'k', 'at']) && d.keys().hasAll(['emoji', 'k', 'at'])
-          && d.emoji in ['😀', '😂', '😍', '😮', '😢', '👍', '👏', '🔥']
+          && d.emoji in ['😊', '🙂', '😀', '😂', '😍', '😮', '😢', '👍', '👏', '🔥']
           && d.k is string && d.k.size() <= 16
           && d.at == request.time;
       }
