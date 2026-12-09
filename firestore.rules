@@ -577,6 +577,28 @@ service cloud.firestore {
       allow delete: if bgPlayer();
     }
 
+    // Task 55: free in-game emoji reactions. gameReactions/{uidA_uidB}/from/{uid}: one doc per
+    // player, overwritten each time. Players only, emoji from a fixed list, 1 per 1.5 s, not blocked.
+    match /gameReactions/{pairId}/from/{uid} {
+      function grPair() {
+        let p = pairId.split('_');
+        return p.size() == 2 && p[0] < p[1] && request.auth.uid in p;
+      }
+      function grOk(d) {
+        return d.keys().hasOnly(['emoji', 'k', 'at']) && d.keys().hasAll(['emoji', 'k', 'at'])
+          && d.emoji in ['😀', '😂', '😍', '😮', '😢', '👍', '👏', '🔥']
+          && d.k is string && d.k.size() <= 16
+          && d.at == request.time;
+      }
+      allow read: if signedIn() && grPair();
+      allow create: if signedIn() && grPair() && uid == request.auth.uid && grOk(request.resource.data)
+        && notBlockedPair(pairId.split('_'));
+      allow update: if signedIn() && grPair() && uid == request.auth.uid && grOk(request.resource.data)
+        && request.time > resource.data.at + duration.value(1500, 'ms')
+        && notBlockedPair(pairId.split('_'));
+      allow delete: if signedIn() && grPair() && uid == request.auth.uid;
+    }
+
     // Task 50: the first 500 members (server-side count on the free plan). meta/founding.count only
     // grows by one, in the same write as the new member's own foundingMembers/{uid} row, whose
     // number must be the new count. Nobody can take two places, edit or delete one.

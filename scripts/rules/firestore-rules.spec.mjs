@@ -1040,3 +1040,28 @@ describe("task 58: contacts", () => {
     await assertFails(requestBatch(db(A), A, D, via));
   });
 });
+
+describe("task 55: free in-game emoji reactions", () => {
+  const r = (uid, who = uid) => doc(db(uid), "gameReactions", CONV, "from", who);
+  const ok = (emoji = "🔥") => ({ emoji, k: "abc123", at: serverTimestamp() });
+  test("players only, own doc, fixed emoji list, exact fields", async () => {
+    await assertSucceeds(setDoc(r(A), ok()));
+    await assertSucceeds(getDoc(r(B, A)));
+    await assertFails(getDoc(doc(db(C), "gameReactions", CONV, "from", A)));
+    await assertFails(setDoc(doc(db(C), "gameReactions", CONV, "from", C), ok()));
+    await assertFails(setDoc(r(B, A), ok()));
+    await assertFails(setDoc(r(B), ok("💩")));
+    await assertFails(setDoc(r(B), { ...ok(), extra: 1 }));
+    await assertFails(setDoc(r(B), { ...ok(), at: 1 }));
+    await assertFails(setDoc(r(B), { ...ok(), k: "x".repeat(40) }));
+    await assertFails(setDoc(doc(db(B), "gameReactions", [B, A].join("_"), "from", B), ok()));
+  });
+  test("rate limit and blocks", async () => {
+    await assertSucceeds(setDoc(r(B), ok()));
+    await assertFails(setDoc(r(B), ok("👍")));
+    await seed((f) => setDoc(doc(f, "gameReactions", CONV, "from", B), { emoji: "👍", k: "old", at: new Date(Date.now() - 5000) }));
+    await assertSucceeds(setDoc(r(B), ok("👍")));
+    await seed((f) => setDoc(doc(f, "blocks", A, "blocked", B), { by: A, peer: B, blockedAt: 1 }));
+    await assertFails(setDoc(r(A), ok()));
+  });
+});

@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Portrait } from "@/components/portrait";
+import { GameReactions } from "@/components/game-reactions";
 import { remoteChatUid } from "@/lib/chat-remote";
 import { getSessionUserId, isBlockedEitherWay } from "@/lib/local-store";
 import { playFeedback } from "@/lib/sounds";
@@ -39,7 +40,7 @@ import { ChessBoard } from "@/components/boardgames/chess-board";
 type Peer = { name: string; photo: string | null; hue: number };
 
 export function useBoardGame(peerKind: "sample" | "user" | undefined, peerId: string | undefined, contact: boolean) {
-  const [ctx, setCtx] = useState<{ me: string; peer: string; id: string; store: BoardStoreImpl } | null>(null);
+  const [ctx, setCtx] = useState<{ me: string; peer: string; id: string; store: BoardStoreImpl; remote: boolean } | null>(null);
   const [game, setGame] = useState<BoardGame | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -50,7 +51,7 @@ export function useBoardGame(peerKind: "sample" | "user" | undefined, peerId: st
       const remoteMe = await remoteChatUid(peerKind, peerId).catch(() => null);
       const me = remoteMe ?? getSessionUserId();
       if (!live || !me) return;
-      setCtx({ me, peer: peerId, id: gameIdFor(me, peerId), store: boardStore(Boolean(remoteMe)) });
+      setCtx({ me, peer: peerId, id: gameIdFor(me, peerId), store: boardStore(Boolean(remoteMe)), remote: Boolean(remoteMe) });
     })();
     return () => {
       live = false;
@@ -138,6 +139,9 @@ export function useBoardGame(peerKind: "sample" | "user" | undefined, peerId: st
   return {
     ready: Boolean(ctx),
     me: ctx?.me ?? null,
+    peerUid: ctx?.peer ?? null,
+    remote: ctx?.remote ?? false,
+    isBot: peerKind === "sample",
     game,
     now,
     busy: Boolean(game && (game.status === "playing" || (game.status === "invited" && !isExpired(game, now)))),
@@ -386,6 +390,7 @@ export function BoardGameView({ t, peer, onInvite }: { t: BoardGameHook; peer: P
           </p>
         ) : null}
         {renderBoard(g.kind, { state: readState(g), side, myTurn, onMove: (m) => void t.move(m) })}
+        {t.peerUid ? <GameReactions me={me} peer={t.peerUid} remote={t.remote} isBot={t.isBot} /> : null}
         {g.status === "playing" ? (
           <div className="flex gap-2 pb-2">
             <button type="button" data-testid="bg-resign" className="rounded-full border border-border px-4 py-1.5 text-xs text-muted" onClick={() => void t.resign()}>

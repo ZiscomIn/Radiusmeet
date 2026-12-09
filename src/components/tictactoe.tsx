@@ -1,6 +1,7 @@
 /** Task 76: tic-tac-toe in a chat. Invite card, board overlay (chat strip stays visible below). */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Portrait } from "@/components/portrait";
+import { GameReactions } from "@/components/game-reactions";
 import { remoteChatUid } from "@/lib/chat-remote";
 import { getSessionUserId, isBlockedEitherWay } from "@/lib/local-store";
 import { playFeedback } from "@/lib/sounds";
@@ -25,7 +26,7 @@ import {
 type Peer = { name: string; photo: string | null; hue: number };
 
 export function useTicTacToe(peerKind: "sample" | "user" | undefined, peerId: string | undefined) {
-  const [ctx, setCtx] = useState<{ me: string; peer: string; id: string; store: GameStoreImpl } | null>(null);
+  const [ctx, setCtx] = useState<{ me: string; peer: string; id: string; store: GameStoreImpl; remote: boolean } | null>(null);
   const [game, setGame] = useState<GameState | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -36,7 +37,7 @@ export function useTicTacToe(peerKind: "sample" | "user" | undefined, peerId: st
       const remoteMe = await remoteChatUid(peerKind, peerId).catch(() => null);
       const me = remoteMe ?? getSessionUserId();
       if (!live || !me) return;
-      setCtx({ me, peer: peerId, id: gameIdFor(me, peerId), store: gameStore(Boolean(remoteMe)) });
+      setCtx({ me, peer: peerId, id: gameIdFor(me, peerId), store: gameStore(Boolean(remoteMe)), remote: Boolean(remoteMe) });
     })();
     return () => {
       live = false;
@@ -114,6 +115,9 @@ export function useTicTacToe(peerKind: "sample" | "user" | undefined, peerId: st
   return {
     ready: Boolean(ctx),
     me: ctx?.me ?? null,
+    peerUid: ctx?.peer ?? null,
+    remote: ctx?.remote ?? false,
+    isBot: peerKind === "sample",
     game,
     now,
     /** A game is running or an invite is still open. */
@@ -281,6 +285,7 @@ export function GameBoard({ t, peer, onInvite }: { t: TicTacToe; peer: Peer; onI
             </button>
           ))}
         </div>
+        {t.peerUid ? <GameReactions me={me} peer={t.peerUid} remote={t.remote} isBot={t.isBot} /> : null}
         {g.status === "playing" ? (
           <button type="button" data-testid="game-quit" className="rounded-full border border-border px-4 py-1.5 text-xs text-muted" onClick={() => void t.close()}>
             Quit game
