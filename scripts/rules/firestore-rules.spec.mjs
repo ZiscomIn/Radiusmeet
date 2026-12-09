@@ -725,6 +725,25 @@ describe("task 54: board games", () => {
     await assertFails(deleteDoc(doc(db(C), "boardGames", CONV)));
     await assertSucceeds(deleteDoc(g(A)));
   });
+  test("vc19 snakes: extra turn after a ladder; timeout pass by the other player only after 25 s", async () => {
+    const pass = (uid, extra = {}) => updateDoc(g(uid), { state: '{"pos":[0,0]}', turn: uid, moves: 1, lastMoveAt: Date.now(), updatedAt: Date.now(), ...extra });
+    await playing();
+    await assertSucceeds(move(A, { turn: A })); // ladder: A rolls again
+    await playing({ lastMoveAt: Date.now() - 10_000 });
+    await assertFails(pass(B)); // too early
+    await playing({ lastMoveAt: Date.now() - 31_000 });
+    await assertFails(pass(B, { turn: A }));
+    await assertFails(pass(B, { moves: 2 }));
+    await assertFails(pass(B, { status: "won", winner: B }));
+    await assertFails(pass(C));
+    await playing({ lastMoveAt: Date.now() - 31_000, kind: "chess" });
+    await assertFails(pass(B));
+    await playing({ lastMoveAt: Date.now() - 31_000 });
+    await assertSucceeds(pass(B));
+    // own phone passes at 8 s: a normal move
+    await playing();
+    await assertSucceeds(move(A));
+  });
   test("give up: the other player wins", async () => {
     await playing();
     await assertFails(updateDoc(g(B), { status: "won", winner: B, updatedAt: Date.now() }));

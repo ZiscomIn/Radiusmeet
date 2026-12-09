@@ -1562,15 +1562,21 @@ const suites = {
       const over = c.applyBoardMove(snakes, near, "a", { roll: 5 });
       const win = c.applyBoardMove(snakes, near, "a", { roll: 3 });
       const snake = c.applyBoardMove(snakes, { ...g, state: JSON.stringify({ pos: [14, 0], last: null }) }, "a", { roll: 2 });
-      return { wrongTurn, badRoll, ladder: JSON.parse(ladder.state).pos[0], ladderTurn: ladder.turn, sixTurn: six.turn,
+      const plain = c.applyBoardMove(snakes, g, "a", { roll: 2 });
+      const pass = c.applyBoardMove(snakes, { ...g, state: JSON.stringify({ pos: [14, 0], last: null }) }, "a", { pass: true });
+      const passWrong = c.applyBoardMove(snakes, g, "b", { pass: true });
+      return { plainTurn: plain.turn, pass: [JSON.parse(pass.state).pos[0], pass.turn, JSON.parse(pass.state).last.pass, pass.moves], passWrong,
+        rules: snakes.rules.join(" "), wrongTurn, badRoll, ladder: JSON.parse(ladder.state).pos[0], ladderTurn: ladder.turn, sixTurn: six.turn,
         over: JSON.parse(over.state).pos[0], win: [win.status, win.winner], snake: JSON.parse(snake.state).pos[0],
         stale: c.isStale({ ...g, lastMoveAt: Date.now() - c.MOVE_LIMIT_MS }), draw: c.timeoutDraw({ ...g, lastMoveAt: 0 })?.status,
         contactDraw: c.timeoutDraw({ ...g, contact: true, lastMoveAt: 0 }) ?? null };
     });
     assert(logic.wrongTurn === "not_your_turn" && logic.badRoll === "bad_roll", `snakes checks ${JSON.stringify(logic)}`);
-    assert(logic.ladder === 38 && logic.ladderTurn === "b" && logic.sixTurn === "a", `ladder / six ${JSON.stringify(logic)}`);
+    assert(logic.ladder === 38 && logic.ladderTurn === "a" && logic.sixTurn === "a" && logic.plainTurn === "b", `ladder / six ${JSON.stringify(logic)}`);
     assert(logic.over === 97 && logic.win[0] === "won" && logic.win[1] === "a" && logic.snake === 6, `exact 100 / snake ${JSON.stringify(logic)}`);
     assert(logic.stale && logic.draw === "draw" && logic.contactDraw === null, `3-day rule ${JSON.stringify(logic)}`);
+    assert(logic.pass.join() === "14,b,true,1" && logic.passWrong === "not_your_turn", `timeout pass ${JSON.stringify(logic)}`);
+    assert(/ladder/i.test(logic.rules) && /8 seconds/.test(logic.rules), "How to play: ladder extra roll + 8 s die");
     // 54b: 3D board first; every move walks box by box (both pieces, mine and the bot's), then slides.
     const walkCheck = async (turnIsMine, movesNow, label) => {
       await turnIsMine();
@@ -1629,6 +1635,19 @@ const suites = {
       await page.getByTestId("snakes-2d").waitFor({ timeout: 30000 });
       assert(await page.getByTestId("snakes-3d").count() === 0, "2D fallback expected when the 3D model fails");
       await page.unroute("**/games3d/snakes.glb");
+      // vc19: big die with an 8 s ring; not tapped -> the turn passes to the bot.
+      await turnIsMine();
+      if ((await page.getByTestId("bg-board").getAttribute("data-status")) === "playing") {
+        await page.getByTestId("snakes-roll").waitFor({ timeout: 30000 });
+        const left = Number(await page.getByTestId("snakes-roll").getAttribute("data-left"));
+        assert(left >= 1 && left <= 8, `countdown should show 8..1 s (${left})`);
+        const before = await movesNow();
+        await page.waitForFunction((b) => {
+          const g = Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0];
+          return g && g.moves > b && JSON.parse(g.state).last?.pass === true;
+        }, before, { timeout: 15000 });
+        await page.getByTestId("snakes-passed").waitFor({ timeout: 10000 }).catch(() => {});
+      }
     });
   },
 

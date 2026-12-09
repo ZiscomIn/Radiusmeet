@@ -8,6 +8,7 @@ import { GameReactions } from "@/components/game-reactions";
 import { remoteChatUid } from "@/lib/chat-remote";
 import { getSessionUserId, isBlockedEitherWay } from "@/lib/local-store";
 import { playFeedback } from "@/lib/sounds";
+import { PASS_BACKUP_MS } from "@/lib/boardgames/snakes";
 import {
   AWAY_AFTER_MS,
   BOARD_GAMES,
@@ -91,6 +92,23 @@ export function useBoardGame(peerKind: "sample" | "user" | undefined, peerId: st
     if (!stale || !game || game.contact) return;
     void act((cur) => (cur ? timeoutDraw(cur) : undefined));
   }, [stale, game, act]);
+
+  // vc19: snakes, the other player never tapped the die (phone off / app closed): after
+  // PASS_BACKUP_MS this phone passes their turn (firestore.rules allow exactly this).
+  useEffect(() => {
+    if (!ctx || !game || game.kind !== "snakes" || game.status !== "playing" || game.turn === ctx.me) return;
+    if (peerKind === "sample") return;
+    const wait = Math.max(0, game.lastMoveAt + PASS_BACKUP_MS - Date.now()) + 500;
+    const t = setTimeout(() => {
+      void act((cur, _me, peer) => {
+        if (!cur || cur.kind !== "snakes" || cur.status !== "playing" || cur.turn !== peer) return undefined;
+        if (Date.now() - cur.lastMoveAt < PASS_BACKUP_MS) return undefined;
+        const next = applyBoardMove(gameDef("snakes"), cur, peer, { pass: true });
+        return typeof next === "string" ? undefined : next;
+      });
+    }, wait);
+    return () => clearTimeout(t);
+  }, [ctx, game, act, peerKind]);
 
   const hasGame = Boolean(game);
   useEffect(() => {

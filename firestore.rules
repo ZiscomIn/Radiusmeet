@@ -563,6 +563,16 @@ service cloud.firestore {
         || (resource.data.status == 'invited' && request.resource.data.status == 'declined'
           && bgChanged().hasOnly(['status', 'updatedAt']))
         || bgMove()
+        // vc19: snakes, the player whose turn it is never tapped the die: after 25 s the other
+        // player may pass the turn to themself (state = the pass; nothing else changes).
+        || (resource.data.kind == 'snakes' && resource.data.status == 'playing'
+          && resource.data.turn != request.auth.uid
+          && request.time.toMillis() - resource.data.lastMoveAt >= 25000
+          && bgChanged().hasOnly(['state', 'turn', 'moves', 'lastMoveAt', 'updatedAt'])
+          && request.resource.data.turn == request.auth.uid
+          && request.resource.data.moves == resource.data.moves + 1
+          && request.resource.data.state is string && request.resource.data.state.size() <= 4000
+          && bgNear(request.resource.data.lastMoveAt))
         // Give up: the other player wins.
         || (resource.data.status == 'playing' && request.resource.data.status == 'won'
           && request.resource.data.winner != request.auth.uid && request.resource.data.winner in resource.data.players
