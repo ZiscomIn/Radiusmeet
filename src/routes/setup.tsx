@@ -187,8 +187,8 @@ function Setup() {
       <details className="mt-1 text-xs text-muted">
         <summary className="cursor-pointer">Why?</summary>
         Finish setup to use the app, or Sign out to return to login. Admin access needs a completed profile with an
-        admin email. A clear main photo of your face plus extras. Woman accounts receive 250 welcome credits after
-        setup and can earn credits from chats and video.
+        admin email. A clear main photo of your face plus extras. Woman accounts receive 250 welcome tokens after
+        setup and can earn tokens from chats and video.
       </details>
       <form
         className="mt-8 space-y-4"
@@ -352,7 +352,7 @@ function Setup() {
           </div>
           {gender === "woman" ? (
             <p className="mt-2 text-xs text-gold">
-              Woman accounts can earn credits from messages, gifts, and video — withdraw at 1000 credits ≈ $10.
+              Woman accounts can earn tokens from messages, gifts, and video — withdraw at 1000 tokens ≈ $10.
             </p>
           ) : null}
         </fieldset>

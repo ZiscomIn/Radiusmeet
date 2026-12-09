@@ -33,7 +33,7 @@ export const REFUND_RULE =
   "Refund requests: we deduct the submission fee and the withdrawal/payment fee from any refund. A refund can never be more than what you paid minus those fees. If the fees are more than the refund, no refund is paid. Google Play can also refund a purchase under its own policy; that is decided by Google, outside the app.";
 
 export const BLOCKED_CREDITS_RULE =
-  "If your account is permanently blocked for breaking these rules, your unused credits are forfeited (not refunded) as a penalty.";
+  "If your account is permanently blocked for breaking these rules, your unused tokens are forfeited (not refunded) as a penalty.";
 
 export type LegalSection = { h: string; p: string[] };
 export type LegalDoc = { id: "terms" | "privacy" | "fair-use"; title: string; sections: LegalSection[] };
@@ -68,9 +68,9 @@ export const TERMS: LegalDoc = {
       ],
     },
     {
-      h: "Credits, packs and subscriptions",
+      h: "Tokens, packs and subscriptions",
       p: [
-        "Credits are bought through Google Play and can only be used inside RadiusMeet. They are not money, can't be exchanged for cash (except a woman's earnings under the Fair use & rules page) and can't be moved to another account.",
+        "Tokens are bought through Google Play and can only be used inside RadiusMeet. They are not money, can't be exchanged for cash (except a woman's earnings under the Fair use & rules page) and can't be moved to another account.",
         `Monthly subscriptions: ${SUBSCRIPTION_TERMS}`,
         REFUND_RULE,
         BLOCKED_CREDITS_RULE,
@@ -151,17 +151,17 @@ export const PRIVACY: LegalDoc = {
       ],
     },
     {
-      h: "Credits, purchases and earnings",
+      h: "Tokens, purchases and earnings",
       p: [
-        "Purchases: credits and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Paid chat is currently switched off.",
-        "Wallet: your credit balance, earnings and a history of credit changes are kept on your phone and mirrored to Firestore so they are restored when you sign in again.",
-        "Eligible users can earn credits and request a withdrawal. For that we store the payout details you enter and the withdrawal history, used only to process and check payments.",
+        "Purchases: tokens and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Paid chat is currently switched off.",
+        "Wallet: your token balance, earnings and a history of token changes are kept on your phone and mirrored to Firestore so they are restored when you sign in again.",
+        "Eligible users can earn tokens and request a withdrawal. For that we store the payout details you enter and the withdrawal history, used only to process and check payments.",
       ],
     },
     {
       h: "Why we use your data",
       p: [
-        "To show you to people nearby and them to you, to run chats, calls, games, gifts and credits, to keep the app safe (fake profiles, abuse, fraud), to answer support requests, and to meet legal duties. We don't sell your data and we don't show third-party ads.",
+        "To show you to people nearby and them to you, to run chats, calls, games, gifts and tokens, to keep the app safe (fake profiles, abuse, fraud), to answer support requests, and to meet legal duties. We don't sell your data and we don't show third-party ads.",
       ],
     },
     {
@@ -218,10 +218,10 @@ export const FAIR_USE: LegalDoc = {
       ],
     },
     {
-      h: "Credits and fees",
+      h: "Tokens and fees",
       p: [
         "The buy screen shows the Google Play price only. Of every purchase, Google Play keeps its service fee (15%) plus taxes such as GST; the rest is the platform's share.",
-        "Women earn 10% of the platform's share of the credits men spend with them. Withdrawals are paid by hand (UPI in India, PayPal abroad) above the minimum shown on the earnings screen; any payout/transfer fee is deducted and shown before you confirm.",
+        "Women earn 10% of the platform's share of the tokens men spend with them. Withdrawals are paid by hand (UPI in India, PayPal abroad) above the minimum shown on the earnings screen; any payout/transfer fee is deducted and shown before you confirm.",
         `Subscriptions: ${SUBSCRIPTION_TERMS}`,
         REFUND_RULE,
         BLOCKED_CREDITS_RULE,

@@ -58,7 +58,7 @@ function Login() {
         <p className="font-display text-5xl text-fg">RadiusMeet</p>
         <p className="mt-2 max-w-xs text-muted">
           {isFirebaseConfigured()
-            ? "Your account is saved online. Sign in on any phone to get your profile and credits back."
+            ? "Your account is saved online. Sign in on any phone to get your profile and tokens back."
             : "Account stays on this phone only. Uninstall the app and your profile is gone — you’ll set up again."}
         </p>
       </div>

@@ -353,7 +353,7 @@ function Thread() {
           <Link to="/wallet" className="text-gold underline">
             Starter
           </Link>{" "}
-          or use credits to keep chatting.
+          or use tokens to keep chatting.
         </p>
       ) : data.wallet.free_sends_left < 100 ? (
         <p className="mt-3 rounded-2xl border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
@@ -415,7 +415,7 @@ function Thread() {
                     : m.kind === "photo"
                       ? costs.unlockPhoto
                       : costs.unlockMessage}{" "}
-                  credits
+                  tokens
                 </button>
               </div>
             ) : m.kind === "gift" && isGift3DId(m.payload) ? (
@@ -622,7 +622,7 @@ function Thread() {
               ? "Message"
               : data.wallet.free_sends_left > 0
                 ? `Message (${data.wallet.free_sends_left} free left today)`
-                : `Message (${costs.sendMessage} credit)`
+                : `Message (${costs.sendMessage} token)`
           }
           className="max-h-28 min-w-0 flex-1 resize-none rounded-2xl border border-border bg-surface px-4 py-2 text-sm leading-5"
         />

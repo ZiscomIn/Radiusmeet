@@ -35,7 +35,7 @@ function SharedProfile({ code }: { code: string }) {
     onSuccess: (r) => {
       if (r.ok) void navigate({ to: "/chats/$id", params: { id: String(r.conversationId) } });
       else if (r.reason === "same_gender") setErr("RadiusMeet connects men and women only, so you can't chat with this profile.");
-      else setErr("You've reached today's free chats. Try again tomorrow or add credits.");
+      else setErr("You've reached today's free chats. Try again tomorrow or add tokens.");
     },
     onError: (e) => setErr(e instanceof Error ? e.message : "Could not open the chat."),
   });

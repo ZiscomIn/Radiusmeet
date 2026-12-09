@@ -1452,7 +1452,7 @@ export function adminFulfillWithdraw(
   const bonus = ECONOMY.withdrawCreditReward;
   w.credits += bonus;
   r.status = "credits_rewarded";
-  r.fulfillNote = `Granted ${bonus} credits in-app`;
+  r.fulfillNote = `Granted ${bonus} tokens in-app`;
   s.wallets[r.userId] = w;
   write(s);
   return { ok: true };

@@ -180,7 +180,7 @@ function AdminPage() {
         </Link>
       </div>
       <p className="mt-1 text-sm text-muted">
-        Support replies, manual credits, payouts, and user stats on this device.
+        Support replies, manual tokens, payouts, and user stats on this device.
       </p>
       {note ? <p className="mt-2 text-sm text-gold">{note}</p> : null}
 
@@ -189,7 +189,7 @@ function AdminPage() {
         <h2 className="text-lg font-medium text-gold">Your payout tools (admin only)</h2>
         <p className="text-xs text-muted">
           Buyer payments: <strong>Google Play → your bank</strong>. Women only earn points; when they request a
-          reward, you send cash via PayPal/UPI/bank or grant credits — never automatic to their wallet as cash.
+          reward, you send cash via PayPal/UPI/bank or grant tokens — never automatic to their wallet as cash.
         </p>
         <input
           type="email"
@@ -210,7 +210,7 @@ function AdminPage() {
 
       {/* Grant / remove credits */}
       <section className="mt-6 rounded-3xl border border-border bg-surface p-4">
-        <h2 className="text-lg font-medium text-gold">Add or remove credits</h2>
+        <h2 className="text-lg font-medium text-gold">Add or remove tokens</h2>
         <p className="text-xs text-muted">
           Offline payments or fixes. User must already exist on this phone (same browser). After success,
           a popup confirms the new balance and the form clears.
@@ -238,7 +238,7 @@ function AdminPage() {
             disabled={grant.isPending || !grantEmail.trim() || grantAmount <= 0}
             onClick={() => grant.mutate(Math.abs(Number(grantAmount)))}
           >
-            Grant credits
+            Grant tokens
           </button>
           <button
             type="button"
@@ -246,13 +246,13 @@ function AdminPage() {
             disabled={grant.isPending || !grantEmail.trim() || grantAmount <= 0}
             onClick={() => grant.mutate(-Math.abs(Number(grantAmount)))}
           >
-            Remove credits
+            Remove tokens
           </button>
           <button
             type="button"
             className="rounded-full border border-border px-2 py-2 text-xs whitespace-nowrap"
             onClick={() => setGrantEmail(me.data?.profile?.email ?? "")}
-            title="Fill the form with your admin email so you can credit your own account"
+            title="Fill the form with your admin email so you can top up your own account"
           >
             Use my email
           </button>

@@ -175,7 +175,7 @@ function Discover() {
             You're one of the first members{welcome.city ? ` in ${welcome.city}` : ""} 🎉
           </p>
           <p className="mt-1 text-muted">
-            Thanks for joining early. You get the Founding member badge and {welcome.credits} free credits.
+            Thanks for joining early. You get the Founding member badge and {welcome.credits} free tokens.
           </p>
           <button
             type="button"

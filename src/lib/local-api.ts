@@ -2410,7 +2410,7 @@ async function startCall(kind: CallKind, conversationId: string) {
       ok: false as const,
       reason: "paywall" as const,
       credits: wallet.credits,
-      message: `Need ${connectFee} credits to place a ${rates.label}.`,
+      message: `Need ${connectFee} tokens to place a ${rates.label}.`,
     };
   }
   const spent = spendCredits(connectFee, { reason: `call_connect_${kind}`, ref: callRef, conversationId, kind: "call_connect" });
@@ -2428,7 +2428,7 @@ async function startCall(kind: CallKind, conversationId: string) {
     creditsCharged: connectFee,
     practice: true as const,
     ringSeconds: 8,
-    message: `Call placed · ${connectFee} credits. Ringing…`,
+    message: `Call placed · ${connectFee} tokens. Ringing…`,
   };
 }
 
@@ -2494,7 +2494,7 @@ export async function endVideoCall(args: {
   const dur =
     mins > 0 ? `${mins} min ${rem.toString().padStart(2, "0")} sec` : `${rem} sec`;
   const peer = d.peerName ? ` with ${d.peerName}` : "";
-  const plural = (n: number) => `${n} credit${n === 1 ? "" : "s"}`;
+  const plural = (n: number) => `${n} token${n === 1 ? "" : "s"}`;
 
   // Connect fee that was really charged for this call (0 for admin / unknown).
   const pending = readPendingFees()[d.conversationId];
@@ -2555,7 +2555,7 @@ export async function purchaseCredits(args: { data: { packId: PackId } }) {
     return {
       ok: false as const,
       reason: "unavailable" as const,
-      message: "Buy credits in the RadiusMeet Android app (Google Play).",
+      message: "Buy tokens in the RadiusMeet Android app (Google Play).",
       wallet: null,
     };
   }
@@ -2584,7 +2584,7 @@ export async function purchaseCredits(args: { data: { packId: PackId } }) {
       return {
         ok: false as const,
         reason: "pending" as const,
-        message: "Payment received. Your credits will be added automatically as soon as Google confirms it.",
+        message: "Payment received. Your tokens will be added automatically as soon as Google confirms it.",
         wallet: null,
       };
     }
@@ -2619,7 +2619,7 @@ export async function purchaseCredits(args: { data: { packId: PackId } }) {
     return {
       ok: false as const,
       reason: "pending" as const,
-      message: "Payment received; sign in to add your credits.",
+      message: "Payment received; sign in to add your tokens.",
       wallet: null,
     };
   }
@@ -2669,7 +2669,7 @@ export async function requestWithdraw(payout?: PayoutMethod) {
       const r = await serverRequestWithdraw(eligible);
       return {
         ok: true as const,
-        message: `Reward request sent to admin (${r.request.amountCredits} points). Payment or credit reward is released only after admin approval — not automatic.`,
+        message: `Reward request sent to admin (${r.request.amountCredits} points). Payment or token reward is released only after admin approval — not automatic.`,
         amountUsd: r.request.amountUsd,
         requestId: r.request.id,
       };
@@ -2878,7 +2878,7 @@ export async function adminGrantCredits(args: { data: { email: string; amount: n
       const n = args.data.amount;
       return {
         ok: true as const,
-        message: `${n > 0 ? "Added" : "Removed"} ${Math.abs(n)} credits. New balance: ${r.credits}`,
+        message: `${n > 0 ? "Added" : "Removed"} ${Math.abs(n)} tokens. New balance: ${r.credits}`,
         credits: r.credits,
       };
     } catch (e) {
@@ -2891,7 +2891,7 @@ export async function adminGrantCredits(args: { data: { email: string; amount: n
   const verb = n > 0 ? "Added" : "Removed";
   return {
     ok: true as const,
-    message: `${verb} ${Math.abs(n)} credits. New balance: ${res.credits}`,
+    message: `${verb} ${Math.abs(n)} tokens. New balance: ${res.credits}`,
     credits: res.credits,
   };
 }

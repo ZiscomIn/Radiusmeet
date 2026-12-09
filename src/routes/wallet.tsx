@@ -54,8 +54,8 @@ function Wallet() {
       setOpen(null);
       setStatus(
         res.source === "play"
-          ? "Payment successful. Credits added."
-          : "Sandbox purchase — credits added on this device (no real charge).",
+          ? "Payment successful. Tokens added."
+          : "Sandbox purchase — tokens added on this device (no real charge).",
       );
       await qc.invalidateQueries({ queryKey: ["me"] });
     },
@@ -71,7 +71,7 @@ function Wallet() {
         <p className="text-sm text-muted">Balance</p>
         <p className="font-display text-4xl">
           <span aria-hidden>🪙 </span>
-          {w?.credits ?? 0} credits
+          {w?.credits ?? 0} tokens
         </p>
         <p className="text-sm text-gold">{w?.free_texts ?? 0} free messages left today</p>
         {w?.bonus_credits ? (
@@ -85,13 +85,13 @@ function Wallet() {
           <span aria-hidden>💬</span> {ECONOMY.freeMessagesPerDayMen} messages a day free. Token packs are not on sale yet.
         </p>
       ) : (
-        <p className="mt-3 text-xs text-muted">Setup is free. A few free texts, then credits. Buy Starter to unlock messages, gifts, photos and video.</p>
+        <p className="mt-3 text-xs text-muted">Setup is free. A few free texts, then tokens. Buy Starter to unlock messages, gifts, photos and video.</p>
       )}
       <p className="mt-3 text-xs text-muted" data-testid="wallet-everyone">
-        Men and women can both buy and spend credits.
-        {!isBackendConfigured() ? " Gold badge: +5% credits on every pack, Diamond: +10%." : ""}
+        Men and women can both buy and spend tokens.
+        {!isBackendConfigured() ? " Gold badge: +5% tokens on every pack, Diamond: +10%." : ""}
         {!isBackendConfigured() && me.data?.profile && me.data.profile.gender !== "woman" && !me.data.profile.is_admin
-          ? ` Daily login reward: ${BATCH3.dailyRewardMen} credits a day, +${BATCH3.dailyStreakBonus} on every ${BATCH3.dailyStreakDays}th day in a row (streak: ${me.data.daily_reward?.streak ?? 0}).`
+          ? ` Daily login reward: ${BATCH3.dailyRewardMen} tokens a day, +${BATCH3.dailyStreakBonus} on every ${BATCH3.dailyStreakDays}th day in a row (streak: ${me.data.daily_reward?.streak ?? 0}).`
           : ""}
       </p>
       {w?.has_plan ? (
@@ -111,7 +111,7 @@ function Wallet() {
         </p>
         <p className="mt-2 text-[11px]" data-testid="early-prices-note">{EARLY_PRICES_NOTE}</p>
         {typeof w?.earnings === "number" && w.earnings > 0 ? (
-          <p className="mt-2 text-gold">Your earnings balance: {w.earnings} credits (from video shares)</p>
+          <p className="mt-2 text-gold">Your earnings balance: {w.earnings} tokens (from video shares)</p>
         ) : null}
       </div>
       {packsOn ? (
@@ -124,7 +124,7 @@ function Wallet() {
             <div>
               <p className="font-medium">{p.name}</p>
               <p className="text-sm text-muted">
-                {p.credits} credits · {p.blurb}
+                {p.credits} tokens · {p.blurb}
               </p>
               <p className="mt-1 text-[10px] text-muted">SKU: {p.playProductId}</p>
             </div>
@@ -161,7 +161,7 @@ function Wallet() {
               RadiusMeet · {open.name}
             </p>
             <p className="text-sm text-muted">
-              {formatPackPrice(open)} for {open.credits} credits
+              {formatPackPrice(open)} for {open.credits} tokens
             </p>
             <p className="mt-2 text-xs text-muted">Product ID: {open.playProductId}</p>
             <p className="mt-3 text-xs text-muted">
@@ -214,7 +214,7 @@ function Wallet() {
                 }}
                 disabled={buy.isPending || unavailable || needsAgree}
               >
-                {unavailable ? PURCHASES_UNAVAILABLE : buy.isPending ? "Processing…" : native ? "Buy with Play" : "Add credits (sandbox)"}
+                {unavailable ? PURCHASES_UNAVAILABLE : buy.isPending ? "Processing…" : native ? "Buy with Play" : "Add tokens (sandbox)"}
               </button>
             </div>
           </div>

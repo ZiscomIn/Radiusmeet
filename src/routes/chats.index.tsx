@@ -312,7 +312,7 @@ function MeetChats({
     <>
       <p className="mt-3 text-sm text-muted">
         {wallet?.has_plan
-          ? `${wallet.credits} credits`
+          ? `${wallet.credits} tokens`
           : isChatPaywallEnabled()
             ? "Free tier: limited chats & messages. Buy Starter for full access."
             : "10 messages a day free · low early prices for the rest"}
@@ -370,7 +370,7 @@ function ContactsTab() {
 
   return (
     <div className="mt-4 space-y-5" data-testid="contacts-tab">
-      <p className="text-sm text-muted">Chats with your contacts are always free: no credits, any time.</p>
+      <p className="text-sm text-muted">Chats with your contacts are always free: no tokens, any time.</p>
 
       {d?.incoming.length ? (
         <section>
