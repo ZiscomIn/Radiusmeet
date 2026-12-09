@@ -1629,6 +1629,21 @@ const suites = {
       await page.getByTestId("snakes-view").click();
       await page.getByTestId("snakes-2d").waitFor({ timeout: 5000 });
       await walkCheck(turnIsMine, movesNow, "2D");
+      // BUG-080: a failed save shows the die again with a message and a fresh countdown.
+      await turnIsMine();
+      if ((await page.getByTestId("bg-board").getAttribute("data-status")) === "playing") {
+        await page.getByTestId("snakes-roll").waitFor({ timeout: 30000 });
+        const before = await movesNow();
+        await page.evaluate(() => { window.__rmFailBoardWrite = 1; });
+        await page.getByTestId("snakes-roll").click({ timeout: 20000 });
+        await page.getByTestId("snakes-roll-error").waitFor({ timeout: 5000 });
+        const left = Number(await page.getByTestId("snakes-roll").getAttribute("data-left"));
+        assert(left >= 7, `countdown should restart after a failed roll (${left})`);
+        assert((await movesNow()) === before, "failed roll must not count as a move");
+        await page.getByTestId("snakes-roll").click({ timeout: 5000 });
+        await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) > b, before, { timeout: 8000 });
+        await page.waitForFunction(() => document.querySelector("[data-testid=snakes-board]")?.dataset.busy === "0", null, { timeout: 30000 });
+      }
       // 3D fails (model can't load) -> 2D fallback by itself.
       await page.route("**/games3d/snakes.glb", (r) => r.abort());
       await page.reload();

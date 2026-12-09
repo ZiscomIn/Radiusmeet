@@ -71,7 +71,19 @@ export function useBoardGame(peerKind: "sample" | "user" | undefined, peerId: st
 
   const act = useCallback(
     (fn: (cur: BoardGame | null, me: string, peer: string) => BoardGame | null | undefined) =>
-      ctx ? ctx.store.transact(ctx.id, (cur) => fn(cur, ctx.me, ctx.peer)).catch((e) => console.warn("board game write failed", e)) : Promise.resolve(),
+      // BUG-080: resolves false when the save fails, so boards can show the control again.
+      ctx
+        ? (import.meta.env.DEV && (globalThis as { __rmFailBoardWrite?: number }).__rmFailBoardWrite
+            ? (((globalThis as { __rmFailBoardWrite?: number }).__rmFailBoardWrite! -= 1), Promise.reject(new Error("test: forced write failure")))
+            : ctx.store.transact(ctx.id, (cur) => fn(cur, ctx.me, ctx.peer))
+          ).then(
+            () => true,
+            (e) => {
+              console.warn("board game write failed", e);
+              return false;
+            },
+          )
+        : Promise.resolve(false),
     [ctx],
   );
 
@@ -317,7 +329,7 @@ export function BoardInviteCard({ t, peer, onInvite }: { t: BoardGameHook; peer:
   );
 }
 
-export type BoardProps = { state: unknown; side: Side; myTurn: boolean; onMove: (m: unknown) => void };
+export type BoardProps = { state: unknown; side: Side; myTurn: boolean; onMove: (m: unknown) => void | Promise<boolean> };
 function renderBoard(kind: BoardKind, p: BoardProps): ReactNode {
   switch (kind) {
     case "snakes":
@@ -407,7 +419,7 @@ export function BoardGameView({ t, peer, onInvite }: { t: BoardGameHook; peer: P
             {myTurn ? `${peer.name} is waiting for your move (3+ days).` : `No move for 3 days. Maybe remind ${peer.name} in the chat 🙂`}
           </p>
         ) : null}
-        {renderBoard(g.kind, { state: readState(g), side, myTurn, onMove: (m) => void t.move(m) })}
+        {renderBoard(g.kind, { state: readState(g), side, myTurn, onMove: (m) => t.move(m) })}
         {t.peerUid ? <GameReactions me={me} peer={t.peerUid} remote={t.remote} isBot={t.isBot} /> : null}
         {g.status === "playing" ? (
           <div className="flex gap-2 pb-2">

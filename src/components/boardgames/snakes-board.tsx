@@ -90,10 +90,20 @@ function Board2D({ walk }: { walk: SnakesWalk }) {
 }
 
 /** vc19: the big die over the board. Waiting: tap to roll, 8 s ring; rolling: it tumbles. */
-function BigDie({ waiting, rolling, face, onRoll, onTimeout }: { waiting: boolean; rolling: boolean; face: number; onRoll: () => void; onTimeout: () => void }) {
+function BigDie({ waiting, rolling, face, onRoll, onTimeout }: { waiting: boolean; rolling: boolean; face: number; onRoll: () => void | Promise<boolean>; onTimeout: () => void | Promise<boolean> }) {
   const [left, setLeft] = useState(ROLL_SECONDS * 1000);
   const [tapped, setTapped] = useState(false);
+  const [err, setErr] = useState(false);
+  const [round, setRound] = useState(0);
   const tappedRef = useRef(false);
+  // BUG-080: a failed save shows the die again and restarts the countdown.
+  const send = async (fn: () => void | Promise<boolean>) => {
+    const ok = await fn();
+    if (ok === false) {
+      setErr(true);
+      setRound((r) => r + 1);
+    } else setErr(false);
+  };
   useEffect(() => {
     if (!waiting) return;
     setTapped(false);
@@ -105,14 +115,17 @@ function BigDie({ waiting, rolling, face, onRoll, onTimeout }: { waiting: boolea
       setLeft(l);
       if (l <= 0 && !done) {
         done = true;
-        if (!tappedRef.current) onTimeout();
+        if (!tappedRef.current) {
+          tappedRef.current = true;
+          void send(onTimeout);
+        }
         return;
       }
       raf = requestAnimationFrame(f);
     });
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [waiting]);
+  }, [waiting, round]);
   if (!(waiting && !tapped) && !rolling) return null;
   const frac = left / (ROLL_SECONDS * 1000);
   const C = 2 * Math.PI * 46;
@@ -128,7 +141,7 @@ function BigDie({ waiting, rolling, face, onRoll, onTimeout }: { waiting: boolea
           if (tappedRef.current) return;
           tappedRef.current = true;
           setTapped(true);
-          onRoll();
+          void send(onRoll);
         }}
         className="pointer-events-auto relative flex size-32 items-center justify-center"
       >
@@ -140,6 +153,7 @@ function BigDie({ waiting, rolling, face, onRoll, onTimeout }: { waiting: boolea
         ) : null}
         <span className={`text-[5.5rem] leading-none text-white drop-shadow-lg ${rolling ? "animate-spin" : "animate-bounce"}`}>{rolling ? "🎲" : DICE[face] || "🎲"}</span>
         {waiting && !tapped ? <span className="absolute -bottom-5 text-xs font-semibold text-white drop-shadow">Tap to roll · {Math.ceil(left / 1000)}s</span> : null}
+        {waiting && !tapped && err ? <span data-testid="snakes-roll-error" className="absolute -top-6 whitespace-nowrap rounded bg-black/60 px-2 text-xs font-semibold text-white">Couldn't roll, tap again</span> : null}
       </button>
     </div>
   );

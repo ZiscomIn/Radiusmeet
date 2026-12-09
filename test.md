@@ -5,7 +5,31 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-09 (run 54, scoped: "Set as main" speed on You page, uncommitted tree)
+## Last run: 2026-12-09 (run 60, FULL release vc19 up to e1f4cc1)
+| Area | Result | Notes |
+|---|---|---|
+| typecheck | PASS | tsc clean |
+| e2e local (all 41 suites) | PASS | 41/41 (snakes, chess, gifts3d, ui incl.) |
+| e2e:backend | PASS | 41/41 first run, no flakes |
+| test:rules | PASS | 92/92 (incl. vc19 snakes ladder extra turn / timeout pass) |
+
+## Previous run: 2026-12-09 (run 59, FULL pre-release vc19, working tree incl. 3D chess + 3D snakes)
+| Area | Result | Notes |
+|---|---|---|
+| typecheck | PASS | tsc clean |
+| e2e local (all 41 suites) | PASS | 41/41 (snakes, chess, gifts3d, contacts, discoverable, photos incl.) |
+| e2e:backend | PASS | 40/41 first run; ui failed page.goto ERR_ABORTED /discover, rerun alone PASS = flake |
+| test:rules | PASS | 91/91 |
+
+## Previous run: 2026-12-09 (run 55, scoped: BUG-079 fix bf822df verify)
+| Area | Result | Notes |
+|---|---|---|
+| Set as main timing (backend-on, real face check, test account) | PASS | main + "Saving…" shows in 110-350 ms every tap; never-checked photo confirms in 17-30 s on 1st tap (cold models), ~1.0-1.4 s later; already-checked photo ~0.2-0.4 s, no "Saving…" |
+| e2e normal (auth, profile, photos, privacy, discover, discoverable) | PASS | 6/6 (photos covers setup first photo, hide/unhide, Discover main only, hidden privacy, rollback) |
+| e2e backend-on (same suites) | PASS | 6/6 |
+| Redmi | WARN | not used (no test account on device; user's real account left alone) |
+
+## Previous run: 2026-12-09 (run 54, scoped: "Set as main" speed on You page, uncommitted tree)
 | Area | Result | Notes |
 |---|---|---|
 | Set as main timing (backend-on, real face check) | FAIL | 1st tap >30 s, then ~1.0-1.2 s; no feedback on the button -> BUG-079 |
@@ -290,6 +314,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **BUG-080** (fixed 2026-12-09) Snakes die hidden after a failed save: board-game writes now resolve true/false (`board-games.tsx` act), the big die awaits the roll/timeout-pass save and on failure shows again with "Couldn't roll, tap again" and a fresh 8 s countdown; other boards keep their controls (no local hide). e2e snakes simulates a failed save.
 - [x] **BUG-079** (fixed 2026-12-09) Set as main is instant: the tile shows as main (badge "Saving…") at once and rolls back with the message on error; photos that already passed the face check (current main, checked set-as-main, first added photo) skip the model check (`rm_face_ok_photos`); photo models preload when the You page opens; e2e asserts main shows <800 ms.
 - [x] **BUG-078** (fixed 2026-12-06) Royal crown GLB rebuilt: material now double-sided and gentler simplify (the old simplify had opened holes/flipped faces in the thin filigree); colours/gloss and meshopt+WebP compression kept; crown uses gentler simplify (error 0.0003) so the mesh stays closed, 444 KB; 4-angle renders whole (assets-src/3d/compare/royal-crown_bug078_*.png).
 - [x] **BUG-077** (fixed 2026-12-05) Demo count now scales with radius (2 km 3, 5 km 4, 10 km 6, 20 km 8, 50 km+ 10), placed inside the radius; radius e2e opens "Why?" before checking the reason.
