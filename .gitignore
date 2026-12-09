@@ -6,3 +6,9 @@ node_modules
 # Release signing and artifacts
 android/key.properties
 release/
+
+# 3D game working files (raw Blender exports, albedo); rebuilt by scripts/3d/build-chess.mjs
+assets-src/3d/games3d/
+
+# original 3D models (47 MB, user-supplied; keep a backup outside git)
+assets-src/3d/models2/
