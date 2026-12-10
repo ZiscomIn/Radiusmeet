@@ -38,6 +38,10 @@ It is ON for everyone by default now. The switch sits in Home > "+" (Add a conta
 - **Answer:**
 
 # B. Tasks for you
+
+- [ ] **B17. Upload vc20:** Play Console → upload `D:\chat app\RadiusMeet-app\release\RadiusMeet-2.0.0-vc20.aab`, release notes in `D:\chat app\RadiusMeet-app\release\release-notes-vc20.txt`. SAME DAY publish the new rules: open https://console.firebase.google.com/project/radiusmeet/firestore/rules , paste the whole `D:\chat app\RadiusMeet-app\firestore.rules`, click Publish.
+elease\RadiusMeet-2.0.0-vc20.aab`, release notes in `release
+elease-notes-vc20.txt`. SAME DAY publish the new rules: open https://console.firebase.google.com/project/radiusmeet/firestore/rules , paste the whole `D:\chat app\RadiusMeet-appirestore.rules`, click Publish.
 - [ ] **B15.** ONLY when the whole project is complete (not every release): Claude keeps `D:\chat app\RadiusMeet-app\hosting\privacy\wordpress.html` up to date. Open it in the browser, Ctrl+A, Ctrl+C, paste into the WordPress privacy page, Update.
 - [ ] **B14.** Delete the stray folder `C:\assets-src` (made by mistake during the 3D chess build; not needed).
 
