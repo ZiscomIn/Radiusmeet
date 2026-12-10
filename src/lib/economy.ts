@@ -70,7 +70,7 @@ export const ECONOMY = {
    * counted on the server in backend mode. Bonus tokens are spent first, are not cashable and
    * never count toward a woman's earnings.
    */
-  welcomeBonusCredits: 500,
+  welcomeBonusCredits: 30,
   /** Accounts created before this (2026-12-06 UTC) don't get it retroactively. */
   welcomeBonusSince: Date.UTC(2026, 11, 6),
 
@@ -79,9 +79,15 @@ export const ECONOMY = {
 /**
  * ONE switch for the text-chat paywall (free messages per day, 1 credit per message after,
  * locked peer replies after the free reads, max free chats without a plan).
- * OFF for now (free text chat while the app grows). Set to `true` before public launch.
+ * ON (task 110e, user-approved 2026-12-10). Contact and demo chats stay free and unlimited.
  */
-export const CHAT_PAYWALL_ENABLED = false;
+export const CHAT_PAYWALL_ENABLED = true;
+
+/**
+ * Token packs on sale? OFF until task 30 (server-verified purchases). While off: no packs in the
+ * wallet and no "Buy Starter" links. The e2e paywall override key below also shows them (tests only).
+ */
+export const TOKEN_PACKS_ENABLED = false;
 
 /** localStorage key that can turn the paywall ON at runtime (used by the e2e tests). */
 export const CHAT_PAYWALL_OVERRIDE_KEY = "radiusmeet.chatPaywall";
@@ -92,6 +98,16 @@ export const CHAT_PAYWALL_OVERRIDE_KEY = "radiusmeet.chatPaywall";
  */
 export function isChatPaywallEnabled(): boolean {
   if (CHAT_PAYWALL_ENABLED) return true;
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(CHAT_PAYWALL_OVERRIDE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Token packs visible? Only via TOKEN_PACKS_ENABLED or the e2e runtime override. */
+export function isTokenPacksEnabled(): boolean {
+  if (TOKEN_PACKS_ENABLED) return true;
   try {
     return typeof localStorage !== "undefined" && localStorage.getItem(CHAT_PAYWALL_OVERRIDE_KEY) === "1";
   } catch {

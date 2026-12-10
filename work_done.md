@@ -44,20 +44,104 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [x] Automated support (FAQ bot, auto tickets) when the admin is away
 
 ## Approved ideas, batch 6 (2026-12-03)
-- [ ] "Fair use & rules" page, with the refund rules (fees deducted, no refund if fees are higher)
+- [x] "Fair use & rules" page, with the refund rules (fees deducted, no refund if fees are higher)
+- [x] Terms of Service + Privacy policy pages, "I agree" at sign-up and before the first purchase
 - [ ] Automatic selfie check (free, on the phone; admin sees only risky ones)
 - [ ] "Who viewed my profile" + Silver notification perks
 - [ ] Contact sharing with a safety tip; women can hide numbers from new chats; spam flagging
 - [ ] Founder/welcome messages, milestones, "Suggest a feature" / "You asked, we built it"
 - [ ] ⭐ Star as a paid VIP subscription; the owner uses a normal Bronze profile
-- [ ] Bad-word filter (####)
+- [x] Bad-word filter (####)
 - [ ] Meet-place invite (small fee; the other person agrees or declines)
-- [ ] Share profile link + QR code (install first, then opens the profile)
+- [x] Share profile link + QR code (install first, then opens the profile)
 
 ## Approved 2026-12-03 (evening)
-- [ ] Radius: default 20 km, search around current location or home area, start wide while the app is new
+- [x] Radius: default 20 km, search around current location or home area, start wide while the app is new
 - [x] "Demo profile" labels + Founding member badge and welcome for the first 500 users
 - [ ] Labelled "RadiusMeet Buddy 🤖" AI companion (later)
 - [ ] ⭐ Star VIP at $499/month; the owner's profile is Star
 - [ ] Monthly subscriptions: Gold Monthly, Diamond Monthly, Star VIP
 - [x] Smaller app (R8) + purchases re-checked when the app reopens
+- [x] Admin withdraw check: per-request breakdown from the server ledger with a mismatch warning
+- [ ] 3D gifts from your models (rose, heart, ring, crown, lion, giant diamond…), bought with credits
+- [x] 2-player games (tic-tac-toe, snakes and ladders, checkers, ludo, chess; 2D, task 54)
+- [ ] Free games with opponent photo and free emoji reactions; typed chat uses credits
+- [ ] App Check + anti-tamper: only the genuine Play app can use the database
+- [ ] White rose gift (friendship) beside the red rose
+- [ ] Upgrade abilities per badge; free accounts get limited games with strangers, tokens for more
+- [ ] WhatsApp-like chat: free with direct contacts (phone/email), ticks, typing, replies, reactions, voice notes
+- [ ] Invite to a game from inside a chat (some games token-only)
+- [ ] Game invite share link (install → sign up → straight into the game)
+- [ ] Social-media game challenge link with a waiting line
+- [ ] Photos/videos sent phone to phone, not stored on the server
+- [ ] "Report a problem / suggest" button on key pages
+- [ ] Terms: may be updated any time; small "Terms updated" note
+- [ ] "Meet new people" switch; Chats split into Contacts / New people tabs with their own badges; block contacts
+- [ ] "About" line, separate public card with chat goals, step-in flow for Meet new people, fully hidden when off
+- [ ] Automatic search area based on how many people are active nearby
+- [ ] Game chat unlock + 1 free reply for each paid message
+- [ ] Photo safety: no adult photos, one approved public photo, others only for contacts
+- [ ] Under-18 accounts with parent consent (contacts only)
+- [ ] Admin: clearer "check by hand" note on withdraw requests
+- [ ] Safety tips for women: stay inside the app, block/report one tap away
+- [ ] Nudity check on every shared photo/video, on the phone (blur, report, strikes)
+- [x] Release 1: tic-tac-toe in any chat (f758875)
+- [x] Release 1: four free 3D gifts (rose, heart balloon, ring, crown), 5 free a day, 3D popup (99f8cc9, 17db5e9)
+- [ ] Release 1: women earn only from paid credits (not free ones)
+- [ ] Release 1: smart share links (open app or Play Store) on Cloudflare Pages
+- [ ] Release 1: "Stay safe" card (earnings line only for women in discoverable mode)
+- [ ] After Release 1: server charges gifts and paid messages
+- [x] Release 1: legal contact = Grievance Officer + in-app "Report a problem"; credit packs hidden while paywall is off (af44386)
+- [x] Release 1: tap name/photo in chat to see their profile (area + distance only) (86e3ad5)
+- [x] Release 1: main photo must show a real face; extra photos locked; adult photo check (62a8944)
+- [ ] Release 1: chat screen toolbar (emoji, gift, game, balance) + open-chat tabs with new-message pulse
+- [x] Terms: dispute/courts section removed (1d5f85f)
+- [x] Sign-in works after a password reset; plain error messages; show/hide password (5203974)
+- [x] Credit pack prices in local currency (₹ in India) (a2091c1, 5203974)
+- [ ] Release 1: private mute per person with timer
+- [ ] Release 1: app lock (fingerprint/face/PIN)
+- [ ] Release 1: admin switch between admin and personal profile
+- [ ] After Release 1: profile visibility choices + optional marriage details and partner preferences
+- [x] Approximate location only (precise location removed for Play policy); game invite line in chat (5eb1807)
+- [x] Stay signed in after restarting the app; a new install loads the saved profile (9c41752)
+- [x] Free 3D gifts in demo chats too (695289d)
+- [ ] Release 1: 3D tic-tac-toe board
+- [ ] After Release 1: 3D chess, ludo, checkers, snakes & ladders
+- [ ] Release 1: message and game-move sounds, vibrate, sound settings
+- [ ] Release 1: admin can gift tokens with a note to the user
+- [ ] Release 1: anyone who receives paid tokens earns 10% (not only women)
+- [ ] Release 1: built-in bad-word list for many languages (no admin upkeep)
+- [ ] Release 1: Play Store listing in 10 more languages
+- [ ] First update: app in Hindi + 10 languages
+- [x] Chat scrolls to newest message; setup needs only 1 photo (ae94a18)
+- [ ] After publish: Light / Dark / System theme in Settings
+- [x] 3–5 photos, extras hidden until revealed; message/game sounds + vibrate; privacy policy updated (c5285e5)
+- [x] Release 1: delete my account in the app (Play requirement) (498cf46)
+- [x] Location works on Android with approximate permission only (58f57e2)
+- [ ] After publish: share hidden photos one by one in a chat
+- [x] Meet: swipeable profile cards with arrows; 10 demo profiles while members are few (c21334c)
+- [ ] After publish: optional chat hours on the profile card
+- [x] Light/Dark/System themes, framed glass cards with 3D tilt, brighter buttons, rotating badges (9988d55)
+- [x] Design polish: 3D badge models, glass buttons, lifted glass cards, warm light theme, tap-to-hide photos, sentence case (06c1dc3, e5224d4)
+- [x] Change main photo with "Set as main"; add and delete photos on the You page
+- [x] Free contacts: add by phone/email, free contact chats; "Meet new people" switch, new accounts start contacts-only (5be332c)
+- [x] About line, chat goals, stranger card with age range only, gentle Meet new people invite after 3 days (84a28f8)
+- [ ] Demo profiles show a mix of 3D badges (approved 2026-12-06)
+- [ ] Find friends from phone contacts, voice notes, view-once photos, chat themes (task 58 step 2, approved)
+- [ ] Invite phone contacts to RadiusMeet, WhatsApp-style (task 58 step 3, approved)
+- [ ] 3D gifts at 1 token, token balance at top of chat (approved 2026-12-06)
+- [ ] Early low token prices everywhere + 500 bonus welcome tokens (approved 2026-12-06)
+
+- [x] WhatsApp-style home: free contact chats first, invite in the top menu, the stranger world only while Discoverable is on (task 108, approved 2026-12-06)
+- [x] "Free chat" banner in Add a contact + "Find new people" tab name (with task 108, approved 2026-12-06)
+- [ ] Free board games inside contact chats too (task 54, approved 2026-12-06)
+- [ ] "How to play" rules guide in every game (task 54, approved 2026-12-06)
+- [x] Home tab badges (Contacts / Find new people) + "Discoverable" renamed "Find friends" (2026-12-08)
+- [x] Free emoji reactions in all 5 games, shown over the board to both players (task 55, 2026-12-09)
+- [ ] WhatsApp-style Home page (task 110, approved 2026-12-10)
+- [ ] Invite someone not on RadiusMeet via share sheet (task 111, approved 2026-12-10)
+- [ ] WhatsApp/Telegram-style chat screen, menus and "Chats" tab (task 112, approved 2026-12-10)
+- [x] 3D ludo with box-by-box walk (task 54b, approved 2026-12-10, ships in vc20)
+- [ ] Find-me-by-number/email ON by default (task 113, approved 2026-12-10)
+- [ ] Contact details masked as *** in stranger chats (task 114, approved 2026-12-10)
+- [ ] Bad words masked with warning in all chats (task 115, approved 2026-12-10)

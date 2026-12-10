@@ -1,5 +1,5 @@
 /**
- * Task 99: app theme (Dark / Light / System), saved only on this phone (localStorage).
+ * Task 99 (+110: light is the default; Settings has a Dark mode switch): app theme (Dark / Light / System), saved only on this phone (localStorage).
  * Applied as `data-theme="dark|light"` on <html>; styles.css swaps the colour tokens.
  */
 export type ThemeChoice = "dark" | "light" | "system";
@@ -8,15 +8,15 @@ const KEY = "rm_theme";
 export function getThemeChoice(): ThemeChoice {
   try {
     const v = typeof localStorage === "undefined" ? null : localStorage.getItem(KEY);
-    return v === "light" || v === "system" ? v : "dark";
+    return v === "dark" || v === "system" ? v : "light";
   } catch {
-    return "dark";
+    return "light";
   }
 }
 
 export function resolveTheme(choice: ThemeChoice): "dark" | "light" {
   if (choice !== "system") return choice;
-  if (typeof window === "undefined" || !window.matchMedia) return "dark";
+  if (typeof window === "undefined" || !window.matchMedia) return "light";
   return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
@@ -45,4 +45,4 @@ export function watchSystemTheme() {
 }
 
 /** Inline script for <head> so the right theme paints before React loads (no flash). */
-export const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem("${KEY}");if(t==="system"){t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"}document.documentElement.dataset.theme=t==="light"?"light":"dark"}catch(e){document.documentElement.dataset.theme="dark"}`;
+export const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem("${KEY}");if(t==="system"){t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"}document.documentElement.dataset.theme=t==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}`;

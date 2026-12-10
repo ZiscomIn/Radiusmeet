@@ -7,6 +7,10 @@
 - `ideas.md`: ONLY ideas still waiting on the user's decision, each with a suggestion. Never build an idea until the user approves it.
 - `resume_notes.md`: the **Task queue** (approved work in order), **Decisions**, the state of running agents, and how to resume.
 
+- EVERY question or decision for the user goes in `questions.md` (with a best-case suggested answer and an empty Answer line), never only in chat: the chat scrolls and old messages disappear (user, 2026-12-04).
+
+- Ideas the user raises in CHAT are only written to `ideas.md` (with a suggestion). Never queue or build them until the user approves them IN THE FILE (user, 2026-12-04).
+
 ## When the user answers
 - An approved answer or idea becomes a pending task in the resume_notes.md Task queue right away (approved ideas also go in work_done.md as `[ ]`).
 - If an answer raises new questions, add them to questions.md (each with a suggestion); queue only the parts that are clearly approved.
@@ -18,5 +22,5 @@
 - `feature-builder`: builds APPROVED features from the queue; app code, `scripts/e2e/`, config, rules. Writes no tracking files.
 - `bug-fixer`: fixes BUGS only; app code, `scripts/e2e/`, config, and the "Fixed" section of test.md.
 - Main session: work_done.md, questions.md, ideas.md, resume_notes.md (from the agents' reports).
-- After EVERY finished task (feature or bug), run `e2e-tester`: it tests the task AND the linked features that could be affected, plus a full e2e run. Only then start the next task.
-- Only one code-editing agent at a time; don't run the tester while the fixer is mid-change.
+- After EVERY finished task (feature or bug), run `e2e-tester`: it tests the task AND the linked features that could be affected; a full e2e run every 3 tasks and before a release (user, 2026-12-05). Agent reports stay short. Only then start the next task.
+- Only ONE agent at a time, of any kind (user, 2026-12-05: saves the usage limit and PC memory); don't run the tester while the fixer is mid-change.

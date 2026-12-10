@@ -959,6 +959,9 @@ describe("task 66: Meet new people switch (discoverable)", () => {
   test("owner sets the switches (bool only)", async () => {
     await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { discoverable: false, findable: true }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { discoverable: "yes" }));
+    // Task 113: the "user chose the findable switch" marker is a bool.
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { findable: false, findableChosen: true }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { findableChosen: "yes" }));
     await assertFails(updateDoc(doc(db(A), "profiles", A), { findable: 1 }));
   });
   test("off = away (task 108): strangers can still message them; they can't send, call or play; on again works", async () => {

@@ -93,8 +93,10 @@ export type LocalProfile = {
    * which already used Discover, so it stays ON (migration). New accounts are created with false.
    */
   discoverable?: boolean;
-  /** Task 58/66: "People who have my number/email can find me" (off by default). */
+  /** Task 58/66/113: "People who have my number/email can find me" (ON by default). */
   findable?: boolean;
+  /** Task 113: the user set the findable switch themselves (so the ON-by-default migration leaves it alone). */
+  findableChosen?: boolean;
   /** Task 66: the "Enter Meet new people" intro was finished once (not repeated on return). */
   meetIntroDone?: boolean;
   /** vc19: confirmed "I'm 18 or older" + "I'll be kind and respectful" (setup or Find friends flow). */
@@ -428,7 +430,7 @@ type Store = {
    * Task 50: founding members. userId -> member number (1..limit), or null when the account was
    * checked after the limit was reached. Kept outside the profile so a profile edit can't change it.
    */
-  founding?: Record<string, { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server" }>;
+  founding?: Record<string, { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server"; creditsDue?: boolean }>;
   /** Task 100: accounts deleted on this device (admin "Deletions" list). */
   deletions?: AccountDeletion[];
   /** Task 58: contact requests / contacts (same-device accounts + a cache of Firestore rows). */
@@ -835,6 +837,7 @@ export function saveLocalProfile(
     extrasPublic: data.extrasPublic ?? s.profiles[userId]?.extrasPublic ?? false,
     ...keepField("discoverable", data.discoverable, s.profiles[userId]?.discoverable),
     ...keepField("findable", data.findable, s.profiles[userId]?.findable),
+    ...keepField("findableChosen", data.findableChosen, s.profiles[userId]?.findableChosen),
     ...keepField("meetIntroDone", data.meetIntroDone, s.profiles[userId]?.meetIntroDone),
     ...keepField("rulesAccepted", data.rulesAccepted, s.profiles[userId]?.rulesAccepted),
     ...keepField("aboutPublic", data.aboutPublic, s.profiles[userId]?.aboutPublic),
@@ -1121,7 +1124,7 @@ export function countMySends(conversationId: string): number {
 /** Count peer text messages in a conversation. */
 export function countPeerTexts(conversationId: string): number {
   return read().messages.filter(
-    (m) => m.conversationId === conversationId && m.sender === "peer" && (m.kind ?? "text") === "text",
+    (m) => m.conversationId === conversationId && m.sender === "peer" && (m.kind ?? "text") === "text" && m.payload !== GAME_INVITE_PAYLOAD,
   ).length;
 }
 
@@ -1138,7 +1141,8 @@ export function countMySendsToday(kind: MessageKind = "text", now = new Date()):
   // Demo chats are free and don't use up the daily free messages (task 50).
   const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isContactConv(s, c.id)).map((c) => c.id));
   return s.messages.filter(
-    (m) => mine.has(m.conversationId) && m.sender === "me" && (m.kind ?? "text") === kind && sameLocalDay(m.createdAt, now),
+    // Game invite lines never count (games never touch free messages or tokens).
+    (m) => mine.has(m.conversationId) && m.sender === "me" && (m.kind ?? "text") === kind && m.payload !== GAME_INVITE_PAYLOAD && sameLocalDay(m.createdAt, now),
   ).length;
 }
 
@@ -2417,7 +2421,7 @@ export function listMySupportMessages(): SupportMessage[] {
 // ---------- Task 50: founding members ----------
 
 /** Founding member info for an account (null = not checked yet). */
-export function getFounding(userId?: string): { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server" } | null {
+export function getFounding(userId?: string): { n: number | null; city: string; welcomeSeen: boolean; source: "device" | "server"; creditsDue?: boolean } | null {
   const s = read();
   const id = userId ?? s.sessionUserId;
   return id ? (s.founding?.[id] ?? null) : null;
@@ -2440,19 +2444,30 @@ export function recordFounding(n: number | null, city: string, source: "device" 
   if (!s.founding) s.founding = {};
   const prev = s.founding[id];
   if (prev) return { granted: false, n: prev.n };
-  s.founding[id] = { n, city, welcomeSeen: n == null, source };
+  // Task 110d: the place and badge now; the credits wait for Find friends ON (grantFoundingCredits).
+  s.founding[id] = { n, city, welcomeSeen: n == null, source, creditsDue: n != null && grantCredits };
+  write(s);
+  return { granted: false, n };
+}
+
+/** Task 110d: founding credits once per account, the first time Find friends is ON. */
+export function grantFoundingCredits(): boolean {
+  const s = read();
+  const id = s.sessionUserId;
+  const f = id ? s.founding?.[id] : null;
+  // Records from before 110d have no creditsDue: those got their credits at sign-up already.
+  if (!id || !f || f.n == null || f.creditsDue !== true) return false;
+  const w = ensureWallet(s, id);
+  f.creditsDue = false;
   let granted = false;
-  if (n != null && grantCredits) {
-    const w = ensureWallet(s, id);
-    if (!w.foundingBonusGranted) {
-      w.credits += ECONOMY.foundingMemberCredits;
-      w.foundingBonusGranted = true;
-      s.wallets[id] = w;
-      granted = true;
-    }
+  if (!w.foundingBonusGranted) {
+    w.credits += ECONOMY.foundingMemberCredits;
+    w.foundingBonusGranted = true;
+    s.wallets[id] = w;
+    granted = true;
   }
   write(s);
-  return { granted, n };
+  return granted;
 }
 
 /** The one-time "You're one of the first members" message was shown. */
@@ -2595,7 +2610,7 @@ export function findLocalByContact(q: string): LocalProfile | null {
   return null;
 }
 
-function setMyFlag(k: "discoverable" | "findable" | "meetIntroDone" | "rulesAccepted", on: boolean): LocalProfile | null {
+function setMyFlag(k: "discoverable" | "findable" | "findableChosen" | "meetIntroDone" | "rulesAccepted", on: boolean): LocalProfile | null {
   const s = read();
   const me = s.sessionUserId;
   const p = me ? s.profiles[me] : null;
@@ -2609,6 +2624,10 @@ export function setLocalDiscoverable(on: boolean) {
 }
 export function setLocalFindable(on: boolean) {
   return setMyFlag("findable", on);
+}
+/** Task 113: remember that the user chose the findable setting. */
+export function markFindableChosen() {
+  return setMyFlag("findableChosen", true);
 }
 /** Task 66 step 2: my About line, whether strangers see it, and my chat goals. */
 export function setLocalPublicCard(v: { bio: string; aboutPublic: boolean; goals: string[] }): LocalProfile | null {

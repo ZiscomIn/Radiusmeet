@@ -11,7 +11,7 @@ import { PeerProfileSheet } from "@/components/peer-profile-sheet";
 import { GameBoard, GameInviteCard, useTicTacToe } from "@/components/tictactoe";
 import { BoardGameView, BoardInviteCard, GamePicker, useBoardGame } from "@/components/board-games";
 import type { BoardKind } from "@/lib/boardgames";
-import { EARLY_PRICES_NOTE, ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, gift3DPrice, isGift3DId } from "@/lib/economy";
+import { EARLY_PRICES_NOTE, ECONOMY, GIFT_3D_PRESETS, GIFT_PRESETS, gift3DPrice, isGift3DId, isTokenPacksEnabled } from "@/lib/economy";
 import { Gift3DPopup, gift3dThumbUrl, prefetchGift3D, type Gift3DId } from "@/components/gift-3d";
 import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
 import {
@@ -136,6 +136,11 @@ function Thread() {
       return;
     }
     if (res.reason === "demo") return; // task 50: never send anyone to the wallet over a demo profile
+    // Task 110e: out of free messages and tokens while packs are hidden: stay, the banner explains.
+    if (res.reason === "paywall" && !isTokenPacksEnabled()) {
+      void refresh();
+      return;
+    }
     void navigate({ to: "/wallet" });
   };
 
@@ -348,12 +353,19 @@ function Thread() {
 
       {/* Free-sends / paywall banners only when the chat paywall switch is on (economy.ts). */}
       {!data.wallet.chat_paywall || data.wallet.has_plan ? null : data.wallet.free_sends_left <= 0 ? (
-        <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
-          Today's free messages are used up ({data.wallet.free_sends_per_day} a day, back at midnight). Buy{" "}
-          <Link to="/wallet" className="text-gold underline">
-            Starter
-          </Link>{" "}
-          or use tokens to keep chatting.
+        <p data-testid="free-used-up" className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
+          Today's free messages are used up ({data.wallet.free_sends_per_day} a day, back at midnight)
+          {data.wallet.credits >= costs.sendMessage ? (
+            <>. {costs.sendMessage} token per message now.</>
+          ) : isTokenPacksEnabled() ? (
+            <>
+              . Buy{" "}
+              <Link to="/wallet" className="text-gold underline">
+                Starter
+              </Link>{" "}
+              or use tokens to keep chatting.
+            </>
+          ) : null}
         </p>
       ) : data.wallet.free_sends_left < 100 ? (
         <p className="mt-3 rounded-2xl border border-border bg-surface/60 px-3 py-2 text-xs text-muted">

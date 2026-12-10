@@ -16,7 +16,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const isAdmin = Boolean(me.data?.profile?.is_admin);
   // Task 108 (user 2026-12-08): no bottom "Find" tab; Find new people lives inside Home.
-  const tabs = TABS;
+  // Task 110c: no Wallet tab while Find friends is OFF and there are no tokens or earnings.
+  // The /wallet route still works (paywall links).
+  const w = me.data?.wallet;
+  const hideWallet =
+    Boolean(me.data?.profile) && !me.data?.profile?.discoverable && (w?.credits ?? 0) <= 0 && (w?.earnings ?? 0) <= 0 && (w?.eligible_earnings ?? 0) <= 0;
+  const tabs = hideWallet ? TABS.filter((t) => t.to !== "/wallet") : TABS;
+  const isHome = pathname === "/chats" || pathname === "/chats/";
 
   function onSignOut() {
     void signOutAll();
@@ -24,7 +30,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="mx-auto flex min-h-full flex-col bg-bg">
+    <div className={cn("mx-auto flex min-h-full flex-col bg-bg", isHome && "home-white min-h-svh")}>
+      {/* Task 110: Home has its own title bar (Admin / Sign out live in its ⋮ menu). */}
+      {isHome ? null : (
       <header className="flex items-center justify-between px-5 pt-5 pb-2">
         <p className="font-display text-2xl tracking-tight text-fg">RadiusMeet</p>
         <div className="flex items-center gap-2">
@@ -50,9 +58,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </button>
         </div>
       </header>
-      <div className="flex-1 pb-28">{children}</div>
+      )}
+      <div className={cn("flex-1 pb-28", isHome && "pt-4")}>{children}</div>
       <nav className="fixed inset-x-0 bottom-0 z-20 mx-auto max-w-lg border-t border-border bg-surface/95 px-2 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur">
-        <ul className={"grid grid-cols-3"} data-testid="bottom-tabs">
+        <ul className={cn("grid", tabs.length === 2 ? "grid-cols-2" : "grid-cols-3")} data-testid="bottom-tabs">
           {tabs.map((tab) => {
             const active =
               pathname === tab.to || pathname.startsWith(`${tab.to}/`) || (tab.to === "/chats" && pathname.startsWith("/discover"));
@@ -61,6 +70,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <li key={tab.to}>
                 <Link
                   to={tab.to}
+                  data-testid={`bottom-tab-${tab.label.toLowerCase()}`}
                   className={cn(
                     "flex min-h-11 flex-col items-center justify-center gap-1 rounded-xl py-2 text-xs",
                     active ? "text-primary" : "text-muted",

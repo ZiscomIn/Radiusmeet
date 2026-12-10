@@ -1,1 +1,0 @@
-import{r as e}from"./useRouter-Dpb7RwMI.js";var t=e();function n({message:e}){return(0,t.jsxs)(`div`,{className:`bg-bg px-6 pt-16 pb-10`,children:[(0,t.jsx)(`p`,{className:`font-display text-5xl text-fg`,children:`RadiusMeet`}),(0,t.jsx)(`p`,{className:`mt-2 max-w-xs text-muted`,children:e??`Meet in text. Meet on video. Free to start.`})]})}export{n as t};

@@ -209,40 +209,30 @@ function LocationBox() {
   );
 }
 
-/** Task 99: Dark / Light / System theme (saved on this phone). */
+/** Task 110: "Dark mode" switch (saved on this phone). Light is the default. */
 function ThemeBox() {
   const [t, setT] = useState<ThemeChoice>(() => getThemeChoice());
-  const opts: { v: ThemeChoice; label: string }[] = [
-    { v: "dark", label: "Dark" },
-    { v: "light", label: "Light" },
-    { v: "system", label: "System" },
-  ];
+  const dark = t === "dark";
   return (
-    <div className="mt-4 rounded-2xl border border-border p-3 text-sm">
-      <p className="text-xs text-muted">Theme</p>
-      <div className="mt-2 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Theme">
-        {opts.map((o) => (
-          <button
-            key={o.v}
-            type="button"
-            role="radio"
-            aria-checked={t === o.v}
-            data-testid={`theme-${o.v}`}
-            onClick={() => {
-              setThemeChoice(o.v);
-              setT(o.v);
-            }}
-            className={
-              t === o.v
-                ? "rounded-full border border-primary bg-primary/15 px-3 py-1.5 font-medium text-fg"
-                : "rounded-full border border-border px-3 py-1.5 text-muted"
-            }
-          >
-            {o.label}
-          </button>
-        ))}
-      </div>
-    </div>
+    <label className="mt-4 flex items-center justify-between gap-3 rounded-2xl border border-border p-3 text-sm">
+      <span>
+        Dark mode
+        <span className="block text-[11px] text-muted">Saved on this phone.</span>
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        data-testid="theme-dark-switch"
+        aria-label="Dark mode"
+        checked={dark}
+        onChange={(e) => {
+          const v: ThemeChoice = e.target.checked ? "dark" : "light";
+          setThemeChoice(v);
+          setT(v);
+        }}
+        className="size-5 accent-[var(--color-primary)]"
+      />
+    </label>
   );
 }
 

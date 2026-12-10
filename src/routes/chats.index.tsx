@@ -1,14 +1,14 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { MessageCircle } from "lucide-react";
+import { MessageCircle, MoreVertical, Plus, Search, X } from "lucide-react";
 import { AppGate } from "@/components/app-gate";
 import { Portrait } from "@/components/portrait";
 import { LeaveMeetConfirm, MeetNewPeopleFlow } from "@/components/meet-new-people";
 import { finishMeetInvite, noteFirstUse, shouldShowMeetInvite } from "@/lib/meet-invite";
-import { addContact, getMe, getContacts, listInbox, openContactChat, removeContact, respondContact, setFindable } from "@/lib/local-api";
+import { addContact, getMe, signOutAll, getContacts, listInbox, openContactChat, removeContact, respondContact, setFindable } from "@/lib/local-api";
 import { maskName, maskText } from "@/lib/word-filter";
-import { isChatPaywallEnabled } from "@/lib/economy";
+import { isChatPaywallEnabled, isTokenPacksEnabled } from "@/lib/economy";
 import { SHARE_BASE_URL } from "@/lib/share-link";
 import { comeBackLine, getHomeTab, getSilencedStrangerCalls, setHomeTab, type HomeTab } from "@/lib/stranger-world";
 
@@ -22,10 +22,24 @@ export const Route = createFileRoute("/chats/")({
 
 type InboxRow = Awaited<ReturnType<typeof listInbox>>["conversations"][number];
 
-const INVITE_TEXT = `Chat with me for free on RadiusMeet: ${SHARE_BASE_URL}`;
+const PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=app.radiusmeet.android";
+const INVITE_TEXT = `Chat with me for free on RadiusMeet. Get the app: ${PLAY_STORE_URL}`;
 
-/** Task 108: "Invite people" from the top menu (share sheet, or copy the text). */
+/**
+ * Tasks 108 / 111: invite someone. Native share sheet (Capacitor Share) if the plugin is there,
+ * else the browser share sheet, else copy the text.
+ */
 async function invitePeople(): Promise<string> {
+  try {
+    const native = typeof window !== "undefined" && Boolean((window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.());
+    if (native) {
+      const { Share } = await import("@capacitor/share");
+      await Share.share({ title: "RadiusMeet", text: INVITE_TEXT, dialogTitle: "Invite to RadiusMeet" });
+      return "Invite ready: pick an app to send it.";
+    }
+  } catch {
+    /* cancelled or not available: try the next way */
+  }
   try {
     if (typeof navigator !== "undefined" && navigator.share) {
       await navigator.share({ title: "RadiusMeet", text: INVITE_TEXT });
@@ -36,10 +50,22 @@ async function invitePeople(): Promise<string> {
   }
   try {
     await navigator.clipboard.writeText(INVITE_TEXT);
-    return "Invite text copied. Paste it in any app.";
+    return "Invite text with the RadiusMeet link copied. Paste it in WhatsApp, SMS or email.";
   } catch {
     return INVITE_TEXT;
   }
+}
+
+/** WhatsApp-style time: 9:28 AM today, Yesterday, else a short date. */
+function rowTime(at: number | null | undefined): string {
+  if (!at) return "";
+  const d = new Date(at);
+  const now = new Date();
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  if (diff === 0) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (diff === 1) return "Yesterday";
+  return d.toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
 function useSilencedCalls() {
@@ -56,6 +82,28 @@ function useSilencedCalls() {
  * Task 108: WhatsApp-style home. Tab 1 = free chats with contacts, tab 2 = "Find new people"
  * (Discover, chats with new people), active only while Discoverable (top right) is ON.
  */
+type HomeChip = "all" | "unread";
+
+/** One row in the Task 110 home list: a chat (contact or new person) or a contact with no chat yet. */
+type HomeRow = {
+  key: string;
+  name: string;
+  age: number | null;
+  contact: boolean;
+  convId: string | null;
+  peerId: string;
+  body: string;
+  locked: boolean;
+  at: number;
+  unread: number;
+  demo: boolean;
+};
+
+/**
+ * Task 110: WhatsApp-style home. Title bar (RadiusMeet, Find friends switch, ⋮ menu with Admin /
+ * Sign out), Search, chips, one chat list newest first, round "+" = Add a contact sheet.
+ * The Contacts | Find new people tabs only exist while Find friends is ON.
+ */
 function Inbox() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["inbox"], queryFn: () => listInbox() });
@@ -68,6 +116,7 @@ function Inbox() {
   const [menu, setMenu] = useState(false);
   const [flow, setFlow] = useState(false);
   const [leave, setLeave] = useState(false);
+  const [sheet, setSheet] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [backLine, setBackLine] = useState<string | null>(null);
   const silencedCalls = useSilencedCalls();
@@ -75,6 +124,7 @@ function Inbox() {
   // Task 66 step 2: one gentle invite card after 3 days of use (only while OFF, never repeated).
   const meQ = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const uid = meQ.data?.profile?.user_id ?? "";
+  const isAdmin = Boolean(meQ.data?.profile?.is_admin);
   const [invite, setInvite] = useState(false);
   useEffect(() => {
     if (!uid || !q.data) return;
@@ -95,6 +145,7 @@ function Inbox() {
     contacts: q.data?.contact_unread ?? 0,
     find: discoverable ? (q.data?.stranger_unread ?? 0) + silencedCalls : 0,
   };
+  const onList = active === "contacts" || !discoverable;
   const tabBtn = (id: HomeTab, label: string) => (
     <button
       type="button"
@@ -110,7 +161,7 @@ function Inbox() {
           <span
             data-testid={`tab-badge-${id}`}
             aria-label={`${badges[id]} new`}
-            className="absolute -top-2.5 -right-4 min-w-5 rounded-full bg-emerald-500 px-1.5 py-0.5 text-center text-[10px] font-bold leading-none text-black"
+            className="absolute -top-2.5 -right-4 min-w-5 rounded-full bg-primary px-1.5 py-0.5 text-center text-[10px] font-bold leading-none text-primary-fg"
           >
             {badges[id] > 99 ? "99+" : badges[id]}
           </span>
@@ -118,50 +169,49 @@ function Inbox() {
       </span>
     </button>
   );
+  const item = "block w-full rounded-xl px-3 py-2 text-left text-sm";
   return (
-    <div className="px-5">
-      <div className="flex items-start justify-between gap-2">
-        <h1 className="mt-1 font-display text-3xl">Home</h1>
-        <div className="flex items-start gap-2">
-          <div className="flex flex-col items-center">
-            <div className="relative">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={discoverable}
-                aria-label="Find friends"
-                data-testid="discoverable-button"
-                onClick={() => (discoverable ? setLeave(true) : setFlow(true))}
-                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold ${
-                  discoverable ? "border-primary bg-primary/15 text-primary" : "border-border bg-surface text-muted"
-                }`}
-              >
-                <span className={`size-2 rounded-full ${discoverable ? "bg-emerald-400" : "bg-muted"}`} aria-hidden />
-                Find friends {discoverable ? "ON" : "OFF"}
-              </button>
-            </div>
-            <span className="mt-0.5 text-[10px] text-muted">New people nearby</span>
-          </div>
+    <div className="px-4">
+      <div className="flex items-center justify-between gap-2">
+        <h1 data-testid="home-title" className="font-display text-2xl tracking-tight text-primary">
+          RadiusMeet
+        </h1>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={discoverable}
+            aria-label="Find friends"
+            title="New people nearby"
+            data-testid="discoverable-button"
+            onClick={() => (discoverable ? setLeave(true) : setFlow(true))}
+            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+              discoverable ? "border-primary bg-primary/15 text-primary" : "border-border bg-surface text-muted"
+            }`}
+          >
+            <span className={`size-2 rounded-full ${discoverable ? "bg-primary" : "bg-muted"}`} aria-hidden />
+            Find friends {discoverable ? "ON" : "OFF"}
+          </button>
           <div className="relative">
             <button
               type="button"
               aria-label="Chats menu"
               data-testid="chats-menu"
-              className="rounded-full border border-border px-3 py-1.5 text-lg leading-none"
+              className="grid size-9 place-items-center rounded-full text-fg"
               onClick={() => setMenu((v) => !v)}
             >
-              ⋮
+              <MoreVertical className="size-5" />
             </button>
             {menu ? (
-              <div className="absolute right-0 z-30 mt-2 w-60 rounded-2xl border border-border bg-surface p-1 shadow-lg" role="menu">
-                <button type="button" role="menuitem" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setActive("contacts"); }}>
+              <div className="absolute right-0 z-30 mt-1 w-60 rounded-2xl border border-border bg-surface p-1 shadow-lg" role="menu">
+                <button type="button" role="menuitem" data-testid="menu-add-contact" className={item} onClick={() => { setMenu(false); setSheet(true); }}>
                   Add a contact
                 </button>
                 <button
                   type="button"
                   role="menuitem"
                   data-testid="menu-invite"
-                  className="block w-full rounded-xl px-3 py-2 text-left text-sm"
+                  className={item}
                   onClick={() => {
                     setMenu(false);
                     void invitePeople().then(setNote);
@@ -170,14 +220,32 @@ function Inbox() {
                   Invite people
                 </button>
                 {discoverable ? (
-                  <button type="button" role="menuitem" data-testid="menu-leave-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setLeave(true); }}>
+                  <button type="button" role="menuitem" data-testid="menu-leave-meet" className={item} onClick={() => { setMenu(false); setLeave(true); }}>
                     Turn off Find friends
                   </button>
                 ) : (
-                  <button type="button" role="menuitem" data-testid="menu-enter-meet" className="block w-full rounded-xl px-3 py-2 text-left text-sm" onClick={() => { setMenu(false); setFlow(true); }}>
+                  <button type="button" role="menuitem" data-testid="menu-enter-meet" className={item} onClick={() => { setMenu(false); setFlow(true); }}>
                     Turn on Find friends
                   </button>
                 )}
+                {isAdmin ? (
+                  <Link to="/admin" role="menuitem" data-testid="menu-admin" className={`${item} text-gold`} onClick={() => setMenu(false)}>
+                    Admin
+                  </Link>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="menu-sign-out"
+                  className={`${item} text-muted`}
+                  onClick={() => {
+                    setMenu(false);
+                    void signOutAll();
+                    void navigate({ to: "/login" });
+                  }}
+                >
+                  Sign out
+                </button>
               </div>
             ) : null}
           </div>
@@ -189,11 +257,13 @@ function Inbox() {
           {backLine}
         </p>
       ) : null}
-      <div className="mt-3 flex gap-1 rounded-full border border-border p-1" role="tablist">
-        {tabBtn("contacts", "Contacts")}
-        {discoverable ? tabBtn("find", "Find new people") : null}
-      </div>
-      {invite && (active === "contacts" || !discoverable) ? (
+      {discoverable ? (
+        <div className="mt-3 flex gap-1 rounded-full border border-border p-1" role="tablist">
+          {tabBtn("contacts", "Chats")}
+          {tabBtn("find", "Find new people")}
+        </div>
+      ) : null}
+      {invite && onList ? (
         <div data-testid="meet-invite" className="mt-4 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
           <div className="flex items-start gap-3">
             <span className="text-2xl" aria-hidden>👋</span>
@@ -212,9 +282,19 @@ function Inbox() {
           </div>
         </div>
       ) : null}
-      {active === "contacts" || !discoverable ? <ContactsTab /> : (
+      {onList ? <HomeList inbox={q.data?.conversations ?? []} discoverable={discoverable} /> : (
         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
       )}
+      <button
+        type="button"
+        aria-label="Add a contact"
+        data-testid="home-fab"
+        onClick={() => setSheet(true)}
+        className="fixed bottom-24 right-[max(1rem,calc(50%-15rem))] z-20 grid size-14 place-items-center rounded-[1.1rem] bg-primary text-primary-fg shadow-lg"
+      >
+        <Plus className="size-7" />
+      </button>
+      {sheet ? <AddContactSheet onClose={() => setSheet(false)} /> : null}
       {flow ? (
         <MeetNewPeopleFlow
           onClose={() => setFlow(false)}
@@ -298,7 +378,9 @@ function MeetChats({
         {wallet?.has_plan
           ? `${wallet.credits} tokens`
           : isChatPaywallEnabled()
-            ? "Free tier: limited chats & messages. Buy Starter for full access."
+            ? isTokenPacksEnabled()
+              ? "Free tier: limited chats & messages. Buy Starter for full access."
+              : "10 messages a day free to new people · contacts always free"
             : "10 messages a day free · low early prices for the rest"}
       </p>
       <ul className="mt-4 space-y-2">
@@ -327,37 +409,97 @@ function MeetChats({
   );
 }
 
-function ContactsTab() {
+
+/** Task 110: Search + chips + one chat list (newest first). Contact requests sit on top. */
+function HomeList({ inbox, discoverable }: { inbox: InboxRow[]; discoverable: boolean }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const cq = useQuery({ queryKey: ["contacts"], queryFn: () => getContacts() });
-  const [query, setQuery] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const d = cq.data;
+  const [search, setSearch] = useState("");
+  const [chip, setChip] = useState<HomeChip>("all");
   const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: ["contacts"] }), qc.invalidateQueries({ queryKey: ["inbox"] })]);
+  // Task 110b: only All / Unread; the list is contacts only.
+  const chipNow: HomeChip = chip;
 
-  async function send(e: React.FormEvent) {
-    e.preventDefault();
-    if (!query.trim()) return;
-    setBusy(true);
-    const r = await addContact({ data: { query } });
-    setBusy(false);
-    setMsg(r.message ?? null);
-    if (r.ok) setQuery("");
-    await refresh();
+  const rows: HomeRow[] = [];
+  const seen = new Set<string>();
+  for (const c of inbox) {
+    // Task 110b: chats with new people (incl. demo profiles) live only in the Find new people tab.
+    if (!c.contact) continue;
+    seen.add(c.peer_id);
+    rows.push({
+      key: c.id,
+      name: c.peer_name,
+      age: c.contact ? null : c.peer_age,
+      contact: c.contact,
+      convId: c.id,
+      peerId: c.peer_id,
+      body: c.last_body ? maskText(c.last_body).text : "",
+      locked: c.locked_preview,
+      at: c.last_at ? Date.parse(c.last_at) || 0 : 0,
+      unread: c.unread,
+      demo: c.peer_demo,
+    });
   }
-  async function open(peerId: string) {
-    const r = await openContactChat({ data: { peerId } });
-    if (r.ok) void navigate({ to: "/chats/$id", params: { id: r.conversationId } });
+  for (const c of d?.contacts ?? []) {
+    if (seen.has(c.peerId)) continue;
+    rows.push({ key: c.id, name: c.name, age: null, contact: true, convId: null, peerId: c.peerId, body: c.lastBody ? maskText(c.lastBody).text : "", locked: false, at: 0, unread: c.unread, demo: false });
+  }
+  rows.sort((a, b) => b.at - a.at);
+  const needle = search.trim().toLowerCase();
+  const shown = rows.filter((r) => {
+    if (needle && !maskName(r.name).toLowerCase().includes(needle) && !r.name.toLowerCase().includes(needle)) return false;
+    if (chipNow === "unread") return r.unread > 0;
+    return true;
+  });
+
+  async function open(r: HomeRow) {
+    if (r.convId) {
+      void navigate({ to: "/chats/$id", params: { id: r.convId } });
+      return;
+    }
+    const o = await openContactChat({ data: { peerId: r.peerId } });
+    if (o.ok) void navigate({ to: "/chats/$id", params: { id: o.conversationId } });
   }
 
+  const chips: [HomeChip, string][] = [["all", "All"], ["unread", "Unread"]];
+  void discoverable;
   return (
-    <div className="mt-4 space-y-5" data-testid="contacts-tab">
-      <p className="text-sm text-muted">Chats with your contacts are always free: no tokens, any time.</p>
+    <div className="mt-3" data-testid="contacts-tab">
+      <label className="flex items-center gap-2 rounded-full bg-surface px-4 py-2.5 ring-1 ring-border">
+        <Search className="size-4 text-muted" aria-hidden />
+        <input
+          data-testid="home-search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search"
+          aria-label="Search chats"
+          className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted"
+        />
+        {search ? (
+          <button type="button" aria-label="Clear search" onClick={() => setSearch("")} className="text-muted">
+            <X className="size-4" />
+          </button>
+        ) : null}
+      </label>
+      <div className="mt-3 flex gap-2 overflow-x-auto" role="group" aria-label="Filter chats">
+        {chips.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            data-testid={`home-chip-${id}`}
+            aria-pressed={chipNow === id}
+            onClick={() => setChip(id)}
+            className={`shrink-0 rounded-full px-3.5 py-1 text-sm ${chipNow === id ? "bg-primary/20 font-semibold text-primary" : "bg-surface text-muted ring-1 ring-border"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
       {d?.incoming.length ? (
-        <section>
+        <section className="mt-4">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Contact requests</p>
           <ul className="mt-2 space-y-2">
             {d.incoming.map((r) => (
@@ -377,36 +519,108 @@ function ContactsTab() {
         </section>
       ) : null}
 
-      <section>
-        <p className="text-xs font-semibold uppercase tracking-wide text-muted">Contacts</p>
-        <ul className="mt-2 space-y-2">
-          {d && d.contacts.length === 0 ? (
-            <li data-testid="contacts-empty" className="rounded-2xl border border-border bg-surface px-4 py-5 text-center text-sm text-muted">
-              No contacts yet. Add someone below with their exact email or phone number.
-            </li>
-          ) : null}
-          {d?.contacts.map((c) => (
-            <li key={c.id}>
-              <button type="button" data-testid="contact-row" className="flex w-full items-center gap-3 rounded-2xl border border-border bg-surface px-3 py-3 text-left" onClick={() => void open(c.peerId)}>
-                <div className="size-11 shrink-0 overflow-hidden rounded-full">
-                  <Portrait name={c.name} className="text-base [&>span]:text-xl" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-2 font-medium">
-                    {maskName(c.name)}
-                    <span className="rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold text-muted">Free</span>
-                    {c.unread > 0 ? <span className="ml-auto rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-semibold text-black">{c.unread}</span> : null}
+      <ul className="mt-2" data-testid="home-list">
+        {d && rows.length === 0 ? (
+          <li data-testid="contacts-empty" className="mt-2 rounded-2xl border border-border bg-surface px-4 py-5 text-center text-sm text-muted">
+            No chats yet. Tap + to add someone with their exact email or phone number.
+          </li>
+        ) : null}
+        {rows.length > 0 && shown.length === 0 ? (
+          <li data-testid="home-no-match" className="px-2 py-6 text-center text-sm text-muted">
+            {needle ? `No chats match "${search.trim()}".` : "Nothing here."}
+          </li>
+        ) : null}
+        {shown.map((r) => (
+          <li key={r.key}>
+            <button
+              type="button"
+              data-testid={r.contact ? "contact-row" : "home-row"}
+              onClick={() => void open(r)}
+              className="flex w-full items-center gap-3 rounded-[0.9rem] px-1 py-2.5 text-left active:bg-surface"
+            >
+              <div className="size-12 shrink-0 overflow-hidden rounded-full">
+                <Portrait name={r.name} className="text-base [&>span]:text-xl" />
+              </div>
+              <div className="min-w-0 flex-1 border-b border-border/60 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <p className="min-w-0 flex-1 truncate font-semibold text-fg" data-testid="home-row-name">
+                    {maskName(r.name)}
+                    {r.age ? `, ${r.age}` : ""}
                   </p>
-                  <p className="mt-0.5 truncate text-sm text-muted">{c.lastBody ? maskText(c.lastBody).text : "Say hello"}</p>
+                  <span data-testid="home-row-time" className={`shrink-0 text-[11px] ${r.unread > 0 ? "font-semibold text-primary" : "text-muted"}`}>
+                    {rowTime(r.at)}
+                  </span>
                 </div>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
+                <div className="mt-0.5 flex items-center gap-2">
+                  <p className="min-w-0 flex-1 truncate text-sm text-muted">
+                    {r.body || "Say hello"}
+                    {r.locked ? " · locked" : ""}
+                  </p>
+                  {r.demo ? (
+                    <span data-testid="inbox-demo-label" className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold text-muted">
+                      Demo profile
+                    </span>
+                  ) : r.contact ? (
+                    <span className="shrink-0 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold text-muted">Free</span>
+                  ) : null}
+                  {r.unread > 0 ? (
+                    <span
+                      data-testid="home-row-unread"
+                      aria-label={`${r.unread} unread`}
+                      className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-primary px-1.5 text-[11px] font-bold text-primary-fg"
+                    >
+                      {r.unread > 99 ? "99+" : r.unread}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-4 text-center text-xs text-muted">Chats with your contacts are always free: no tokens, any time.</p>
+    </div>
+  );
+}
 
-      <section className="rounded-2xl border border-border bg-surface p-3">
-        <p className="text-sm font-medium">Add a contact</p>
+/** Task 110 "+" sheet: Add a contact (exact email / phone) + "can find me"; task 111 invite on no match. */
+function AddContactSheet({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient();
+  const cq = useQuery({ queryKey: ["contacts"], queryFn: () => getContacts() });
+  const d = cq.data;
+  const [query, setQuery] = useState("");
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; notFound: boolean } | null>(null);
+  const [inviteNote, setInviteNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: ["contacts"] }), qc.invalidateQueries({ queryKey: ["inbox"] })]);
+
+  async function send(e: React.FormEvent) {
+    e.preventDefault();
+    if (!query.trim()) return;
+    setBusy(true);
+    setInviteNote(null);
+    const r = await addContact({ data: { query } });
+    setBusy(false);
+    setMsg({ ok: r.ok, text: r.message ?? (r.ok ? "Request sent." : "Couldn't send the request."), notFound: !r.ok && r.reason === "not_found" });
+    if (r.ok) setQuery("");
+    await refresh();
+  }
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-label="Add a contact"
+        data-testid="add-contact-sheet"
+        className="max-h-[88vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-border bg-bg p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <p className="font-display text-xl">Add a contact</p>
+          <button type="button" aria-label="Close" data-testid="add-contact-close" className="grid size-9 place-items-center rounded-full text-muted" onClick={onClose}>
+            <X className="size-5" />
+          </button>
+        </div>
         <div data-testid="free-chat-card" className="mt-2 flex items-center gap-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 px-3 py-3 text-black shadow">
           <span className="grid size-9 shrink-0 place-items-center rounded-full bg-white/30" aria-hidden>
             <MessageCircle className="size-5" />
@@ -415,7 +629,7 @@ function ContactsTab() {
             <span className="font-semibold">Free chat:</span> contacts you add here chat with you for free, no tokens.
           </p>
         </div>
-        <form className="mt-2 flex gap-2" onSubmit={(e) => void send(e)}>
+        <form className="mt-3 flex gap-2" onSubmit={(e) => void send(e)}>
           <input
             data-testid="contact-query"
             value={query}
@@ -423,13 +637,29 @@ function ContactsTab() {
             placeholder="Exact email or phone number"
             inputMode="email"
             autoComplete="off"
-            className="min-w-0 flex-1 rounded-full border border-border bg-bg px-4 py-2 text-sm"
+            className="min-w-0 flex-1 rounded-full border border-border bg-surface px-4 py-2 text-sm"
           />
           <button type="submit" data-testid="contact-add" disabled={busy || !query.trim()} className="rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-fg disabled:opacity-50">
-            Send request
+            {busy ? "Sending…" : "Send request"}
           </button>
         </form>
-        {msg ? <p data-testid="contact-msg" className="mt-2 text-xs text-gold">{msg}</p> : null}
+        <p className="mt-1 text-[11px] text-muted">The request appears in their app. No email or SMS is sent.</p>
+        {msg ? (
+          <div data-testid="contact-result" className={`mt-2 rounded-2xl px-3 py-2 text-sm ${msg.ok ? "bg-emerald-500/15 text-emerald-500" : "bg-gold/10 text-gold"}`}>
+            <p data-testid="contact-msg">{msg.text}</p>
+            {msg.notFound ? (
+              <button
+                type="button"
+                data-testid="contact-invite"
+                className="mt-2 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-fg"
+                onClick={() => void invitePeople().then(setInviteNote)}
+              >
+                Not on RadiusMeet yet? Invite them
+              </button>
+            ) : null}
+            {inviteNote ? <p data-testid="contact-invite-note" className="mt-1 text-xs">{inviteNote}</p> : null}
+          </div>
+        ) : null}
         {d ? <p className="mt-1 text-[11px] text-muted" data-testid="contact-left">{d.searchesLeft} of {d.perDay} searches left today</p> : null}
         <label className="mt-3 flex items-start gap-2 border-t border-border pt-3 text-sm">
           <input
@@ -441,27 +671,26 @@ function ContactsTab() {
           />
           <span>
             People who have my number/email can find me
-            <span className="block text-[11px] text-muted">Off by default. Only an exact match finds you; nobody can browse numbers or emails.</span>
+            <span className="block text-[11px] text-muted">On by default. Only an exact number or email finds you; turn off anytime.</span>
           </span>
         </label>
-      </section>
-
-      {d?.outgoing.length ? (
-        <section>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Requests sent</p>
-          <ul className="mt-2 space-y-2">
-            {d.outgoing.map((r) => (
-              <li key={r.id} data-testid="contact-outgoing" className="flex items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 text-sm">
-                <span className="min-w-0 flex-1 truncate">{r.label}</span>
-                <span className="text-xs text-muted">Waiting</span>
-                <button type="button" className="rounded-full border border-border px-3 py-1 text-xs" onClick={() => void removeContact({ data: { id: r.id } }).then(refresh)}>
-                  Cancel
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+        {d?.outgoing.length ? (
+          <section className="mt-3 border-t border-border pt-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted">Requests sent</p>
+            <ul className="mt-2 space-y-2">
+              {d.outgoing.map((r) => (
+                <li key={r.id} data-testid="contact-outgoing" className="flex items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate">{r.label}</span>
+                  <span className="text-xs text-muted">Waiting</span>
+                  <button type="button" className="rounded-full border border-border px-3 py-1 text-xs" onClick={() => void removeContact({ data: { id: r.id } }).then(refresh)}>
+                    Cancel
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+      </div>
     </div>
   );
 }

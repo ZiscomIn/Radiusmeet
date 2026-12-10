@@ -86,6 +86,8 @@ service cloud.firestore {
         // Task 66 / 58: the two switches.
         && (!('discoverable' in request.resource.data) || request.resource.data.discoverable is bool)
         && (!('findable' in request.resource.data) || request.resource.data.findable is bool)
+        // Task 113: the user set the findable switch themselves (ON-by-default migration skips them).
+        && (!('findableChosen' in request.resource.data) || request.resource.data.findableChosen is bool)
         // Task 105: the public card. Exact age, birth date and area name live only in
         // contactCard/main (old docs must drop them); strangers see the age range.
         && !request.resource.data.keys().hasAny(['age', 'area', 'birthDate'])

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { acceptCommunityRules, getMe, setDiscoverable, setPublicCard } from "@/lib/local-api";
+import { ECONOMY } from "@/lib/economy";
 import { ABOUT_MAX, ABOUT_PRESETS, CHAT_GOALS, MAX_GOALS, ageRange, type ChatGoal } from "@/lib/public-card";
 import { Portrait } from "@/components/portrait";
 import { maskName, maskText } from "@/lib/word-filter";
@@ -74,6 +75,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
               <li>They never see your phone number, email, exact age, area name, contacts, last seen or exact location.</li>
               <li>Never send money or codes. Meet in public places. Report or block anyone from the ⚑ menu.</li>
             </ul>
+            {!returning && <p className="mt-3 text-sm font-semibold text-fg" data-testid="meet-welcome-tokens">🎁 You get {ECONOMY.welcomeBonusCredits} welcome tokens to chat with new people</p>}
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
               <button type="button" className={btn} data-testid="meet-turn-on" disabled={busy} onClick={() => void enter()}>
@@ -91,7 +93,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
  * vc19: the 18+ / rules step in positive wording (end of setup with Find friends ON, and the first
  * time an existing user turns Find friends on). The full Community rules are behind a link.
  */
-export function RulesConfirm({ onAccept, onCancel, cancelLabel = "Back", busy = false }: { onAccept: () => void; onCancel: () => void; cancelLabel?: string; busy?: boolean }) {
+export function RulesConfirm({ onAccept, onCancel, cancelLabel = "Back", busy = false, welcomeNote = false }: { onAccept: () => void; onCancel: () => void; cancelLabel?: string; busy?: boolean; welcomeNote?: boolean }) {
   const [adult, setAdult] = useState(false);
   const [kind, setKind] = useState(false);
   return (
@@ -106,6 +108,7 @@ export function RulesConfirm({ onAccept, onCancel, cancelLabel = "Back", busy = 
         <input type="checkbox" data-testid="meet-rules" checked={kind} onChange={(e) => setKind(e.target.checked)} className="mt-1" />
         <span>I'll be kind and respectful to everyone</span>
       </label>
+      {welcomeNote && <p className="mt-3 text-sm font-semibold text-fg" data-testid="meet-welcome-tokens">🎁 You get {ECONOMY.welcomeBonusCredits} welcome tokens to chat with new people</p>}
       <p className="mt-3 text-xs text-muted">
         Read the full{" "}
         <Link to="/fair-use" target="_blank" data-testid="rules-link" className="underline">Community rules</Link>

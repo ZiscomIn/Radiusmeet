@@ -1,0 +1,1 @@
+import{t as e}from"./jsx-runtime-BpzPEenQ.js";import{n as t}from"./legal-page-CRDn5EQE.js";var n=e(),r=()=>(0,n.jsx)(t,{id:`privacy`});export{r as component};

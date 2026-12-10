@@ -198,7 +198,7 @@ async function boardGameUi(page, kind, playTurn, afterReload) {
   const turnIsMine = () => page.waitForFunction(() => {
     const b = document.querySelector("[data-testid=bg-board]");
     return !b || b.dataset.status !== "playing" || b.dataset.turn === "me";
-  }, null, { timeout: 15000 });
+  }, null, { timeout: 30000 });
   const movesNow = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0);
   // A few turns: my move, then the bot answers.
   for (let i = 0; i < 3; i++) {
@@ -206,7 +206,7 @@ async function boardGameUi(page, kind, playTurn, afterReload) {
     if (await boardSel.getAttribute("data-status") !== "playing") break;
     const before = await movesNow();
     await playTurn(i);
-    await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) > b, before, { timeout: 8000 });
+    await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) > b, before, { timeout: 20000 });
   }
   const saved = await movesNow();
   assert(saved >= 3, `moves should be played and saved (${saved})`);
@@ -383,10 +383,12 @@ const suites = {
         return out;
       });
     };
-    const E = await inApp(page, async ({ economy }) => ({ ...economy.ECONOMY, flag: economy.CHAT_PAYWALL_ENABLED }));
-    assert(!E.flag, "the chat paywall switch must stay OFF by default");
+    const E = await inApp(page, async ({ economy }) => ({ ...economy.ECONOMY, flag: economy.CHAT_PAYWALL_ENABLED, packs: economy.TOKEN_PACKS_ENABLED, packsOn: economy.isTokenPacksEnabled() }));
+    // Task 110e: the chat paywall is ON; token packs stay hidden until task 30.
+    assert(E.flag, "task 110e: the chat paywall switch must be ON");
+    assert(!E.packs && !E.packsOn, "task 110e: token packs must stay hidden (TOKEN_PACKS_ENABLED off)");
     // Task 107: low early prices, always on: 10 free messages a day for everyone, then 1 token each;
-    // regular gifts 1 token. New accounts start with the 500 welcome bonus tokens.
+    // regular gifts 1 token. New accounts start with the welcome bonus tokens.
     for (const [email, gender] of [["dfM@t.io", "man"], ["dfW@t.io", "woman"]]) {
       const r = await run(email, gender);
       const want = E.freeMessagesPerDayMen;
@@ -408,10 +410,60 @@ const suites = {
       w.credits = 0; w.bonusCredits = 0;
       localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
       const { conversationId } = await api.openChat({ data: { peerId: `dfz-${Date.now()}`, peerKind: "user" } });
+      await api.sendGameInviteLine({ data: { conversationId } });
+      const freeAfterInvite = store.freeSendsLeft() === store.freeMessagesPerDay();
       for (let i = 0; i < store.freeMessagesPerDay(); i++) await api.sendMessage({ data: { conversationId, body: "z" + i } });
-      return api.sendMessage({ data: { conversationId, body: "over" } });
+      const over = await api.sendMessage({ data: { conversationId, body: "over" } });
+      // Task 110e (legal): games never touch tokens or free messages. Full game vs an unknown member
+      // with the paywall ON, 0 tokens and 0 free messages left.
+      const me = store.getSessionUserId();
+      const peer = store.getConversation(conversationId).peerId;
+      const out = { over, invites: [], freeAfterInvite, conversationId };
+      for (let i = 0; i < 3; i++) out.invites.push((await api.sendGameInviteLine({ data: { conversationId } })).ok);
+      const t = await import("/src/lib/tictactoe.ts");
+      const gid = t.gameIdFor(me, peer);
+      await t.localGameStore.transact(gid, () => ({ ...t.newInvite(me, peer), status: "playing" }));
+      for (const [u, c] of [[me, 0], [peer, 3], [me, 1], [peer, 4], [me, 2]]) {
+        await t.localGameStore.transact(gid, (g) => { const n = t.applyMove(g, u, c); return typeof n === "string" ? undefined : n; });
+      }
+      out.ttt = JSON.parse(localStorage.getItem("radiusmeet.games.v1"))[gid]?.status;
+      await t.localGameStore.remove(gid);
+      const bg = await import("/src/lib/boardgames/index.ts");
+      const def = bg.gameDef("snakes");
+      const bid = bg.gameIdFor(me, peer);
+      await bg.localBoardStore.transact(bid, () => ({ ...bg.newInvite(def, me, peer, false), status: "playing" }));
+      for (let i = 0; i < 6; i++) {
+        await bg.localBoardStore.transact(bid, (g) => {
+          const n = bg.applyBoardMove(def, g, g.turn, { roll: bg.rollDie() });
+          return typeof n === "string" ? undefined : n;
+        });
+      }
+      await bg.localBoardStore.transact(bid, (g) => bg.resign(g, me) ?? g);
+      out.snakes = JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1"))[bid]?.status;
+      await bg.localBoardStore.transact(bid, () => null);
+      const gr = await import("/src/lib/game-reactions.ts");
+      await gr.localReactionStore.send([me, peer].sort().join("_"), me, "👍");
+      const w2 = store.getWallet();
+      out.credits = w2.credits; out.freeLeft = store.freeSendsLeft(); out.hasPlan = w2.hasPlan;
+      out.stillPaywall = await api.sendMessage({ data: { conversationId, body: "after game" } });
+      return out;
     });
-    assert(!zero.ok && zero.reason === "paywall", "0 tokens: message after the daily quota should hit the paywall");
+    assert(!zero.over.ok && zero.over.reason === "paywall", "0 tokens: message after the daily quota should hit the paywall");
+    assert(zero.freeAfterInvite, "a game invite line must not use a free message");
+    assert(zero.invites.every(Boolean), "game invites must work with the paywall on, 0 tokens and 0 free messages");
+    assert(zero.ttt === "won" && zero.snakes === "won", `games must play to the end with 0 tokens (ttt ${zero.ttt}, snakes ${zero.snakes})`);
+    assert(zero.credits === 0 && zero.freeLeft === 0, `games must not touch tokens or free messages (credits ${zero.credits}, free ${zero.freeLeft})`);
+    assert(!zero.stillPaywall.ok, "invite lines must not have used free messages or given tokens");
+    // Task 110e: out of free messages and tokens, packs hidden: the banner, no "Buy Starter" link.
+    await page.goto(`${BASE}/chats/${zero.conversationId}`);
+    const banner = page.getByTestId("free-used-up");
+    await banner.waitFor({ timeout: 15000 });
+    const bt = await banner.innerText();
+    assert(bt.includes("Today's free messages are used up (10 a day, back at midnight)") && !/Starter/.test(bt), `used-up banner wrong: ${bt}`);
+    await page.getByPlaceholder(/Message/).fill("one more");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page.waitForTimeout(800);
+    assert(page.url().includes("/chats/"), "out of tokens with packs hidden: must stay in the chat, not go to the wallet");
   },
 
   // BUG-037: the wallet is mirrored to Firestore (here an in-memory server in the test process,
@@ -717,7 +769,7 @@ const suites = {
     assert(r.aMsgs.every((m) => m.remoteId), "sent messages should carry the Firestore id");
     assert(r.sendsAfterSample === 2, "sample chat must stay local");
     const row = r.bInbox.find((c) => c.peer === "uidA");
-    assert(row && row.unread === 2 && row.last === "🎁 Gift", `receiver inbox wrong ${JSON.stringify(r.bInbox)}`);
+    assert(row && row.unread === 2 && row.last === "New message — unlock to read", `receiver inbox wrong ${JSON.stringify(r.bInbox)}`);
     assert(row.online === false, "member with no recent lastActiveAt must show offline (task 7d), not faked online");
     assert(r.bMsgs.length === 2 && r.bMsgs.every((m) => m.sender === "peer"), `receiver messages wrong ${JSON.stringify(r.bMsgs)}`);
     assert(r.bMsgs.some((m) => m.kind === "gift" && !m.locked), "gift must show for the receiver");
@@ -1731,9 +1783,108 @@ const suites = {
     assert(JSON.stringify(logic.cut) === JSON.stringify([-1, "a"]) && JSON.stringify(logic.safe) === JSON.stringify([34, "b"]), `capture / safe ${JSON.stringify(logic)}`);
     assert(logic.overshoot === "illegal" && logic.win[0] === "won" && logic.win[1] === "a", `exact home / win ${JSON.stringify(logic)}`);
     assert(JSON.stringify(logic.third) === JSON.stringify([0, "b"]), `three sixes lose the turn ${JSON.stringify(logic)}`);
+    // 54b: picking a piece works on the 3D board (tap the pawn) and on the 2D grid.
+    const ludoPick = async () => {
+      await page.waitForFunction(() => document.querySelector("[data-testid=ludo-board]")?.dataset.busy === "0", null, { timeout: 30000 });
+      if (await page.getByTestId("ludo-roll").count()) return page.getByTestId("ludo-roll").click({ timeout: 10000 });
+      if (await page.getByTestId("ludo-3d").count()) {
+        const i = await page.evaluate(async () => {
+          const { movableTokens } = await import("/src/lib/boardgames/ludo.ts");
+          const g = Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0];
+          const side = g.players.indexOf(g.turn);
+          return [side, movableTokens(JSON.parse(g.state), side)[0]];
+        });
+        await page.locator("[data-testid=lu3d-host][data-loaded='1']").waitFor({ timeout: 30000 });
+        const pt = await page.evaluate(([w, k]) => document.querySelector("[data-testid=lu3d-host]").__pawnPoint(w, k), i);
+        return page.mouse.click(pt.x, pt.y);
+      }
+      return page.locator("[data-testid^=ludo-token-][data-movable]").first().click();
+    };
+    // 54b: every move walks one box at a time (mine and the bot's), never straight to the target.
+    const ludoWalk = async (turnIsMine, movesNow, label) => {
+      await turnIsMine();
+      if ((await page.getByTestId("bg-board").getAttribute("data-status")) !== "playing") return null;
+      // put one piece of each side on the track so a move is always possible
+      await page.evaluate(() => {
+        const all = JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}");
+        const id = Object.keys(all)[0];
+        const g = all[id];
+        const side = g.players.indexOf(g.turn);
+        const t = [[-1, -1, -1, -1], [-1, -1, -1, -1]];
+        t[side] = [10, -1, -1, -1];
+        t[1 - side] = [3, -1, -1, -1];
+        all[id] = { ...g, state: JSON.stringify({ t, roll: 0, sixes: 0, last: null }) };
+        localStorage.setItem("radiusmeet.boardgames.v1", JSON.stringify(all));
+      });
+      await page.reload();
+      await page.getByTestId("ludo-board").waitFor({ timeout: 15000 });
+      if (label === "2D" && (await page.getByTestId("ludo-3d").count())) await page.getByTestId("ludo-view").click();
+      await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=ludo-board]");
+        window.__luSeq = [el.dataset.shown];
+        window.__luObs?.disconnect();
+        window.__luObs = new MutationObserver(() => {
+          const v = el.dataset.shown;
+          if (v !== window.__luSeq.at(-1)) window.__luSeq.push(v);
+        });
+        window.__luObs.observe(el, { attributes: true, attributeFilter: ["data-shown"] });
+      });
+      await turnIsMine();
+      const before = await movesNow();
+      await ludoPick(); // roll
+      await page.getByTestId("ludo-pick").waitFor({ timeout: 10000 });
+      await ludoPick(); // piece
+      await page.waitForFunction((b) => (Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0]?.moves ?? 0) >= b + 2, before, { timeout: 30000 });
+      await page.waitForTimeout(400);
+      await page.waitForFunction(() => document.querySelector("[data-testid=ludo-board]")?.dataset.busy === "0", null, { timeout: 30000 });
+      const r = await page.evaluate(() => {
+        const g = Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0];
+        const seq = window.__luSeq.map((s) => s.split("|").map((x) => x.split(",").map(Number)));
+        const bad = [];
+        let hops = 0;
+        for (let i = 1; i < seq.length; i++) for (const w of [0, 1]) for (let k = 0; k < 4; k++) {
+          const a = seq[i - 1][w][k], b = seq[i][w][k];
+          if (a === b) continue;
+          if (b === a + 1) hops++;
+          else if (!(a === -1 && b === 0) && b !== -1) bad.push([w, k, a, b]);
+        }
+        const st = JSON.parse(g.state);
+        return { seq: window.__luSeq, bad, hops, pos: st.t.map((x) => x.join(",")).join("|"), shown: document.querySelector("[data-testid=ludo-board]").dataset.shown };
+      });
+      assert(r.bad.length === 0, `${label}: ludo pieces must walk one box at a time ${JSON.stringify(r)}`);
+      assert(r.hops >= 1, `${label}: no box-by-box walk seen ${JSON.stringify(r)}`);
+      assert(r.shown === r.pos, `${label}: shown squares differ from the game ${JSON.stringify(r)}`);
+      return r;
+    };
     await boardGameUi(page, "ludo", async () => {
-      if (await page.getByTestId("ludo-pick").count()) await page.locator("[data-testid^=ludo-token-][data-movable]").first().click();
-      else await page.getByTestId("ludo-roll").click();
+      await ludoPick();
+    }, async ({ turnIsMine, movesNow }) => {
+      assert(await page.getByTestId("ludo-3d").count() === 1 && await page.getByTestId("ludo-2d").count() === 0, "3D ludo board expected first");
+      await page.locator("[data-testid=lu3d-host][data-loaded='1']").waitFor({ timeout: 30000 });
+      const r3 = await ludoWalk(turnIsMine, movesNow, "3D");
+      if (r3) {
+        // BUG-082: the demo bot keeps playing, so compare the drawn pawns with the CURRENT game state, read inside the wait
+        const curLudo = () => {
+          const h = document.querySelector("[data-testid=lu3d-host]");
+          const g = Object.values(JSON.parse(localStorage.getItem("radiusmeet.boardgames.v1") || "{}"))[0];
+          const pos = g ? JSON.parse(g.state).t.map((x) => x.join(",")).join("|") : "";
+          return { d: h?.__drawn?.(), pos };
+        };
+        await page.waitForFunction(`(${curLudo})().d === (${curLudo})().pos`, null, { timeout: 15000 }).catch(() => {});
+        const { d, pos } = await page.evaluate(`(${curLudo})()`);
+        assert(d === pos, `3D ludo pawns not on their squares: drawn ${d}, game ${pos}`);
+      }
+      await page.screenshot({ path: path.join(OUT, "boardgame-ludo-3d.png") });
+      fs.mkdirSync(path.resolve("assets-src/screens/games3d"), { recursive: true });
+      await page.getByTestId("ludo-3d").screenshot({ path: path.resolve("assets-src/screens/games3d/ludo-3d-app.png") });
+      // Manual switch to 2D: same box-by-box walk.
+      await ludoWalk(turnIsMine, movesNow, "2D");
+      // 3D fails (model can't load) -> 2D fallback by itself.
+      await page.route("**/games3d/ludo.glb", (r) => r.abort());
+      await page.reload();
+      await page.getByTestId("ludo-2d").waitFor({ timeout: 30000 });
+      assert(await page.getByTestId("ludo-3d").count() === 0, "2D fallback expected when the 3D ludo model fails");
+      await page.unroute("**/games3d/ludo.glb");
     });
   },
 
@@ -2584,9 +2735,9 @@ const suites = {
       localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
       const g2 = await api.sendGift({ data: { conversationId, giftId: gid } });
       const e2 = store.listSpendLedger()[0];
-      return { w0, g1, e1, w1, g2, e2, herEarn: store.getWallet(arg).earnings, share: economy.BATCH3.earningsShare };
+      return { w0, g1, e1, w1, g2, e2, herEarn: store.getWallet(arg).earnings, share: economy.BATCH3.earningsShare, bonus: economy.ECONOMY.welcomeBonusCredits };
     }, herId);
-    assert(b.w0.bonusCredits === 500 && b.g1.ok && b.w1.bonusCredits === 499, `bonus should be spent first (${b.w0.bonusCredits} -> ${b.w1.bonusCredits})`);
+    assert(b.w0.bonusCredits === b.bonus && b.g1.ok && b.w1.bonusCredits === b.bonus - 1, `bonus should be spent first (${b.w0.bonusCredits} -> ${b.w1.bonusCredits})`);
     assert(b.e1.share === 0, "a spend from bonus tokens must not earn anything: " + b.e1.share);
     assert(b.g2.ok && b.e2.share === b.share && b.herEarn === b.share, `paid spend should earn her share (${b.e2.share}, total ${b.herEarn})`);
   },
@@ -2875,15 +3026,8 @@ const suites = {
     await sheet.waitFor({ state: "detached", timeout: 5000 });
     assert(await page.getByRole("button", { name: "Voice call" }).count() === 0, "Voice call button shown for a demo profile");
     assert(await page.getByRole("button", { name: "Video" }).count() === 0, "Video button shown for a demo profile");
-    // BUG-056: free 3D gifts work in demo chats (paywall off); no classic/paid gifts or tokens.
-    await page.getByRole("button", { name: "🎁" }).click();
-    await page.getByTestId("gift3d-picker").waitFor({ timeout: 15000 });
-    assert(await page.getByTestId("gift-tokens").count() === 0, "token gifts shown for a demo profile");
-    await page.getByTestId("gift3d-pick-diamond-ring").click();
-    await page.locator('[data-testid="gift3d-message"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
-    await page.locator('[data-testid="gift3d-popup"][data-gift="diamond-ring"]').waitFor({ timeout: 15000 });
-    await page.mouse.click(10, 10); // tap outside the gift closes it
-    await page.locator('[data-testid="gift3d-popup"]').waitFor({ state: "detached", timeout: 5000 });
+    // vc20: demo chats hide the gift button while the paywall is on.
+    assert(await page.getByRole("button", { name: "🎁" }).count() === 0, "gift button shown in a demo chat while the paywall is on");
     await page.getByTestId("demo-chat-note").waitFor({ timeout: 5000 });
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("chats-tab-find").click(); // task 108: home opens on Contacts
@@ -2954,7 +3098,7 @@ const suites = {
     });
     assert(a.n === 1, `first member should be #1, got ${a.n}`);
     assert(a.welcome && a.welcome.city === "Testville" && a.welcome.credits === E.foundingMemberCredits, `welcome wrong: ${JSON.stringify(a.welcome)}`);
-    // Task 107: plus the one-time 500 welcome bonus (not doubled on the second getMe).
+    // Task 107: plus the one-time welcome bonus (not doubled on the second getMe).
     assert(a.credits === E.foundingMemberCredits + E.welcomeBonusCredits && a.bonus === E.welcomeBonusCredits, `founding + welcome credits wrong / given twice: ${a.credits} (bonus ${a.bonus})`);
     assert(a.again, "welcome should stay until it's dismissed");
     assert(a.afterDismiss === null, "welcome should show only once");
@@ -3354,22 +3498,25 @@ const suites = {
     fs.mkdirSync(DESIGN, { recursive: true });
     const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     await page.goto(`${BASE}/me`);
-    await page.getByTestId("theme-light").waitFor({ timeout: 20000 });
-    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "default theme should be dark");
-    const darkBg = await bg();
-    await page.getByTestId("theme-light").click();
-    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "light theme not applied");
+    await page.getByTestId("theme-dark-switch").waitFor({ timeout: 20000 });
+    // Task 110: light is the default; Settings "Dark mode" switch turns the dark theme on (saved per device).
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "default theme should be light");
+    assert(await page.getByTestId("theme-dark-switch").isChecked() === false, "Dark mode switch off by default");
     const lightBg = await bg();
+    await page.getByTestId("theme-dark-switch").check();
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "dark theme not applied");
+    const darkBg = await bg();
     assert(darkBg !== lightBg && /253, 244, 234/.test(lightBg), `light background wrong: ${darkBg} -> ${lightBg}`);
     await page.reload();
     await page.waitForLoadState("networkidle").catch(() => {});
-    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "light theme not saved across reload");
-    // System follows the phone
-    await page.emulateMedia({ colorScheme: "dark" });
-    await page.getByTestId("theme-system").click();
-    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "system (dark phone) should be dark");
-    await page.emulateMedia({ colorScheme: "light" });
-    await page.waitForFunction(() => document.documentElement.dataset.theme === "light", null, { timeout: 5000 });
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "dark", "dark mode not saved across reload");
+    assert(await page.getByTestId("theme-dark-switch").isChecked(), "switch shows ON after reload");
+    await page.getByTestId("theme-dark-switch").uncheck();
+    assert((await page.evaluate(() => document.documentElement.dataset.theme)) === "light", "switch off = light");
+    // Task 110: the Home chat list sits on white in light mode.
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("contacts-tab").waitFor({ timeout: 20000 });
+    assert(/255, 255, 255/.test(await page.evaluate(() => getComputedStyle(document.querySelector(".home-white")).backgroundColor)), "light Home list is white");
     // Design screenshots in both themes
     const conv = await inApp(page, async ({ api }) => {
       const d = await api.listDiscover();
@@ -3446,11 +3593,25 @@ const suites = {
       raw.profiles[arg.C].phone = "+15550103333";
       localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
       const as = (email) => store.localSignIn(email, "test1234");
+      // Task 113: "can find me" is ON by default; A turns it off, then the choice sticks.
+      await as("conA@t.io");
+      await api.getMe(); // test users skip saveProfile; getMe applies the ON-by-default migration
+      out.defaultFindable = (await api.getContacts()).findable;
+      await api.setFindable({ data: { on: false } });
+      await api.getMe();
+      out.offSticks = (await api.getContacts()).findable === false && store.getProfile().findableChosen === true;
       await as("conB@t.io");
       out.notFindable = await api.addContact({ data: { query: "conA@t.io" } });
       out.badQuery = await api.addContact({ data: { query: "hello" } });
+      // Task 113 migration: an older account whose switch was never set gets it ON.
+      const raw2 = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      raw2.profiles[arg.C].findable = false;
+      delete raw2.profiles[arg.C].findableChosen;
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw2));
+      await as("conC@t.io");
+      await api.getMe();
+      out.migrated = store.getProfile().findable === true;
       await as("conA@t.io");
-      out.defaultFindable = (await api.getContacts()).findable;
       await api.setFindable({ data: { on: true } });
       await as("conB@t.io");
       out.sent = await api.addContact({ data: { query: "  CONA@t.io " } });
@@ -3507,7 +3668,9 @@ const suites = {
     }, { A, B, C });
     assert(!r.notFindable.ok && r.notFindable.reason === "not_found", "people with the switch off must not be found");
     assert(!r.badQuery.ok && r.badQuery.reason === "invalid", "only an exact email / phone may be searched");
-    assert(r.defaultFindable === false, "\"can find me\" must be off by default");
+    assert(r.defaultFindable === true, "task 113: \"can find me\" must be ON by default");
+    assert(r.offSticks, "task 113: a user who turned \"can find me\" off stays off");
+    assert(r.migrated, "task 113: an old account with the switch never set gets it ON");
     assert(r.sent.ok, `request should be sent: ${JSON.stringify(r.sent)}`);
     assert(!r.dup.ok && r.dup.reason === "exists", "a second request should be refused");
     assert(r.bOutgoing === 1 && r.contactBeforeAccept === false, "pending request is not a contact yet");
@@ -3526,6 +3689,7 @@ const suites = {
     // UI: B's Contacts tab lists A; the chat shows it's a free contact chat; searching shows a message.
     await inApp(page, async ({ store }) => store.localSignIn("conB@t.io", "test1234"));
     await page.goto(`${BASE}/chats`);
+    assert((await page.getByTestId("chats-tab-contacts").innerText()).trim() === "Chats", "first Home tab is called Chats");
     await page.getByTestId("chats-tab-contacts").click();
     await page.getByTestId("contact-row").first().waitFor({ timeout: 15000 });
     // Task 108b: unread contact activity shows as a number on the Contacts tab (hidden while that tab is open).
@@ -3541,22 +3705,51 @@ const suites = {
     assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: contact activity doesn't badge Find new people");
     await page.getByTestId("chats-tab-contacts").click();
     assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: badge clears on the open tab");
-    // Task 108: "Free chat" gradient card above Send request; "Invite people" in the top menu.
-    assert(/Free chat: contacts you add here chat with you for free, no tokens\./.test(await page.getByTestId("free-chat-card").innerText()), "Free chat card in Add a contact");
-    const cardY = (await page.getByTestId("free-chat-card").boundingBox()).y;
-    assert(cardY < (await page.getByTestId("contact-add").boundingBox()).y, "Free chat card sits above Send request");
+    // Task 110: WhatsApp-style home: RadiusMeet title, Search, chips, one list, Admin/Sign out in the menu.
+    assert((await page.getByTestId("home-title").innerText()).trim() === "RadiusMeet", "task 110: RadiusMeet title on the home");
+    assert(await page.getByRole("button", { name: "Sign out", exact: true }).count() === 0, "task 110: no Sign out button in the home title bar");
+    for (const c of ["all", "unread"]) await page.getByTestId(`home-chip-${c}`).waitFor({ timeout: 5000 });
+    assert(await page.getByTestId("home-chip-nearby").count() === 0 && await page.getByTestId("home-chip-contacts").count() === 0, "task 110b: no Contacts / Nearby chips");
+    assert(await page.getByTestId("home-row").count() === 0, "task 110b: Chats tab shows no chats with new people");
+    await page.getByTestId("home-row-unread").first().waitFor({ timeout: 5000 });
+    await page.getByTestId("home-chip-unread").click();
+    assert(await page.getByTestId("contact-row").count() >= 1, "task 110: Unread chip keeps the unread contact chat");
+    await page.getByTestId("home-chip-all").click();
+    await page.getByTestId("home-search").fill("zzzz-nobody");
+    await page.getByTestId("home-no-match").waitFor({ timeout: 5000 });
+    assert(await page.getByTestId("contact-row").count() === 0, "task 110: search filters by name");
+    await page.getByTestId("home-search").fill("conA");
+    await page.getByTestId("contact-row").first().waitFor({ timeout: 5000 });
+    await page.getByTestId("home-search").fill("");
+    await page.screenshot({ path: path.join(OUT, "home-wa.png") });
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
     await page.evaluate(() => { Object.defineProperty(navigator, "share", { value: undefined, configurable: true }); });
     await page.getByTestId("chats-menu").click();
     assert(!/km/i.test(await page.getByRole("menu").innerText()), "no radius option on the home menu");
+    assert(await page.getByTestId("menu-sign-out").count() === 1, "task 110: Sign out lives in the ⋮ menu");
     await page.getByTestId("menu-invite").click();
     await page.getByTestId("invite-note").waitFor({ timeout: 5000 });
     assert(/RadiusMeet|copied/i.test(await page.getByTestId("invite-note").innerText()), "invite people gives a share text");
+    // Task 110: the round + opens the Add a contact sheet ("Free chat" card above Send request).
+    await page.getByTestId("home-fab").click();
+    await page.getByTestId("add-contact-sheet").waitFor({ timeout: 5000 });
+    assert(/Free chat: contacts you add here chat with you for free, no tokens\./.test(await page.getByTestId("free-chat-card").innerText()), "Free chat card in Add a contact");
+    const cardY = (await page.getByTestId("free-chat-card").boundingBox()).y;
+    assert(cardY < (await page.getByTestId("contact-add").boundingBox()).y, "Free chat card sits above Send request");
     await page.getByTestId("contact-query").fill("nobody@t.io");
     await page.getByTestId("contact-add").click();
     await page.getByTestId("contact-msg").waitFor({ timeout: 10000 });
     assert(/No one found/.test(await page.getByTestId("contact-msg").innerText()), "not-found message expected");
-    assert(await page.getByTestId("findable-switch").isChecked() === false, "B's switch is off by default");
+    // Task 111: no match = "Not on RadiusMeet yet? Invite them" with the Play Store link.
+    await page.getByTestId("contact-invite").click();
+    await page.getByTestId("contact-invite-note").waitFor({ timeout: 5000 });
+    const clip = await page.evaluate(() => navigator.clipboard.readText().catch(() => ""));
+    const inviteNote = await page.getByTestId("contact-invite-note").innerText();
+    assert(/play\.google\.com\/store\/apps\/details\?id=app\.radiusmeet\.android/.test(clip + inviteNote), `task 111: invite carries the Play Store link: ${clip} | ${inviteNote}`);
+    await page.screenshot({ path: path.join(OUT, "home-wa-add.png") });
+    assert(await page.getByTestId("findable-switch").isChecked() === true, "task 113: B's switch is ON by default");
+    assert(/On by default\. Only an exact number or email finds you; turn off anytime\./.test(await page.getByTestId("add-contact-sheet").innerText().catch(async () => await page.locator("body").innerText())), "task 113: findable helper text");
+    await page.getByTestId("add-contact-close").click();
     await page.getByTestId("contact-row").first().click();
     await page.waitForURL(/\/chats\/[^/]+$/, { timeout: 10000 });
     await page.getByTestId("chat-contact-label").waitFor({ timeout: 10000 });
@@ -3589,7 +3782,7 @@ const suites = {
       await api.saveProfile({ data: { displayName: "Newbie", age: 30, gender: "man", seeking: "women", bio: "Hi", photoData: null, photos: [arg.px, arg.px, arg.px], email: "disN@t.io", phone: "+15550109999", hobbies: [], smoke: "no", drink: "no", area: "Testville", lat: null, lng: null, searchRadiusKm: 50, findNewFriends: false } });
       out.N = store.getSessionUserId();
       const me = (await api.getMe()).profile;
-      out.newOff = me.discoverable === false && me.findable === false;
+      out.newOff = me.discoverable === false && me.findable === true;
       out.newNoRules = me.rules_accepted === false;
       const d = await api.listDiscover();
       out.newDiscover = { hidden: d.hidden, n: d.people.length };
@@ -3606,7 +3799,7 @@ const suites = {
     assert(r.defaultOn, "task 108: a new account must be Discoverable by default");
     assert(r.rulesSaved && r.newNoRules, "vc19: the setup 18+ / rules confirm is stored only when given");
     assert(r.editKeeps, "task 108: editing the profile keeps the user's Discoverable setting");
-    assert(r.newOff, "\"Find new friends nearby?\" OFF at setup = Contacts-only, \"can find me\" off");
+    assert(r.newOff, "\"Find new friends nearby?\" OFF at setup = Contacts-only, \"can find me\" ON (task 113)");
     assert(r.newDiscover.hidden === true && r.newDiscover.n === 0, "Discover (and demo profiles) hidden while off");
     assert(!r.sendOff.ok && r.sendOff.reason === "paused" && r.safety.paused === true, `stranger chat must be paused while off: ${JSON.stringify(r.sendOff)}`);
     assert(!r.callOff.ok && r.callOff.reason === "paused", "no calls while off");
@@ -3621,6 +3814,16 @@ const suites = {
     await page.waitForURL(/\/chats/, { timeout: 15000 });
     await page.getByTestId("bottom-tabs").waitFor();
     assert(!/Find\n|Find$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Find tab while Discoverable is off");
+    // Task 110c: no Wallet tab while OFF with no tokens / earnings; /wallet still opens.
+    // Task 110d: no welcome bonus while Find friends is OFF, so a fresh free-only user is empty.
+    const w110c = await inApp(page, async ({ api }) => (await api.getMe()).wallet);
+    assert(w110c.credits === 0 && w110c.earnings <= 0 && (w110c.eligible_earnings ?? 0) <= 0, `task 110d: fresh OFF user has 0 tokens (${JSON.stringify(w110c)})`);
+    assert(await page.getByTestId("bottom-tab-wallet").count() === 0, "task 110c: no Wallet tab while OFF and empty");
+    assert(/Home[\s\S]*You/.test(await page.getByTestId("bottom-tabs").innerText()), "task 110c: bar shows Home | You");
+    await page.goto(`${BASE}/wallet`);
+    await page.locator(".wallet-balance").waitFor({ timeout: 15000 });
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("contacts-tab").waitFor({ timeout: 15000 });
     assert(await page.getByTestId("discoverable-button").getAttribute("aria-checked") === "false", "Discoverable button shows OFF");
     assert(/Find friends OFF/.test(await page.getByTestId("discoverable-button").innerText()), "task 108c: button reads Find friends OFF");
     assert(!/Discoverable/.test(await page.locator("body").innerText()), "task 108c: no Discoverable wording on the home");
@@ -3632,7 +3835,9 @@ const suites = {
     assert(await page.getByTestId("share-profile").count() === 0, "share link hidden while Meet new people is OFF");
     // One gentle invite card after 3 days of use (only while OFF), dismissed = never again.
     await page.goto(`${BASE}/chats`);
-    await page.getByTestId("chats-tab-contacts").waitFor();
+    await page.getByTestId("contacts-tab").waitFor();
+    assert(await page.getByTestId("chats-tab-contacts").count() === 0, "task 110: no tabs while Find friends is OFF");
+    assert(await page.getByTestId("home-chip-nearby").count() === 0 && await page.getByTestId("home-chip-contacts").count() === 0, "task 110b: no Contacts / Nearby chips");
     await page.waitForTimeout(500);
     assert(await page.getByTestId("meet-invite").count() === 0, "no invite card before 3 days");
     await page.evaluate((uid) => localStorage.setItem(`rm.firstUse.${uid}`, String(Date.now() - 4 * 86400000)), r.N);
@@ -3640,11 +3845,11 @@ const suites = {
     await page.getByTestId("meet-invite").waitFor({ timeout: 15000 });
     await page.getByTestId("meet-invite-dismiss").click();
     await page.reload();
-    await page.getByTestId("chats-tab-contacts").waitFor();
+    await page.getByTestId("contacts-tab").waitFor();
     await page.waitForTimeout(800);
     assert(await page.getByTestId("meet-invite").count() === 0, "invite card is not repeated after dismiss");
     // vc19: heading "Home"; the Find new people tab is hidden while Find friends is OFF.
-    assert((await page.locator("h1").first().innerText()).trim() === "Home", "home heading is Home");
+    assert((await page.locator("h1").first().innerText()).trim() === "RadiusMeet", "task 110: home title is RadiusMeet");
     assert(await page.getByTestId("chats-tab-find").count() === 0, "no Find new people tab while Find friends is off");
     assert(await page.getByTestId("tab-badge-find").count() === 0, "no Find new people badge while Find friends is off");
     await page.getByTestId("discoverable-button").click();
@@ -3677,6 +3882,7 @@ const suites = {
     await page.getByTestId("about-public").uncheck();
     await page.getByTestId("meet-next").click();
     await page.getByTestId("meet-turn-on").waitFor();
+    assert(/You get 30 welcome tokens to chat with new people/.test(await page.getByTestId("meet-welcome-tokens").innerText()), "task 110d: welcome tokens line on the turn-on step");
     const card = await inApp(page, async ({ api }) => (await api.getMe()).profile);
     assert(card.goals.join("|") === "Friendship|Games|Dating" && card.about_public === false && /👋/.test(card.bio), `public card saved: ${JSON.stringify({ g: card.goals, a: card.about_public, b: card.bio })}`);
     await page.screenshot({ path: path.join(OUT, "meet-flow-safety.png") });
@@ -3684,6 +3890,16 @@ const suites = {
     await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "true", null, { timeout: 15000 });
     assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "turning on opens Find new people");
     assert(!/Find/.test(await page.getByTestId("bottom-tabs").innerText()), "still no bottom Find tab when Discoverable is ON");
+    await page.getByTestId("bottom-tab-wallet").waitFor({ timeout: 10000 }); // task 110c: Wallet back when ON
+    // Task 110d: +30 (and the 20 founding tokens for a founding member) once on the first turn-on; OFF then ON again gives no second bonus.
+    const bonus110d = await inApp(page, async ({ api, store }) => {
+      const first = (await api.getMe()).wallet;
+      await api.setDiscoverable({ data: { on: false } });
+      await api.setDiscoverable({ data: { on: true } });
+      const again = (await api.getMe()).wallet;
+      return { first: first.credits, bonus: first.bonus_credits, again: again.credits, founding: (await api.getMe()).profile.founding_member, fGranted: store.getWallet().foundingBonusGranted === true };
+    });
+    assert(bonus110d.bonus === 30 && bonus110d.again === bonus110d.first && (bonus110d.founding == null || (bonus110d.fGranted && bonus110d.first >= 50)), `task 110d: 30 welcome tokens once on first turn-on: ${JSON.stringify(bonus110d)}`);
     const on = await inApp(page, async ({ api, store, arg }) => {
       const out = { me: (await api.getMe()).profile.discoverable };
       out.send = (await api.sendMessage({ data: { conversationId: arg.conv, body: "hello" } })).ok;
@@ -3755,6 +3971,7 @@ const suites = {
     // Task 108: on the home (contacts) screen stranger activity is only a badge on the Discoverable button.
     await page.getByTestId("chats-tab-contacts").click();
     await page.getByTestId("tab-badge-find").waitFor({ timeout: 10000 });
+    assert(await page.getByTestId("home-row").count() === 0, "task 110b: chats with new people stay out of the Chats tab");
     assert((await page.getByTestId("tab-badge-find").innerText()).trim() === "2", "task 108b: Find new people tab badge counts stranger messages");
     assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: stranger messages don't badge the Contacts tab");
     const quiet = await page.evaluate(async () => {

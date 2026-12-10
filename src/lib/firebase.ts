@@ -124,6 +124,7 @@ export type FirebaseProfile = {
   discoverable?: boolean;
   /** Task 58: can be found by exact number/email. */
   findable?: boolean;
+  findableChosen?: boolean;
   /** Task 66 step 2: strangers may see the About line (missing = yes). */
   aboutPublic?: boolean;
   /** Task 66 step 2: up to 3 chat goals. */
@@ -344,6 +345,7 @@ export async function updateMyFirebaseProfile(fields: {
   extrasPublic?: boolean;
   discoverable?: boolean;
   findable?: boolean;
+  findableChosen?: boolean;
   bio?: string;
   aboutPublic?: boolean;
   goals?: string[];

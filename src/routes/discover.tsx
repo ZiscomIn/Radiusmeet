@@ -1,3 +1,4 @@
+import { isTokenPacksEnabled } from "@/lib/economy";
 import { createFileRoute, Navigate, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -99,7 +100,9 @@ function Discover() {
         setLimitMsg(
           res.reason === "same_gender"
             ? "RadiusMeet connects men and women only."
-            : "Free limit: you can chat with up to 10 people. Buy Starter for unlimited chats.",
+            : isTokenPacksEnabled()
+              ? "Free limit: you can chat with up to 10 people. Buy Starter for unlimited chats."
+              : "Free limit: you can chat with up to 10 people for now.",
         );
         return;
       }

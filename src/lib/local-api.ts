@@ -56,6 +56,7 @@ import {
   recordFounding,
   markFoundingWelcomeSeen,
   grantWelcomeBonus,
+  grantFoundingCredits,
   isWelcomeBonusEligibleLocally,
   type Gender,
   type Seeking,
@@ -127,6 +128,7 @@ import {
   findLocalByContact,
   setLocalDiscoverable,
   setLocalFindable,
+  markFindableChosen,
   setLocalMeetIntroDone,
   setLocalRulesAccepted,
   setLocalPublicCard,
@@ -720,6 +722,7 @@ export async function restoreProfileFromCloud(
     // Task 66: a cloud profile without the field is an old account (stays in Meet new people).
     discoverable: fp.discoverable !== false,
     findable: fp.findable === true,
+    ...(fp.findableChosen === true ? { findableChosen: true } : {}),
     aboutPublic: fp.aboutPublic !== false,
     goals: cleanGoals(fp.goals),
   });
@@ -759,11 +762,22 @@ export async function getMe() {
     profile = setLocalDiscoverable(true) ?? profile;
     if (getFirebaseCurrentUser()) void updateMyFirebaseProfile({ discoverable: true }).catch(() => undefined);
   }
+  // Task 113 migration: "People who have my number/email can find me" is ON by default; only a
+  // user who set the switch themselves (findableChosen) keeps their own choice.
+  if (profile && !profile.findableChosen && profile.findable !== true) {
+    profile = setLocalFindable(true) ?? profile;
+    if (getFirebaseCurrentUser()) void publishFindable(true).catch(() => undefined);
+  }
   // Task 105: an old public doc moves exact age / area / private About to the contact card.
   if (profile && getFirebaseCurrentUser()) void migrateMyPublicCard(profile).catch((e) => console.warn("public card migration failed", e));
   if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
-  if (profile && !profile.banned && !profile.isAdmin) await checkWelcomeBonus();
-  const daily = profile && !profile.banned && !isBackendConfigured() ? claimDailyReward() : null;
+  // Task 110d: the welcome bonus comes with Find friends ON (not at sign-up).
+  if (profile && !profile.banned && !profile.isAdmin && isDiscoverableProfile(profile)) {
+    await checkWelcomeBonus();
+    grantFoundingCredits();
+  }
+  // Task 110d: daily tokens only with Find friends ON too (a free-only user keeps an empty wallet).
+  const daily = profile && !profile.banned && isDiscoverableProfile(profile) && !isBackendConfigured() ? claimDailyReward() : null;
   if (daily?.granted) lastDailyReward = daily;
   const wallet = getWallet();
   if (!profile) {
@@ -964,10 +978,10 @@ export async function saveProfile(args: {
   }
   const admin = isBackendConfigured() || getFirebaseCurrentUser() ? Boolean(getProfile()?.isAdmin) : legacyAdmin(d.email, d.phone);
   // Task 108: a NEW account is Discoverable by default ("Find new friends nearby?" switch at the end
-  // of setup); it still can't be found by number/email. Existing users keep their setting.
+  // of setup) and (task 113) findable by exact number/email. Existing users keep their setting.
   const isNew = !getProfile();
   const local = saveLocalProfile({
-    ...(isNew ? { discoverable: d.findNewFriends !== false, findable: false } : {}),
+    ...(isNew ? { discoverable: d.findNewFriends !== false, findable: true } : {}),
     ...(d.rulesAccepted ? { rulesAccepted: true } : {}),
     displayName: d.displayName,
     age: d.age,
@@ -3431,7 +3445,7 @@ export async function openContactChat(args: { data: { peerId: string } }) {
   return { ok: true as const, conversationId };
 }
 
-async function publishFindable(on: boolean) {
+async function publishFindable(on: boolean, chosen = false) {
   const me = getProfile();
   const remoteMe = await contactsUid();
   if (!me || !remoteMe) return;
@@ -3439,14 +3453,15 @@ async function publishFindable(on: boolean) {
   if (contactQueryKind(me.email || "") === "email") ids.push(await lookupIdFor("email", me.email));
   if (contactQueryKind(me.phone || "") === "phone") ids.push(await lookupIdFor("phone", me.phone));
   await remoteContacts().setFindable(remoteMe, ids, on);
-  await updateMyFirebaseProfile({ findable: on }).catch(() => undefined);
+  await updateMyFirebaseProfile({ findable: on, ...(chosen ? { findableChosen: true } : {}) }).catch(() => undefined);
 }
 
-/** "People who have my number/email can find me" (off by default). */
+/** "People who have my number/email can find me" (Task 113: ON by default). */
 export async function setFindable(args: { data: { on: boolean } }) {
+  markFindableChosen();
   const p = setLocalFindable(args.data.on);
   if (!p) return { ok: false as const };
-  await publishFindable(args.data.on).catch((e) => console.warn("findable sync failed", e));
+  await publishFindable(args.data.on, true).catch((e) => console.warn("findable sync failed", e));
   return { ok: true as const, findable: args.data.on };
 }
 
@@ -3463,6 +3478,12 @@ export async function setDiscoverable(args: { data: { on: boolean } }) {
   if (args.data.on) setLocalMeetIntroDone();
   if (getFirebaseCurrentUser()) {
     await updateMyFirebaseProfile({ discoverable: args.data.on }).catch((e) => console.warn("discoverable sync failed", e));
+  }
+  // Task 110d: the first time Find friends goes ON = the one-time welcome bonus.
+  if (args.data.on && !p.banned && !p.isAdmin) {
+    await checkWelcomeBonus();
+    if (!getFounding()) await checkFounding(p);
+    grantFoundingCredits();
   }
   // Task 108: back ON: one line "N new messages from new people" (unread stranger chats while away).
   const newFromPeople = args.data.on

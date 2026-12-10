@@ -108,6 +108,14 @@
 :root[data-theme="light"] .text-yellow-300 { color: #92400e; }
 :root[data-theme="light"] .text-red-400,
 :root[data-theme="light"] .text-rose-400 { color: #b91c1c; }
+/* Task 110: Home in light mode = clean white chat list (Telegram / WhatsApp feel), coral accent kept. */
+:root[data-theme="light"] .home-white {
+  --color-bg: #ffffff;
+  --color-surface: #f2f2f4;
+  --color-border: #e6e6ea;
+  --color-muted: #6f6a70;
+  background: #ffffff;
+}
 /* Text laid over photos keeps the dark tokens in every theme (readable on any picture). */
 .force-dark {
   --color-bg: #120c10;

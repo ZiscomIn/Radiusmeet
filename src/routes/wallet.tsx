@@ -4,7 +4,7 @@ import { useState } from "react";
 import { AppGate } from "@/components/app-gate";
 import { formatPackPrice, isNativeApp, isNativePlayBillingAvailable, PURCHASES_UNAVAILABLE } from "@/lib/billing";
 import { PACKS, getMe, getSessionUserId, purchaseCredits } from "@/lib/local-api";
-import { BATCH3, EARLY_PRICES_NOTE, ECONOMY, isChatPaywallEnabled } from "@/lib/economy";
+import { BATCH3, EARLY_PRICES_NOTE, ECONOMY, isChatPaywallEnabled, isTokenPacksEnabled } from "@/lib/economy";
 import { isBackendConfigured } from "@/lib/backend";
 import { hasAgreed, recordAgreement } from "@/lib/legal";
 import { AGREEMENT_CLAUSE } from "@/lib/legal-content";
@@ -30,8 +30,8 @@ function friendlyPurchaseError(res: { reason?: string; message?: string }): stri
 function Wallet() {
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
-  // Credit packs are hidden while the paywall is off (task 30 turns it on).
-  const packsOn = isChatPaywallEnabled();
+  // Credit packs stay hidden until task 30 (TOKEN_PACKS_ENABLED in economy.ts).
+  const packsOn = isTokenPacksEnabled();
   const [open, setOpen] = useState<(typeof PACKS)[number] | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const native = isNativePlayBillingAvailable();

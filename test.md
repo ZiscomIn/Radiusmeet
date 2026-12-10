@@ -5,21 +5,50 @@ The fixer handles them from the top down, then moves each fixed bug to "Fixed" w
 
 **How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
 
-## Last run: 2026-12-09 (run 60, FULL release vc19 up to e1f4cc1)
+## Last run: 2026-12-10 (run 64, vc20 pre-release, uncommitted work; e2e:backend run by a second tester)
+| Area | Result | Notes |
+|---|---|---|
+| e2e full | 38/41 PASS | all game suites incl. 3D ludo, paywall, contacts, discoverable, theme, payment, video, audio pass |
+| e2e chatsync | FAIL (outdated test) | 2/2 runs; receiver row now 'New message — unlock to read' (paywall ON for unknown people), test expects '🎁 Gift' (run-e2e.mjs:772) |
+| e2e earnings | FAIL (outdated test) | 2/2 runs; welcome bonus is now 30 (30 -> 29 is right), test expects 500 (run-e2e.mjs:2740) |
+| e2e demo | FAIL (outdated test) | 2/2 runs; waits for the gift button, which demo chats hide while the paywall is on (intended) |
+| e2e:backend | 38/41, then 3/3 PASS alone | chatsync, earnings, demo failed in the full backend run (parallel with the other tester) but all passed when re-run alone; flaky under load, no new bug |
+| typecheck | PASS | tsc clean |
+| test:rules | PASS | 92/92 |
+
+## Previous run: 2026-12-10 (run 63, scoped: finished parts while builder works on 110b-d; Home list/bottom bar NOT tested)
+| Area | Result | Notes |
+|---|---|---|
+| e2e tictactoe, snakes, checkers, chess | PASS | 4/4 (earlier checkers/chess failures from the accidental full run not reproduced) |
+| e2e ludo | WARN (flaky) | 1/3 PASS; test race -> BUG-082 |
+| e2e theme, contacts (task 113), safety | PASS | light default + Dark switch; find-me ON default, OFF sticks, old accounts ON |
+| e2e discoverable | FAIL (expected) | only the new task 110d check (fresh OFF user 0 tokens, got 20); 110d not built yet |
+| e2e chat, gifts, video, audio | PASS | 4/4 |
+| task 111 Play link | PASS (code check) | URL id app.radiusmeet.android = applicationId; UI in chats.index.tsx not run (being edited) |
+| test:rules | PASS | all passed |
+
+## Previous run: 2026-12-10 (run 62, task 54b 3D ludo verify, uncommitted)
+| Area | Result | Notes |
+|---|---|---|
+| e2e local ludo, snakes, chess, checkers, tictactoe, ui | PASS | 6/6 (ludo: 3D first, 2D fallback when ludo.glb fails, one-box walk 3D+2D, pawn tap, emoji bar) |
+| e2e:backend (all 41) | WARN (snakes flaky) | 40/41 first run: snakes `page.evaluate: Cannot read properties of undefined (reading 'map')`; snakes reruns: PASS, then FAIL `3D board expected first` -> BUG-081; ludo PASS with backend |
+| test:rules | PASS | all passed |
+
+## Previous run: 2026-12-09 (run 61, BUG-080 verify at 441ce0a)
+| Area | Result | Notes |
+|---|---|---|
+| typecheck | PASS | tsc clean |
+| e2e local snakes, chess, checkers, ludo, tictactoe, chat, safety | PASS | 7/7 (snakes incl. failed roll/pass save: die back, retry text, fresh countdown) |
+| e2e:backend game suites | PASS (1 flake) | 4/5 first run (chess waitForFunction 8 s timeout), chess rerun PASS |
+| test:rules | PASS | 92/92 |
+
+## Previous run: 2026-12-09 (run 60, FULL release vc19 up to e1f4cc1)
 | Area | Result | Notes |
 |---|---|---|
 | typecheck | PASS | tsc clean |
 | e2e local (all 41 suites) | PASS | 41/41 (snakes, chess, gifts3d, ui incl.) |
 | e2e:backend | PASS | 41/41 first run, no flakes |
 | test:rules | PASS | 92/92 (incl. vc19 snakes ladder extra turn / timeout pass) |
-
-## Previous run: 2026-12-09 (run 59, FULL pre-release vc19, working tree incl. 3D chess + 3D snakes)
-| Area | Result | Notes |
-|---|---|---|
-| typecheck | PASS | tsc clean |
-| e2e local (all 41 suites) | PASS | 41/41 (snakes, chess, gifts3d, contacts, discoverable, photos incl.) |
-| e2e:backend | PASS | 40/41 first run; ui failed page.goto ERR_ABORTED /discover, rerun alone PASS = flake |
-| test:rules | PASS | 91/91 |
 
 ## Previous run: 2026-12-09 (run 55, scoped: BUG-079 fix bf822df verify)
 | Area | Result | Notes |
@@ -305,6 +334,7 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 | logcat | WARN | React #418 hydration error at start; Firestore permission-denied (expected after a local session switch, not a bug) |
 
 ## Open bugs (newest first)
+- [ ] **BUG-081** (LOW, found 2026-12-10, run 62) Snakes e2e suite flaky with backend on (`npm run e2e:backend`): failed 2 of 3 runs, each time with a different error. Full run: `page.evaluate: TypeError: Cannot read properties of undefined (reading 'map')`. Snakes-only rerun: PASS. Second snakes-only rerun: `3D board expected first` (`scripts/e2e/run-e2e.mjs:1617`, `snakes-3d` count 0, probably checked before the 3D board mounted, or the 3D board fell back to 2D under backend load). The local run passes. Fix: wait for `snakes-3d` / game state before asserting, and check whether the 3D board falls back to 2D on a slow load (an app bug if it does).
 - [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
 
 
@@ -314,6 +344,8 @@ Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission 
 
 
 ## Fixed
+- [x] **vc20 test updates** (2026-12-10, test-only, not app bugs) `scripts/e2e/run-e2e.mjs`: chatsync expects "New message — unlock to read" for an unknown sender (paywall on); earnings bonus check uses `economy.ECONOMY.welcomeBonusCredits` (30 -> 29) instead of 500; demo asserts the 🎁 button is hidden in demo chats while the paywall is on. `--only chatsync,earnings,demo` 3/3 PASS.
+- [x] **BUG-082** (fixed 2026-12-10) Ludo e2e flaky: the 3D pawn check now re-reads the current game state inside the wait and compares with it (not the stale `r3.pos`); bot-move waits raised (move wait 8 s -> 20 s, my-turn and ludo walk waits 15 s -> 30 s) in `scripts/e2e/run-e2e.mjs`. Test-only; `--only ludo` 3/3 PASS.
 - [x] **BUG-080** (fixed 2026-12-09) Snakes die hidden after a failed save: board-game writes now resolve true/false (`board-games.tsx` act), the big die awaits the roll/timeout-pass save and on failure shows again with "Couldn't roll, tap again" and a fresh 8 s countdown; other boards keep their controls (no local hide). e2e snakes simulates a failed save.
 - [x] **BUG-079** (fixed 2026-12-09) Set as main is instant: the tile shows as main (badge "Saving…") at once and rolls back with the message on error; photos that already passed the face check (current main, checked set-as-main, first added photo) skip the model check (`rm_face_ok_photos`); photo models preload when the You page opens; e2e asserts main shows <800 ms.
 - [x] **BUG-078** (fixed 2026-12-06) Royal crown GLB rebuilt: material now double-sided and gentler simplify (the old simplify had opened holes/flipped faces in the thin filigree); colours/gloss and meshopt+WebP compression kept; crown uses gentler simplify (error 0.0003) so the mesh stays closed, 444 KB; 4-angle renders whole (assets-src/3d/compare/royal-crown_bug078_*.png).

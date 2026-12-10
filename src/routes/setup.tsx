@@ -190,8 +190,8 @@ function Setup() {
       <details className="mt-1 text-xs text-muted">
         <summary className="cursor-pointer">Why?</summary>
         Finish setup to use the app, or Sign out to return to login. Admin access needs a completed profile with an
-        admin email. A clear main photo of your face plus extras. Woman accounts receive 250 welcome tokens after
-        setup and can earn tokens from chats and video.
+        admin email. A clear main photo of your face plus extras. Turning on Find friends gives a one-time welcome
+        token bonus; women can also earn tokens from chats and video.
       </details>
       <form
         className="mt-8 space-y-4"
@@ -511,6 +511,7 @@ function Setup() {
         <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-3 sm:items-center" role="dialog" aria-modal="true" data-testid="setup-rules">
           <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-border bg-surface p-5">
             <RulesConfirm
+              welcomeNote
               busy={save.isPending}
               onCancel={() => setRulesStep(false)}
               onAccept={() => save.mutate()}
