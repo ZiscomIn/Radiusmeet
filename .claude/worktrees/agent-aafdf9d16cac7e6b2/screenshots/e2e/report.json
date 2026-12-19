@@ -1,0 +1,158 @@
+{
+  "base": "http://127.0.0.1:59912",
+  "at": "2026-12-04T16:24:59.208Z",
+  "results": [
+    {
+      "suite": "presence",
+      "status": "pass",
+      "ms": 7290
+    },
+    {
+      "suite": "dailyfree",
+      "status": "pass",
+      "ms": 451
+    },
+    {
+      "suite": "walletsync",
+      "status": "pass",
+      "ms": 5607
+    },
+    {
+      "suite": "chatsync",
+      "status": "pass",
+      "ms": 192
+    },
+    {
+      "suite": "auth",
+      "status": "pass",
+      "ms": 25
+    },
+    {
+      "suite": "profile",
+      "status": "pass",
+      "ms": 86
+    },
+    {
+      "suite": "privacy",
+      "status": "pass",
+      "ms": 132
+    },
+    {
+      "suite": "discover",
+      "status": "pass",
+      "ms": 352
+    },
+    {
+      "suite": "radius",
+      "status": "pass",
+      "ms": 69524
+    },
+    {
+      "suite": "chat",
+      "status": "pass",
+      "ms": 1299
+    },
+    {
+      "suite": "paywall",
+      "status": "pass",
+      "ms": 105
+    },
+    {
+      "suite": "gifts",
+      "status": "pass",
+      "ms": 51
+    },
+    {
+      "suite": "video",
+      "status": "pass",
+      "ms": 3131
+    },
+    {
+      "suite": "audio",
+      "status": "pass",
+      "ms": 32969
+    },
+    {
+      "suite": "webrtc",
+      "status": "pass",
+      "ms": 1760
+    },
+    {
+      "suite": "payment",
+      "status": "pass",
+      "ms": 3286
+    },
+    {
+      "suite": "paymentSignedOut",
+      "status": "pass",
+      "ms": 721
+    },
+    {
+      "suite": "forgotPassword",
+      "status": "pass",
+      "ms": 3972
+    },
+    {
+      "suite": "paymentReview",
+      "status": "pass",
+      "ms": 1467
+    },
+    {
+      "suite": "earnings",
+      "status": "pass",
+      "ms": 60
+    },
+    {
+      "suite": "admin",
+      "status": "pass",
+      "ms": 122
+    },
+    {
+      "suite": "isolation",
+      "status": "pass",
+      "ms": 80
+    },
+    {
+      "suite": "safety",
+      "status": "pass",
+      "ms": 3401
+    },
+    {
+      "suite": "rating",
+      "status": "pass",
+      "ms": 1145
+    },
+    {
+      "suite": "demo",
+      "status": "pass",
+      "ms": 2857
+    },
+    {
+      "suite": "founding",
+      "status": "pass",
+      "ms": 4539
+    },
+    {
+      "suite": "share",
+      "status": "pass",
+      "ms": 7839
+    },
+    {
+      "suite": "legal",
+      "status": "fail",
+      "ms": 4147,
+      "error": "hosting legal pages out of date: out of date: hosting\\terms\\index.html\nout of date: hosting\\privacy\\index.html\nout of date: hosting\\fair-use\\index.html\nRun: npm run legal:pages\n",
+      "screenshot": "D:\\chat app\\RadiusMeet-app\\.claude\\worktrees\\agent-aafdf9d16cac7e6b2\\screenshots\\e2e\\FAIL_legal.png"
+    },
+    {
+      "suite": "wordfilter",
+      "status": "pass",
+      "ms": 2170
+    },
+    {
+      "suite": "ui",
+      "status": "pass",
+      "ms": 36521
+    }
+  ]
+}

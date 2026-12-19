@@ -148,3 +148,22 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [x] Chats tab = contacts only, Wallet tab hidden when empty, 30 welcome tokens on first Find friends ON (vc20)
 - [x] 10 free messages a day with unknown people, then tokens; contacts free; games never charged (vc20)
 - [x] Light mode default + Dark mode switch (vc20)
+
+## Personal welcome and Android notifications (vc21, 17-18 December 2026)
+
+- [x] Added a personal welcome card to Home (Contacts). Eligible members can choose **Add friend & message** to open a free chat with Indrjeet or **No thanks** to dismiss it. No message is sent automatically. Find friends can stay off.
+- [x] Added owner controls under **You > Personal welcome** to link the signed-in profile, show or hide the invitation and choose its audience. Support messages stay in Admin.
+- [x] Added alerts for friend requests, accepted requests (including welcome connections) and messages from contacts. Unread counts remain visible when alerts are off.
+- [x] Added **You > Friends and messages** on Android with **Always, even when closed**, **Only while the app is open** (default) and **Off**. Always requests permission and retries device registration if needed. Background alerts omit names and message text.
+
+**Verification:** Welcome and contact rules passed emulator tests. Notification routing and registration retries passed simulations. The debug app launched on a Redmi Note 8 Pro and Firebase initialized.
+
+**Pending live check:** Confirm the updated notification Worker is serving production traffic. With Always enabled and Android notifications allowed, send a message from a second contact while the receiving phone is locked and the app is in the background. Delivery and lock-screen privacy have not yet been verified on a real device.
+
+See [implementation and test notes](chatgpt_changes.md).
+
+## Google Play submission (19 December 2026)
+
+- [x] Submitted RadiusMeet 2.0.0 (version code 21) to Google Play Console.
+
+**Status:** In review, as reported by the owner. Approval and rollout are pending.

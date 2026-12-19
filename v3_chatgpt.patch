@@ -1,0 +1,3431 @@
+From da220fc0d397a897fa4a8081e434c23e00e9b3e8 Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 21:55:14 +0530
+Subject: [PATCH 1/7] Add optional founder invitation in free Contacts and
+ configurable Android friend alerts
+
+---
+ android/app/build.gradle                      |   1 +
+ android/app/src/main/AndroidManifest.xml      |   6 +
+ .../app/radiusmeet/android/AlertBridge.java   |  50 ++++
+ .../app/radiusmeet/android/AlertService.java  |  32 +++
+ .../app/radiusmeet/android/MainActivity.java  |  11 +
+ chatgpt_changes.md                            |  31 +++
+ docs/welcome-alerts.md                        |  17 ++
+ firestore.rules                               |  29 ++-
+ functions/scripts/alerts.test.mjs             |  22 ++
+ functions/src/alert-routing.ts                |  15 ++
+ functions/src/index.ts                        |  45 ++++
+ scripts/rules/firestore-rules.spec.mjs        |  49 ++++
+ src/components/alerts.tsx                     | 183 ++++++++++++++
+ src/components/welcome.tsx                    | 230 ++++++++++++++++++
+ src/lib/contacts-remote.ts                    |   2 +-
+ src/lib/sounds.ts                             |   1 +
+ src/lib/stranger-world.ts                     |  20 +-
+ src/routes/__root.tsx                         |   2 +
+ src/routes/admin.tsx                          |   2 +
+ src/routes/chats.index.tsx                    |   2 +
+ src/routes/me.tsx                             |  23 +-
+ startup.sh                                    |   4 +
+ 22 files changed, 735 insertions(+), 42 deletions(-)
+ create mode 100644 android/app/src/main/java/app/radiusmeet/android/AlertBridge.java
+ create mode 100644 android/app/src/main/java/app/radiusmeet/android/AlertService.java
+ create mode 100644 chatgpt_changes.md
+ create mode 100644 docs/welcome-alerts.md
+ create mode 100644 functions/scripts/alerts.test.mjs
+ create mode 100644 functions/src/alert-routing.ts
+ create mode 100644 src/components/alerts.tsx
+ create mode 100644 src/components/welcome.tsx
+ create mode 100755 startup.sh
+
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index f690709..072f803 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -54,6 +54,7 @@ repositories {
+ }
+ 
+ dependencies {
++    implementation 'com.google.firebase:firebase-messaging:24.0.0'
+     implementation fileTree(include: ['*.jar'], dir: 'libs')
+     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 22157ff..c0193ac 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -48,7 +48,13 @@
+                 android:name="android.support.FILE_PROVIDER_PATHS"
+                 android:resource="@xml/file_paths"></meta-data>
+         </provider>
++        <service android:name=".AlertService" android:exported="false">
++            <intent-filter>
++                <action android:name="com.google.firebase.MESSAGING_EVENT" />
++            </intent-filter>
++        </service>
+     </application>
++    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+ 
+     <!-- Permissions -->
+ 
+diff --git a/android/app/src/main/java/app/radiusmeet/android/AlertBridge.java b/android/app/src/main/java/app/radiusmeet/android/AlertBridge.java
+new file mode 100644
+index 0000000..843fc8b
+--- /dev/null
++++ b/android/app/src/main/java/app/radiusmeet/android/AlertBridge.java
+@@ -0,0 +1,50 @@
++package app.radiusmeet.android;
++
++import android.Manifest;
++import android.os.Build;
++import androidx.core.app.NotificationManagerCompat;
++import com.getcapacitor.*;
++import com.getcapacitor.annotation.*;
++import com.google.firebase.messaging.FirebaseMessaging;
++
++@CapacitorPlugin(name = "RadiusAlerts", permissions = {
++    @Permission(alias = "alerts", strings = {Manifest.permission.POST_NOTIFICATIONS})
++})
++public class AlertBridge extends Plugin {
++    @PluginMethod
++    public void configure(PluginCall call) {
++        String uid = call.getString("uid", "");
++        getContext().getSharedPreferences("alerts", 0).edit().putString("uid", "").apply();
++        if (uid.isEmpty()) {
++            NotificationManagerCompat.from(getContext()).cancelAll();
++            call.resolve();
++            return;
++        }
++        if (Build.VERSION.SDK_INT >= 33 && getPermissionState("alerts") != PermissionState.GRANTED
++                && call.getBoolean("prompt", false)) {
++            requestPermissionForAlias("alerts", call, "registerDevice");
++        } else registerDevice(call);
++    }
++
++    @PermissionCallback
++    private void registerDevice(PluginCall call) {
++        if (!NotificationManagerCompat.from(getContext()).areNotificationsEnabled()) {
++            call.reject("Allow notifications in Android settings.");
++            return;
++        }
++        try {
++            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
++                if (!task.isSuccessful()) {
++                    call.reject("Could not register this phone.");
++                    return;
++                }
++                getContext().getSharedPreferences("alerts", 0).edit().putString("uid", call.getString("uid")).apply();
++                JSObject result = new JSObject();
++                result.put("token", task.getResult());
++                call.resolve(result);
++            });
++        } catch (IllegalStateException e) {
++            call.reject("This build has no Android Firebase configuration.");
++        }
++    }
++}
+diff --git a/android/app/src/main/java/app/radiusmeet/android/AlertService.java b/android/app/src/main/java/app/radiusmeet/android/AlertService.java
+new file mode 100644
+index 0000000..3d92e2b
+--- /dev/null
++++ b/android/app/src/main/java/app/radiusmeet/android/AlertService.java
+@@ -0,0 +1,32 @@
++package app.radiusmeet.android;
++
++import android.app.*;
++import android.content.Intent;
++import android.os.Build;
++import com.google.firebase.messaging.*;
++import androidx.core.app.NotificationCompat;
++import java.util.Map;
++
++public class AlertService extends FirebaseMessagingService {
++    static volatile boolean visible;
++    @Override public void onMessageReceived(RemoteMessage message) {
++        Map<String,String> data = message.getData();
++        String uid = getSharedPreferences("alerts", 0).getString("uid", "");
++        if (visible || uid.isEmpty() || !uid.equals(data.get("uid"))) return;
++        String kind = data.get("kind");
++        String body = "request".equals(kind) ? "New friend request"
++            : "accepted".equals(kind) ? "You have a new friend" : "New message";
++        NotificationManager manager = getSystemService(NotificationManager.class);
++        if (Build.VERSION.SDK_INT >= 26) {
++            manager.createNotificationChannel(new NotificationChannel("friends", "Friends and messages",
++                NotificationManager.IMPORTANCE_HIGH));
++        }
++        Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
++        PendingIntent tap = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
++        Notification alert = new NotificationCompat.Builder(this, "friends")
++            .setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("Radius Meet")
++            .setContentText(body).setContentIntent(tap).setAutoCancel(true)
++            .setPriority(NotificationCompat.PRIORITY_HIGH).build();
++        try { manager.notify(data.get("event"), 1, alert); } catch (SecurityException ignored) {}
++    }
++}
+diff --git a/android/app/src/main/java/app/radiusmeet/android/MainActivity.java b/android/app/src/main/java/app/radiusmeet/android/MainActivity.java
+index 32a41af..826005d 100644
+--- a/android/app/src/main/java/app/radiusmeet/android/MainActivity.java
++++ b/android/app/src/main/java/app/radiusmeet/android/MainActivity.java
+@@ -10,6 +10,16 @@ import com.getcapacitor.BridgeActivity;
+ import com.getcapacitor.BridgeWebChromeClient;
+ 
+ public class MainActivity extends BridgeActivity {
++    @Override public void onStart() {
++        super.onStart();
++        AlertService.visible = true;
++    }
++
++    @Override public void onStop() {
++        AlertService.visible = false;
++        super.onStop();
++    }
++
+     private static final int COARSE_REQ = 4611;
+     private String pendingGeoOrigin;
+     private GeolocationPermissions.Callback pendingGeoCallback;
+@@ -17,6 +27,7 @@ public class MainActivity extends BridgeActivity {
+     @Override
+     public void onCreate(Bundle savedInstanceState) {
+         // Registered before the WebView loads, so window.RadiusMeetBillingNative exists on first page load (BUG-026).
++        registerPlugin(AlertBridge.class);
+         registerPlugin(BillingBridge.class);
+         // Task 46: shared profile links (app links, radiusmeet://, Play Install Referrer, share sheet).
+         registerPlugin(ShareLinkBridge.class);
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+new file mode 100644
+index 0000000..197dc8b
+--- /dev/null
++++ b/chatgpt_changes.md
+@@ -0,0 +1,31 @@
++# Radius Meet changes on 17 December 2026
++
++## Personal welcome in free Contacts
++
++After signing in and completing a profile, eligible members see a card in the free Contacts tab.
++
++> I'm Indrjeet. I built Radius Meet, a chat app, and I'd like to hear from you.
++
++**Add friend & message** accepts the invitation and opens a free chat with Indrjeet. The member decides whether to send a message. **No thanks** dismisses the card for that account on the device. Existing members can also see the invitation on their next visit.
++
++This invitation only authorizes a direct friendship with the account selected by the admin. Other people still use the existing email or phone lookup and request process. Find friends remains separate. The welcome works with Find friends switched off.
++
++## Admin controls
++
++Under **Admin > Personal welcome**, paste the share link from Indrjeet's personal chat account and save it. This keeps welcome chats separate from Support. The defaults are **Show welcome** on and **Everyone**. The other available audiences are **Women only** and **Men only**, based on the saved profile. Switching the invitation off leaves existing contacts intact. No invitation appears until the personal account is linked.
++
++## Notifications
++
++**Friends and messages** offers three settings on Android.
++
++- **Always** requests Android permission and registers the device for background alerts.
++- **Only while the app is open** is the default. Members can receive in-app feedback without opting into push.
++- **Off** silences these alerts. Unread counts stay visible.
++
++New friend requests alert the recipient. Acceptance alerts the requester. When a member accepts Indrjeet's welcome, the linked chat account gets the new-friend alert. Messages between accepted contacts can also generate alerts. Background notifications omit names and message text. The separate stranger notification settings remain in place.
++
++## Release status
++
++These are source changes. The welcome requires updated Firestore rules and a linked profile. Background alerts require the Android Firebase configuration, deployed Firebase functions, and an updated Android app. The web build, TypeScript check, four recipient-routing tests, and all 98 local Firestore rules tests passed. The rules suite includes six new checks for this feature. The emulator used the updated firestore.rules file and did not modify the live project. End-to-end push delivery has not been verified on a phone.
++
++See [setup and verification](docs/welcome-alerts.md) for release steps. Automatic 3D welcome cards are outside this change.
+diff --git a/docs/welcome-alerts.md b/docs/welcome-alerts.md
+new file mode 100644
+index 0000000..5c6642e
+--- /dev/null
++++ b/docs/welcome-alerts.md
+@@ -0,0 +1,17 @@
++# Welcome and Android alerts
++
++The personal welcome appears in Contacts after sign-in and profile setup. It also appears for existing users who have never dismissed it on this device. Nothing is sent automatically. Accepting creates an accepted contact with the configured account. Both sides receive the usual contact privileges, including contact profile details. Use a chat profile whose contact details you are comfortable sharing.
++
++## Setup
++
++1. Publish the updated Firestore rules. In Admin, paste the personal account's shared profile link under Personal welcome. Confirm the link belongs to the intended account before saving. Show welcome and Everyone are the defaults. The card stays hidden until a target is saved.
++2. Switching off the welcome stops new invitations. It leaves existing friendships intact. Gender filters use the saved profile gender and do not change Find friends.
++3. For Android push, register app.radiusmeet.android in the same Firebase project used by the web client. Supply android/app/google-services.json privately at build time. Build and sync the web assets, then build a new Android release.
++4. Install the functions dependencies and run the functions build followed by node --test functions/scripts/alerts.test.mjs from the project root. Deploy only functions:contactAlert and functions:messageAlert with the updated Firestore rules. Check project billing and deployment permissions first. This feature requires a trusted sender. The existing client-only configuration cannot deliver closed-app alerts.
++5. On Android choose Always under Friends and messages and allow notifications. Open-only is the default. Off preserves unread counts. The device refreshes its registration on authenticated startup. Android force-stop, permission denial, network loss and device battery restrictions can prevent delivery.
++
++## Verification with two accounts
++
++- Confirm that a non-admin cannot change the target or create an accepted contact with an unrelated user. A normal email or phone invitation must remain pending until accepted.
++- Check a dismissal, a gender mismatch, and a disabled welcome. Accept on a matching account with Find friends off. Verify free chat, the expected recipient, and no automatic message.
++- With Always enabled, put the receiving app in the background. Check a request, acceptance and a contact message. Verify generic notification text and no duplicate alert in the foreground. Repeat after switching to open-only, Off, blocking, and signing out. Verify no background alerts for strangers.
+diff --git a/firestore.rules b/firestore.rules
+index 0f086c2..2e7c631 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -725,6 +725,29 @@ service cloud.firestore {
+     // with the lookup id that found the other person (so only findable people get requests) and a
+     // daily-quota bump in the same batch; only the invited person accepts or declines; either
+     // person may delete it (remove contact / cancel).
++    match /settings/welcome {
++      allow get: if signedIn();
++      allow create, update: if isAdmin()
++        && request.resource.data.keys().hasOnly(['enabled', 'audience', 'target'])
++        && request.resource.data.enabled is bool
++        && request.resource.data.audience in ['all', 'woman', 'man']
++        && request.resource.data.target != request.auth.uid
++        && exists(/databases/$(database)/documents/profiles/$(request.resource.data.target));
++    }
++    match /pushDevices/{uid}/tokens/{id} {
++      allow create, update: if isMe(uid)
++        && request.resource.data.keys().hasOnly(['token', 'updated'])
++        && request.resource.data.token is string && request.resource.data.token.size() < 4096
++        && request.resource.data.updated == request.time;
++      allow delete: if isMe(uid);
++    }
++    function welcomeContact(d) {
++      let w = get(/databases/$(database)/documents/settings/welcome).data;
++      return d.via == 'welcome' && w.enabled && d.to == w.target
++        && (w.audience == 'all' || w.audience == genderOf(request.auth.uid))
++        && !get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.get('banned', false)
++        && !get(/databases/$(database)/documents/profiles/$(d.to)).data.get('banned', false);
++    }
+     match /contactLinks/{linkId} {
+       function quotaBumped() {
+         let q = /databases/$(database)/documents/contactQuota/$(request.auth.uid);
+@@ -740,13 +763,13 @@ service cloud.firestore {
+         && request.resource.data.to != request.auth.uid
+         && request.auth.uid in request.resource.data.members
+         && request.resource.data.to in request.resource.data.members
+-        && request.resource.data.status == 'pending'
+         && request.resource.data.fromName is string && request.resource.data.fromName.size() <= 60
+         && request.resource.data.createdAt is int && request.resource.data.updatedAt is int
+         && request.resource.data.via is string
+-        && get(/databases/$(database)/documents/contactLookup/$(request.resource.data.via)).data.uid == request.resource.data.to
+         && notBlockedPair(request.resource.data.members)
+-        && quotaBumped();
++        && ((request.resource.data.status == 'pending' && quotaBumped()
++          && get(/databases/$(database)/documents/contactLookup/$(request.resource.data.via)).data.uid == request.resource.data.to)
++          || (request.resource.data.status == 'accepted' && welcomeContact(request.resource.data)));
+       allow update: if signedIn() && resource.data.status == 'pending'
+         && request.auth.uid == resource.data.to
+         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'toName', 'updatedAt'])
+diff --git a/functions/scripts/alerts.test.mjs b/functions/scripts/alerts.test.mjs
+new file mode 100644
+index 0000000..8649c4d
+--- /dev/null
++++ b/functions/scripts/alerts.test.mjs
+@@ -0,0 +1,22 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { contactRecipient, messageRecipient } from "../lib/alert-routing.js";
++
++const link = { from: "a", to: "b", status: "pending", via: "lookup" };
++test("requests alert the invited person, acceptance alerts the requester", () => {
++  assert.equal(contactRecipient(link).uid, "b");
++  assert.equal(contactRecipient({...link,status:"accepted"},"pending").uid,"a");
++});
++test("welcome alerts the linked chat account only", () => {
++  assert.equal(contactRecipient({...link,status:"accepted",via:"welcome"}).uid,"b");
++});
++test("declines and unchanged status stay silent", () => {
++  assert.equal(contactRecipient({...link,status:"declined"},"pending"),undefined);
++  assert.equal(contactRecipient(link,"pending"),undefined);
++});
++test("only the other accepted member gets a message alert", () => {
++  assert.equal(messageRecipient(["a","b"],"accepted","b"),"a");
++  assert.equal(messageRecipient(["a","b"],"accepted","c"),undefined);
++  assert.equal(messageRecipient(["a","b"],"pending","a"),undefined);
++  assert.equal(messageRecipient(undefined,undefined,"a"),undefined);
++});
+diff --git a/functions/src/alert-routing.ts b/functions/src/alert-routing.ts
+new file mode 100644
+index 0000000..e522def
+--- /dev/null
++++ b/functions/src/alert-routing.ts
+@@ -0,0 +1,15 @@
++type Link = { from: string; to: string; status: string; via: string };
++
++export function contactRecipient(link: Link, previous?: string) {
++  if (previous === link.status) return;
++  if (link.status === "pending") return { uid: link.to, sender: link.from, kind: "request" as const };
++  if (link.status !== "accepted") return;
++  return link.via === "welcome"
++    ? { uid: link.to, sender: link.from, kind: "accepted" as const }
++    : { uid: link.from, sender: link.to, kind: "accepted" as const };
++}
++
++export function messageRecipient(members: string[], status: string, sender: string) {
++  if (status !== "accepted" || !members.includes(sender)) return;
++  return members.find(id => id !== sender);
++}
+diff --git a/functions/src/index.ts b/functions/src/index.ts
+index 2c6a2c3..80ccd05 100644
+--- a/functions/src/index.ts
++++ b/functions/src/index.ts
+@@ -591,3 +591,48 @@ export const setAdminRole = onCall(async (req) => {
+ 
+ /** Exported for tests / scripts. */
+ export const _internal = { PACKS, tokenId };
++
++
++// Data only. Android checks the current account and local preference before displaying.
++import { onDocumentCreated, onDocumentWritten } from "firebase-functions/v2/firestore";
++import { getMessaging } from "firebase-admin/messaging";
++import { contactRecipient, messageRecipient } from "./alert-routing";
++
++async function alertDevices(uid: string, sender: string, kind: "request" | "accepted" | "message", event: string) {
++  const store = getFirestore();
++  if (!uid || !sender || sender === uid) return;
++  const devices = await store.collection("pushDevices").doc(uid).collection("tokens")
++    .orderBy("updated", "desc").limit(10).get();
++  if (devices.empty) return;
++  const [a,b,profile] = await store.getAll(
++    store.doc("blocks/"+uid+"/blocked/"+sender),
++    store.doc("blocks/"+sender+"/blocked/"+uid),
++    store.doc("profiles/"+sender));
++  if (a.exists || b.exists || profile.get("banned")) return;
++  const response = await getMessaging().sendEachForMulticast({
++    tokens: devices.docs.map(d => d.get("token")),
++    android: {priority:"high", ttl:3600000},
++    data: {uid,kind,event}
++  });
++  await Promise.all(response.responses.map(async (r,i) => {
++    if (r.error?.code === "messaging/registration-token-not-registered") {
++      await devices.docs[i].ref.delete({lastUpdateTime:devices.docs[i].updateTime});
++    } else if (r.error) logger.warn("Push delivery failed", r.error.code);
++  }));
++}
++
++export const contactAlert = onDocumentWritten("contactLinks/{pair}", async event => {
++  const link = event.data?.after.data();
++  if (!link) return;
++  const target = contactRecipient({
++    from: link.from, to: link.to, status: link.status, via: link.via
++  }, event.data?.before.get("status"));
++  if (target) await alertDevices(target.uid, target.sender, target.kind, event.id);
++});
++
++export const messageAlert = onDocumentCreated("conversations/{pair}/messages/{id}", async event => {
++  const sender = event.data?.get("senderUid");
++  const link = await getFirestore().collection("contactLinks").doc(event.params.pair).get();
++  const receiver = messageRecipient(link.get("members"), link.get("status"), sender);
++  if (receiver) await alertDevices(receiver,sender,"message",event.id);
++});
+diff --git a/scripts/rules/firestore-rules.spec.mjs b/scripts/rules/firestore-rules.spec.mjs
+index 5dccd4b..065a74a 100644
+--- a/scripts/rules/firestore-rules.spec.mjs
++++ b/scripts/rules/firestore-rules.spec.mjs
+@@ -1088,3 +1088,52 @@ describe("task 55: free in-game emoji reactions", () => {
+     await assertFails(setDoc(r(A), ok()));
+   });
+ });
++
++describe("Personal welcome and Android alerts", () => {
++  const settings = {target:B, enabled:true, audience:"all"};
++  const link = {members:PAIR,from:A,to:B,fromName:"A",via:"welcome",status:"accepted",createdAt:1,updatedAt:1};
++  beforeEach(async () => {
++    await seed(async store => {
++      for (const id of [A,B,C]) await setDoc(doc(store,"profiles",id),profile(id,{discoverable:false}));
++    });
++    await assertSucceeds(setDoc(doc(db(D,{admin:true}),"settings/welcome"),settings));
++  });
++  test("only admins can link a different account", async () => {
++    await assertFails(setDoc(doc(db(A),"settings/welcome"),settings));
++    await assertFails(setDoc(doc(db(B,{admin:true}),"settings/welcome"),settings));
++    await assertFails(getDoc(doc(db(null),"settings/welcome")));
++    await assertSucceeds(getDoc(doc(db(A),"settings/welcome")));
++  });
++  test("free contact can chat both ways with Find friends off", async () => {
++    await assertSucceeds(setDoc(doc(db(A),"contactLinks",CONV),link));
++    await assertSucceeds(sendBatch(db(A),A,B));
++    await assertSucceeds(sendBatch(db(B),B,A,{id:"reply"}));
++  });
++  test("no direct friendship with another user or through normal lookup", async () => {
++    await assertFails(setDoc(doc(db(A),"contactLinks",A+"_"+C),{...link,members:[A,C],to:C}));
++    await assertFails(setDoc(doc(db(A),"contactLinks",CONV),{...link,via:"lookup"}));
++  });
++  test("disabled and excluded profiles cannot join, matching profiles can", async () => {
++    const ref = doc(db(D,{admin:true}),"settings/welcome");
++    const dest = doc(db(A),"contactLinks",CONV);
++    await updateDoc(ref,{enabled:false});
++    await assertFails(setDoc(dest,link));
++    await updateDoc(ref,{enabled:true,audience:"man"});
++    await assertFails(setDoc(dest,link));
++    await updateDoc(ref,{audience:"woman"});
++    await assertSucceeds(setDoc(dest,link));
++  });
++  test("a block prevents joining", async () => {
++    await seed(store=>setDoc(doc(store,"blocks",B,"blocked",A),{createdAt:1}));
++    await assertFails(setDoc(doc(db(A),"contactLinks",CONV),link));
++  });
++  test("device registration is private and can be disabled by its owner", async () => {
++    const path = "pushDevices/"+A+"/tokens/device";
++    const data = {token:"test",updated:serverTimestamp()};
++    await assertSucceeds(setDoc(doc(db(A),path),data));
++    await assertFails(getDoc(doc(db(B),path)));
++    await assertFails(setDoc(doc(db(B),path),data));
++    await assertFails(deleteDoc(doc(db(B),path)));
++    await assertSucceeds(deleteDoc(doc(db(A),path)));
++  });
++});
+diff --git a/src/components/alerts.tsx b/src/components/alerts.tsx
+new file mode 100644
+index 0000000..7ba6da0
+--- /dev/null
++++ b/src/components/alerts.tsx
+@@ -0,0 +1,183 @@
++import { Capacitor, registerPlugin } from "@capacitor/core";
++import { onAuthStateChanged } from "firebase/auth";
++import {
++  collection,
++  deleteDoc,
++  doc,
++  onSnapshot,
++  query,
++  serverTimestamp,
++  setDoc,
++  where,
++} from "firebase/firestore";
++import { useEffect, useState } from "react";
++import { useQueryClient } from "@tanstack/react-query";
++import { getFirebaseAuth, getFirebaseDb } from "@/lib/firebase";
++import { sha256Hex } from "@/lib/contacts-remote";
++import { isBlockedEitherWay } from "@/lib/local-store";
++import { playFeedback } from "@/lib/sounds";
++
++const android = Capacitor.getPlatform() === "android";
++const bridge = registerPlugin<{
++  configure(options: {
++    uid: string;
++    prompt: boolean;
++  }): Promise<{ token: string }>;
++}>("RadiusAlerts");
++const key = "rm_alert_mode";
++const mode = () => localStorage.getItem(key) || "open";
++let pending = Promise.resolve();
++
++function configure(value: string, prompt = false) {
++  const task = pending.then(async () => {
++    if (android) {
++      const db = getFirebaseDb();
++      const uid = getFirebaseAuth()?.currentUser?.uid;
++      if (value === "always" && (!uid || !db))
++        throw Error("Sign in to enable Android notifications.");
++      const result = await bridge.configure({
++        uid: value === "always" ? uid! : "",
++        prompt,
++      });
++      if (uid && db) {
++        const previous = localStorage.getItem("alert-token:" + uid);
++        const id = result?.token ? await sha256Hex(result.token) : "";
++        const ref = (hash: string) =>
++          doc(db, "pushDevices", uid, "tokens", hash);
++        if (previous && previous !== id)
++          void deleteDoc(ref(previous)).catch(() => {});
++        if (id) {
++          try {
++            await setDoc(ref(id), {
++              token: result.token,
++              updated: serverTimestamp(),
++            });
++            localStorage.setItem("alert-token:" + uid, id);
++          } catch {
++            await bridge.configure({ uid: "", prompt: false });
++            throw Error("Couldn't register for alerts. Check your connection.");
++          }
++        } else localStorage.removeItem("alert-token:" + uid);
++      }
++    }
++    if (prompt) localStorage.setItem(key, value);
++  });
++  pending = task.catch(() => {});
++  return task;
++}
++
++export function AlertSettings() {
++  const [selected, setSelected] = useState(mode);
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState("");
++  return (
++    <fieldset
++      disabled={busy}
++      className="mt-4 rounded-2xl border border-border p-3 text-sm"
++    >
++      <legend className="px-1 font-semibold">Friends and messages</legend>
++      {Object.entries({
++        always: "Always, even when closed",
++        open: "Only while the app is open",
++        off: "Off",
++      }).map(([id, label]) =>
++        android || id !== "always" ? (
++          <label key={id} className="flex min-h-11 items-center gap-3">
++            <input
++              type="radio"
++              name="alerts"
++              checked={selected === id}
++              onChange={async () => {
++                setBusy(true);
++                setError("");
++                try {
++                  await configure(id, true);
++                  setSelected(id);
++                } catch (e) {
++                  setError(
++                    e instanceof Error ? e.message : "Could not update alerts.",
++                  );
++                } finally {
++                  setBusy(false);
++                }
++              }}
++            />
++            {label}
++          </label>
++        ) : null,
++      )}
++      <p className="text-xs text-muted">
++        Friend requests, new friends and messages from friends on this device.
++        Unread counts remain visible.
++      </p>
++      {error && <p role="alert">{error}</p>}
++    </fieldset>
++  );
++}
++
++export function ContactAlerts() {
++  const qc = useQueryClient();
++  const [notice, setNotice] = useState("");
++  useEffect(() => {
++    const auth = getFirebaseAuth(),
++      db = getFirebaseDb();
++    if (!auth || !db) return;
++    let stop = () => {};
++    let timer: number;
++    const unsubscribe = onAuthStateChanged(auth, (user) => {
++      stop();
++      setNotice("");
++      if (android && (!user || mode() === "always"))
++        void configure(user ? mode() : "off").catch(() => {});
++      if (!user) return;
++      let initial = true;
++      stop = onSnapshot(
++        query(
++          collection(db, "contactLinks"),
++          where("members", "array-contains", user.uid),
++        ),
++        (snap) => {
++          void qc.invalidateQueries({ queryKey: ["contacts"] });
++          if (!initial && mode() !== "off" && !document.hidden) {
++            for (const change of snap.docChanges()) {
++              const link = change.doc.data();
++              if (
++                change.type === "removed" ||
++                change.doc.metadata.hasPendingWrites
++              )
++                continue;
++              const incoming = link.to === user.uid;
++              if (isBlockedEitherWay(incoming ? link.from : link.to)) continue;
++              const request = incoming && link.status === "pending";
++              const accepted =
++                link.status === "accepted" &&
++                (link.via === "welcome" ? incoming : !incoming);
++              if (!request && !accepted) continue;
++              playFeedback("message");
++              setNotice(
++                request ? "New friend request" : "You have a new friend",
++              );
++              window.clearTimeout(timer);
++              timer = window.setTimeout(() => setNotice(""), 5000);
++            }
++          }
++          initial = false;
++        },
++        () => {},
++      );
++    });
++    return () => {
++      unsubscribe();
++      stop();
++      window.clearTimeout(timer);
++    };
++  }, [qc]);
++  return notice ? (
++    <div
++      role="status"
++      className="fixed inset-x-4 top-16 z-50 mx-auto w-fit rounded-full bg-primary px-5 py-3 text-primary-fg shadow-lg"
++    >
++      {notice}
++    </div>
++  ) : null;
++}
+diff --git a/src/components/welcome.tsx b/src/components/welcome.tsx
+new file mode 100644
+index 0000000..f5f2318
+--- /dev/null
++++ b/src/components/welcome.tsx
+@@ -0,0 +1,230 @@
++import { useEffect, useState } from "react";
++import { doc, getDoc, onSnapshot, setDoc } from "firebase/firestore";
++import { useNavigate } from "@tanstack/react-router";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { getFirebaseDb } from "@/lib/firebase";
++import { realCallUid } from "@/lib/webrtc";
++import {
++  contactPairId,
++  getProfile,
++  isBlockedEitherWay,
++  putContactLink,
++} from "@/lib/local-store";
++import { getContacts, openContactChat } from "@/lib/local-api";
++
++type Settings = { enabled: boolean; audience: string; target: string };
++const button =
++  "rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-fg disabled:opacity-60";
++
++export function WelcomeSettings() {
++  const [value, setValue] = useState<Settings>({
++    enabled: true,
++    audience: "all",
++    target: "",
++  });
++  const [link, setLink] = useState("");
++  const [note, setNote] = useState("");
++  const [ready, setReady] = useState(false);
++  useEffect(() => {
++    const db = getFirebaseDb();
++    if (!db) return setNote("Sign in with Firebase to manage the welcome.");
++    void getDoc(doc(db, "settings/welcome"))
++      .then((s) => {
++        if (s.exists()) setValue(s.data() as Settings);
++        setReady(true);
++      })
++      .catch(() => setNote("Couldn't load welcome settings."));
++  }, []);
++  async function save() {
++    setReady(false);
++    try {
++      const db = getFirebaseDb()!;
++      let target = value.target;
++      if (link.trim()) {
++        const code = link
++          .trim()
++          .split(/[?#]/)[0]
++          .split("/")
++          .filter(Boolean)
++          .pop();
++        if (!code || !/^[a-zA-Z0-9]{10}$/.test(code))
++          return setNote("Check your profile link.");
++        target = (await getDoc(doc(db, "shareLinks", code))).get("uid");
++      }
++      if (!target || target === (await realCallUid()))
++        return setNote("Use a profile link from your separate chat account.");
++      await setDoc(doc(db, "settings/welcome"), { ...value, target });
++      setValue({ ...value, target });
++      setLink("");
++      setNote("Welcome settings saved.");
++    } catch {
++      setNote("Couldn't save. Check your account and connection.");
++    } finally {
++      setReady(true);
++    }
++  }
++  return (
++    <fieldset
++      disabled={!ready}
++      className="my-4 space-y-3 rounded-2xl border border-border bg-surface p-4 text-sm"
++    >
++      <legend className="px-1 text-lg font-medium">Personal welcome</legend>
++      <p>
++        Anyone who accepts can chat free and see your contact profile. Link your
++        personal chat account here.
++      </p>
++      <input
++        className="w-full rounded-xl border border-border bg-transparent p-3"
++        aria-label="Chat profile link"
++        placeholder={
++          value.target
++            ? "Linked - paste a link to replace"
++            : "Paste your chat profile link"
++        }
++        value={link}
++        onChange={(e) => setLink(e.target.value)}
++      />
++      <label className="flex gap-2">
++        <input
++          type="checkbox"
++          checked={value.enabled}
++          onChange={(e) => setValue({ ...value, enabled: e.target.checked })}
++        />{" "}
++        Show welcome
++      </label>
++      <select
++        aria-label="Welcome audience"
++        className="mr-2 rounded-xl bg-surface p-2"
++        value={value.audience}
++        onChange={(e) => setValue({ ...value, audience: e.target.value })}
++      >
++        <option value="all">Everyone</option>
++        <option value="woman">Women only</option>
++        <option value="man">Men only</option>
++      </select>
++      <button type="button" className={button} onClick={() => void save()}>
++        Save welcome
++      </button>
++      <p role="status">{note}</p>
++    </fieldset>
++  );
++}
++
++export function WelcomeCard() {
++  const [target, setTarget] = useState("");
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState("");
++  const navigate = useNavigate();
++  const qc = useQueryClient();
++  const me = getProfile();
++  const key = "welcome-dismissed:" + me?.userId;
++  useEffect(() => {
++    const db = getFirebaseDb();
++    if (!db || !me || localStorage.getItem(key)) return;
++    let stop = () => {};
++    let disposed = false;
++    void realCallUid().then((uid) => {
++      if (!uid || disposed) return;
++      stop = onSnapshot(
++        doc(db, "settings/welcome"),
++        (snap) => {
++          const w = snap.data() as Settings | undefined;
++          setTarget(
++            w?.enabled &&
++              uid !== w.target &&
++              !isBlockedEitherWay(w.target) &&
++              (w.audience === "all" || w.audience === me.gender) &&
++              !localStorage.getItem(key)
++              ? w.target
++              : "",
++          );
++        },
++        () => setTarget(""),
++      );
++    });
++    return () => {
++      disposed = true;
++      stop();
++    };
++  }, [key, me?.gender]);
++  const contacts = useQuery({
++    queryKey: ["contacts"],
++    queryFn: () => getContacts(),
++  }).data;
++  function dismiss() {
++    localStorage.setItem(key, "1");
++    setTarget("");
++  }
++  async function connect() {
++    setBusy(true);
++    try {
++      const uid = await realCallUid();
++      if (!uid || !me || isBlockedEitherWay(target)) throw Error();
++      const id = contactPairId(uid, target);
++      const members = [uid, target].sort() as [string, string];
++      const link = {
++        members,
++        from: uid,
++        to: target,
++        fromName: me.displayName.slice(0, 60),
++        status: "accepted" as const,
++        createdAt: Date.now(),
++      };
++      await setDoc(doc(getFirebaseDb()!, "contactLinks", id), {
++        ...link,
++        via: "welcome",
++        updatedAt: link.createdAt,
++      });
++      putContactLink({ ...link, id, toName: "Indrjeet", remote: true });
++      const result = await openContactChat({ data: { peerId: target } });
++      void qc.invalidateQueries({ queryKey: ["contacts"] });
++      if (!result.ok) throw Error();
++      dismiss();
++      await navigate({
++        to: "/chats/$id",
++        params: { id: result.conversationId },
++      });
++    } catch {
++      setError(
++        "Couldn't open chat. Check your connection or refresh Contacts.",
++      );
++    } finally {
++      setBusy(false);
++    }
++  }
++  if (
++    !target ||
++    !me ||
++    !contacts ||
++    contacts.contacts.some((c) => c.peerId === target) ||
++    [...contacts.incoming, ...contacts.outgoing].some(
++      (c) => c.id === contactPairId(me.userId, target),
++    )
++  )
++    return null;
++  return (
++    <section className="mt-4 rounded-3xl border border-primary/25 bg-primary/5 p-5">
++      <h2 className="font-display text-xl">Welcome to Radius Meet &#128075;</h2>
++      <p className="my-2 text-sm leading-relaxed">
++        I'm Indrjeet. I built Radius Meet, a chat app, and I'd like to hear from
++        you.
++      </p>
++      <p className="mb-4 text-xs text-muted">
++        Chat for free as friends. You'll both see each other's contact profiles.
++      </p>
++      <div className="flex flex-wrap gap-2">
++        <button
++          className={button}
++          disabled={busy}
++          onClick={() => void connect()}
++        >
++          {busy ? "Opening..." : "Add friend & message"}
++        </button>
++        <button className="px-3 text-sm" disabled={busy} onClick={dismiss}>
++          No thanks
++        </button>
++      </div>
++      {error && <p role="alert">{error}</p>}
++    </section>
++  );
++}
+diff --git a/src/lib/contacts-remote.ts b/src/lib/contacts-remote.ts
+index 621c418..d90b8f0 100644
+--- a/src/lib/contacts-remote.ts
++++ b/src/lib/contacts-remote.ts
+@@ -109,7 +109,7 @@ const firestoreImpl: RemoteContactsImpl = {
+         from: x.from,
+         to: x.to,
+         fromName: String(x.fromName ?? "Member"),
+-        ...(x.toName ? { toName: String(x.toName) } : {}),
++        ...(x.toName ? { toName: String(x.toName) } : d.get("via") === "welcome" ? {toName:"Indrjeet"} : {}),
+         status: x.status === "accepted" || x.status === "declined" ? x.status : "pending",
+         createdAt: Number(x.createdAt ?? 0),
+         remote: true,
+diff --git a/src/lib/sounds.ts b/src/lib/sounds.ts
+index 08c926b..f9764f2 100644
+--- a/src/lib/sounds.ts
++++ b/src/lib/sounds.ts
+@@ -77,6 +77,7 @@ function buzz(kind: FeedbackKind) {
+ 
+ /** Play the feedback for something the OTHER person did (never call it for my own actions). */
+ export function playFeedback(kind: FeedbackKind) {
++  if (kind === "message" && typeof document !== "undefined" && (document.hidden || localStorage.getItem("rm_alert_mode") === "off")) return;
+   if (typeof window === "undefined") return;
+   const s = getFeedbackSettings();
+   const log = ((window as unknown as { __rmFeedback?: Array<{ kind: FeedbackKind; sound: boolean; vibrate: boolean }> }).__rmFeedback ??= []);
+diff --git a/src/lib/stranger-world.ts b/src/lib/stranger-world.ts
+index 753cc78..4503d95 100644
+--- a/src/lib/stranger-world.ts
++++ b/src/lib/stranger-world.ts
+@@ -6,20 +6,15 @@
+  *   Discoverable button (no sound, no pop-ups, no ringing).
+  * - Inside the stranger world, new-people notifications are "badge" only (default) or "loud"
+  *   (uses the Sound / Vibrate switches).
+- * - "Phone notifications" (push while the app is closed) needs FCM sent from the task-30 Worker,
+- *   which isn't deployed yet: the switch and client wiring exist but stay behind PUSH_READY.
+  * Everything here is saved on this phone only (localStorage).
+  */
+ 
+ export type HomeTab = "contacts" | "find";
+ export type StrangerNotify = "badge" | "loud";
+ 
+-/** Flip to true once the task-30 Worker sends FCM pushes (then registerPhonePush does the real work). */
+-export const PUSH_READY = false;
+ 
+ const TAB_KEY = "rm_home_tab";
+ const NOTIFY_KEY = "rm_stranger_notify";
+-const PUSH_KEY = "rm_phone_push";
+ 
+ function get(key: string, storage: "local" | "session" = "local"): string | null {
+   try {
+@@ -52,20 +47,7 @@ export function setStrangerNotify(v: StrangerNotify) {
+   set(NOTIFY_KEY, v);
+ }
+ 
+-export function getPhoneNotify(): boolean {
+-  return get(PUSH_KEY) === "1";
+-}
+-/** Saves the switch; with PUSH_READY it would ask permission and register the FCM token. */
+-export async function setPhoneNotify(on: boolean): Promise<{ ok: boolean; reason?: "not_ready" }> {
+-  set(PUSH_KEY, on ? "1" : "0");
+-  if (!on) return { ok: true };
+-  return registerPhonePush();
+-}
+-export async function registerPhonePush(): Promise<{ ok: boolean; reason?: "not_ready" }> {
+-  // The Worker (task 30) is what sends FCM messages; without it a token would be useless.
+-  if (!PUSH_READY) return { ok: false, reason: "not_ready" };
+-  return { ok: false, reason: "not_ready" };
+-}
++
+ 
+ /** Is the user looking at the stranger world right now (Discover, the Find tab, or a stranger chat)? */
+ export function inStrangerWorld(pathname: string, strangerChatOpen = false): boolean {
+diff --git a/src/routes/__root.tsx b/src/routes/__root.tsx
+index 65505a1..7d92f1f 100644
+--- a/src/routes/__root.tsx
++++ b/src/routes/__root.tsx
+@@ -1,3 +1,4 @@
++import { ContactAlerts } from "@/components/alerts";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
+ import { useEffect, useState } from "react";
+@@ -47,6 +48,7 @@ function Root() {
+         <PreviewHostBridge />
+         <QueryClientProvider client={client}>
+           <AuthProvider>
++            <ContactAlerts />
+             <Outlet />
+           </AuthProvider>
+         </QueryClientProvider>
+diff --git a/src/routes/admin.tsx b/src/routes/admin.tsx
+index 1f55eb0..bc33b0a 100644
+--- a/src/routes/admin.tsx
++++ b/src/routes/admin.tsx
+@@ -1,3 +1,4 @@
++import { WelcomeSettings } from "@/components/welcome";
+ import { sentence } from "@/lib/utils";
+ import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+ import { PhotoReviewAdmin } from "@/components/admin-photo-review";
+@@ -262,6 +263,7 @@ function AdminPage() {
+         </p>
+       </section>
+ 
++      <WelcomeSettings />
+       {/* Withdrawals (task 25) + safety / selfie / Star (tasks 27-29) */}
+       <WithdrawAdmin requests={(d?.withdrawRequests ?? []) as never[]} onNote={setNote} />
+       {d && "flagged" in d ? (
+diff --git a/src/routes/chats.index.tsx b/src/routes/chats.index.tsx
+index 94795e3..0e33cad 100644
+--- a/src/routes/chats.index.tsx
++++ b/src/routes/chats.index.tsx
+@@ -1,3 +1,4 @@
++import { WelcomeCard } from "@/components/welcome";
+ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+ import { useQuery, useQueryClient } from "@tanstack/react-query";
+ import { useEffect, useState } from "react";
+@@ -282,6 +283,7 @@ function Inbox() {
+           </div>
+         </div>
+       ) : null}
++      {onList && uid && !isAdmin && <WelcomeCard key={uid} />}
+       {onList ? <HomeList inbox={q.data?.conversations ?? []} discoverable={discoverable} /> : (
+         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
+       )}
+diff --git a/src/routes/me.tsx b/src/routes/me.tsx
+index 4c9f049..16ab68c 100644
+--- a/src/routes/me.tsx
++++ b/src/routes/me.tsx
+@@ -1,4 +1,5 @@
+-import { PUSH_READY, getPhoneNotify, getStrangerNotify, setPhoneNotify, setStrangerNotify } from "@/lib/stranger-world";
++import { AlertSettings } from "@/components/alerts";
++import { getStrangerNotify, setStrangerNotify } from "@/lib/stranger-world";
+ import { sentence } from "@/lib/utils";
+ import { createFileRoute, Link } from "@tanstack/react-router";
+ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+@@ -273,8 +274,6 @@ function SoundBox() {
+ /** Task 108: how new people (stranger world) notify me; contacts keep the Sound / Vibrate switches. */
+ function StrangerNotifyBox() {
+   const [mode, setMode] = useState(() => getStrangerNotify());
+-  const [push, setPush] = useState(() => getPhoneNotify());
+-  const [note, setNote] = useState<string | null>(null);
+   const opt = (id: "badge" | "loud", label: string) => (
+     <label className="flex items-center gap-2">
+       <input
+@@ -296,22 +295,7 @@ function StrangerNotifyBox() {
+       {opt("badge", "Badge only (no sound)")}
+       {opt("loud", "Loud: sound and/or vibration (uses the switches above)")}
+       <p className="text-[11px] text-muted">On the Chats home, new people only ever show as a number on the Find friends button.</p>
+-      {PUSH_READY ? (
+-        <label className="mt-2 flex items-center gap-2 border-t border-border pt-2">
+-          <input
+-            type="checkbox"
+-            data-testid="phone-notify"
+-            checked={push}
+-            onChange={(e) => {
+-              const on = e.target.checked;
+-              setPush(on);
+-              void setPhoneNotify(on).then((r) => setNote(r.ok ? null : "Phone notifications aren't available yet."));
+-            }}
+-          />
+-          Phone notifications (while the app is closed)
+-        </label>
+-      ) : null}
+-      {note ? <p className="text-[11px] text-gold">{note}</p> : null}
++
+     </div>
+   );
+ }
+@@ -600,6 +584,7 @@ function Me() {
+             <LocationBox />
+             <ThemeBox />
+             <SoundBox />
++            <AlertSettings />
+             <StrangerNotifyBox />
+             {/* Task 66 step 2: no share link while Meet new people is OFF. */}
+             {p.discoverable ? <ShareProfileBox /> : null}
+diff --git a/startup.sh b/startup.sh
+new file mode 100755
+index 0000000..4ce52a2
+--- /dev/null
++++ b/startup.sh
+@@ -0,0 +1,4 @@
++#!/bin/sh
++cd "$(dirname "$0")" || exit 1
++curl -fsS http://127.0.0.1:8080/ >/dev/null 2>&1 && exit 0
++npm run dev >screenshots/dev-server.log 2>&1 </dev/null &
+-- 
+2.53.0.windows.2
+
+
+From c8ff0b373180efd67b0e05d5a3c20ca0ccf3083c Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 22:44:57 +0530
+Subject: [PATCH 2/7] Manage the personal welcome from You and use the
+ signed-in chat profile
+
+---
+ chatgpt_changes.md                     |  4 +--
+ docs/welcome-alerts.md                 |  2 +-
+ firestore.rules                        |  2 +-
+ scripts/rules/firestore-rules.spec.mjs | 10 +++----
+ src/components/welcome.tsx             | 38 ++++----------------------
+ src/routes/admin.tsx                   |  2 --
+ src/routes/me.tsx                      |  8 ++----
+ 7 files changed, 16 insertions(+), 50 deletions(-)
+
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+index 197dc8b..586b762 100644
+--- a/chatgpt_changes.md
++++ b/chatgpt_changes.md
+@@ -10,9 +10,9 @@ After signing in and completing a profile, eligible members see a card in the fr
+ 
+ This invitation only authorizes a direct friendship with the account selected by the admin. Other people still use the existing email or phone lookup and request process. Find friends remains separate. The welcome works with Find friends switched off.
+ 
+-## Admin controls
++## Personal welcome on You
+ 
+-Under **Admin > Personal welcome**, paste the share link from Indrjeet's personal chat account and save it. This keeps welcome chats separate from Support. The defaults are **Show welcome** on and **Everyone**. The other available audiences are **Women only** and **Men only**, based on the saved profile. Switching the invitation off leaves existing contacts intact. No invitation appears until the personal account is linked.
++Under **You > Personal welcome**, select Save welcome to use the signed-in chat profile. This control is visible only to the owner. Personal chats go to Contacts and support queries stay in Admin. The defaults are **Show welcome** on and **Everyone**. The other available audiences are **Women only** and **Men only**, based on the saved profile. Switching the invitation off leaves existing contacts intact. No invitation appears until the personal account is linked.
+ 
+ ## Notifications
+ 
+diff --git a/docs/welcome-alerts.md b/docs/welcome-alerts.md
+index 5c6642e..c3d7e89 100644
+--- a/docs/welcome-alerts.md
++++ b/docs/welcome-alerts.md
+@@ -4,7 +4,7 @@ The personal welcome appears in Contacts after sign-in and profile setup. It als
+ 
+ ## Setup
+ 
+-1. Publish the updated Firestore rules. In Admin, paste the personal account's shared profile link under Personal welcome. Confirm the link belongs to the intended account before saving. Show welcome and Everyone are the defaults. The card stays hidden until a target is saved.
++1. Publish the updated Firestore rules. On You, open Personal welcome and save the signed-in owner profile. No share link is needed. Show welcome and Everyone are the defaults. The card stays hidden until a target is saved.
+ 2. Switching off the welcome stops new invitations. It leaves existing friendships intact. Gender filters use the saved profile gender and do not change Find friends.
+ 3. For Android push, register app.radiusmeet.android in the same Firebase project used by the web client. Supply android/app/google-services.json privately at build time. Build and sync the web assets, then build a new Android release.
+ 4. Install the functions dependencies and run the functions build followed by node --test functions/scripts/alerts.test.mjs from the project root. Deploy only functions:contactAlert and functions:messageAlert with the updated Firestore rules. Check project billing and deployment permissions first. This feature requires a trusted sender. The existing client-only configuration cannot deliver closed-app alerts.
+diff --git a/firestore.rules b/firestore.rules
+index 2e7c631..4d9c676 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -731,7 +731,7 @@ service cloud.firestore {
+         && request.resource.data.keys().hasOnly(['enabled', 'audience', 'target'])
+         && request.resource.data.enabled is bool
+         && request.resource.data.audience in ['all', 'woman', 'man']
+-        && request.resource.data.target != request.auth.uid
++        && request.resource.data.target == request.auth.uid
+         && exists(/databases/$(database)/documents/profiles/$(request.resource.data.target));
+     }
+     match /pushDevices/{uid}/tokens/{id} {
+diff --git a/scripts/rules/firestore-rules.spec.mjs b/scripts/rules/firestore-rules.spec.mjs
+index 065a74a..83eb98d 100644
+--- a/scripts/rules/firestore-rules.spec.mjs
++++ b/scripts/rules/firestore-rules.spec.mjs
+@@ -1096,11 +1096,11 @@ describe("Personal welcome and Android alerts", () => {
+     await seed(async store => {
+       for (const id of [A,B,C]) await setDoc(doc(store,"profiles",id),profile(id,{discoverable:false}));
+     });
+-    await assertSucceeds(setDoc(doc(db(D,{admin:true}),"settings/welcome"),settings));
++    await assertSucceeds(setDoc(doc(db(B,{admin:true}),"settings/welcome"),settings));
+   });
+-  test("only admins can link a different account", async () => {
+-    await assertFails(setDoc(doc(db(A),"settings/welcome"),settings));
+-    await assertFails(setDoc(doc(db(B,{admin:true}),"settings/welcome"),settings));
++  test("only the owner can link their own chat profile", async () => {
++    await assertFails(setDoc(doc(db(A),"settings/welcome"),{...settings,target:A}));
++    await assertFails(setDoc(doc(db(D,{admin:true}),"settings/welcome"),settings));
+     await assertFails(getDoc(doc(db(null),"settings/welcome")));
+     await assertSucceeds(getDoc(doc(db(A),"settings/welcome")));
+   });
+@@ -1114,7 +1114,7 @@ describe("Personal welcome and Android alerts", () => {
+     await assertFails(setDoc(doc(db(A),"contactLinks",CONV),{...link,via:"lookup"}));
+   });
+   test("disabled and excluded profiles cannot join, matching profiles can", async () => {
+-    const ref = doc(db(D,{admin:true}),"settings/welcome");
++    const ref = doc(db(B,{admin:true}),"settings/welcome");
+     const dest = doc(db(A),"contactLinks",CONV);
+     await updateDoc(ref,{enabled:false});
+     await assertFails(setDoc(dest,link));
+diff --git a/src/components/welcome.tsx b/src/components/welcome.tsx
+index f5f2318..e1c5749 100644
+--- a/src/components/welcome.tsx
++++ b/src/components/welcome.tsx
+@@ -16,13 +16,12 @@ type Settings = { enabled: boolean; audience: string; target: string };
+ const button =
+   "rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-fg disabled:opacity-60";
+ 
+-export function WelcomeSettings() {
++export function WelcomeSettings({ name }: { name: string }) {
+   const [value, setValue] = useState<Settings>({
+     enabled: true,
+     audience: "all",
+     target: "",
+   });
+-  const [link, setLink] = useState("");
+   const [note, setNote] = useState("");
+   const [ready, setReady] = useState(false);
+   useEffect(() => {
+@@ -39,24 +38,11 @@ export function WelcomeSettings() {
+     setReady(false);
+     try {
+       const db = getFirebaseDb()!;
+-      let target = value.target;
+-      if (link.trim()) {
+-        const code = link
+-          .trim()
+-          .split(/[?#]/)[0]
+-          .split("/")
+-          .filter(Boolean)
+-          .pop();
+-        if (!code || !/^[a-zA-Z0-9]{10}$/.test(code))
+-          return setNote("Check your profile link.");
+-        target = (await getDoc(doc(db, "shareLinks", code))).get("uid");
+-      }
+-      if (!target || target === (await realCallUid()))
+-        return setNote("Use a profile link from your separate chat account.");
++      const target = await realCallUid();
++      if (!target) return setNote("Sign in again to save your welcome.");
+       await setDoc(doc(db, "settings/welcome"), { ...value, target });
+       setValue({ ...value, target });
+-      setLink("");
+-      setNote("Welcome settings saved.");
++      setNote(value.enabled ? "Welcome enabled for this profile." : "Welcome turned off.");
+     } catch {
+       setNote("Couldn't save. Check your account and connection.");
+     } finally {
+@@ -69,21 +55,7 @@ export function WelcomeSettings() {
+       className="my-4 space-y-3 rounded-2xl border border-border bg-surface p-4 text-sm"
+     >
+       <legend className="px-1 text-lg font-medium">Personal welcome</legend>
+-      <p>
+-        Anyone who accepts can chat free and see your contact profile. Link your
+-        personal chat account here.
+-      </p>
+-      <input
+-        className="w-full rounded-xl border border-border bg-transparent p-3"
+-        aria-label="Chat profile link"
+-        placeholder={
+-          value.target
+-            ? "Linked - paste a link to replace"
+-            : "Paste your chat profile link"
+-        }
+-        value={link}
+-        onChange={(e) => setLink(e.target.value)}
+-      />
++      <p>People who accept will see your contact profile and chat with <strong>{name}</strong> for free in Contacts. Support queries stay in Admin.</p>
+       <label className="flex gap-2">
+         <input
+           type="checkbox"
+diff --git a/src/routes/admin.tsx b/src/routes/admin.tsx
+index bc33b0a..1f55eb0 100644
+--- a/src/routes/admin.tsx
++++ b/src/routes/admin.tsx
+@@ -1,4 +1,3 @@
+-import { WelcomeSettings } from "@/components/welcome";
+ import { sentence } from "@/lib/utils";
+ import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+ import { PhotoReviewAdmin } from "@/components/admin-photo-review";
+@@ -263,7 +262,6 @@ function AdminPage() {
+         </p>
+       </section>
+ 
+-      <WelcomeSettings />
+       {/* Withdrawals (task 25) + safety / selfie / Star (tasks 27-29) */}
+       <WithdrawAdmin requests={(d?.withdrawRequests ?? []) as never[]} onNote={setNote} />
+       {d && "flagged" in d ? (
+diff --git a/src/routes/me.tsx b/src/routes/me.tsx
+index 16ab68c..7e60de4 100644
+--- a/src/routes/me.tsx
++++ b/src/routes/me.tsx
+@@ -1,3 +1,4 @@
++import { WelcomeSettings } from "@/components/welcome";
+ import { AlertSettings } from "@/components/alerts";
+ import { getStrangerNotify, setStrangerNotify } from "@/lib/stranger-world";
+ import { sentence } from "@/lib/utils";
+@@ -584,6 +585,7 @@ function Me() {
+             <LocationBox />
+             <ThemeBox />
+             <SoundBox />
++            {p.is_admin && <WelcomeSettings key={p.user_id} name={p.display_name} />}
+             <AlertSettings />
+             <StrangerNotifyBox />
+             {/* Task 66 step 2: no share link while Meet new people is OFF. */}
+@@ -601,12 +603,6 @@ function Me() {
+               </Link>
+             ) : null}
+ 
+-            {p.is_admin ? (
+-              <p className="mt-3 text-xs text-gold">
+-                Admin: chat, video, gifts, and unlocks are free. Users messaging you are not charged for admin
+-                threads (wire free-with-admin flag when you add live peers).
+-              </p>
+-            ) : null}
+ 
+             {msg ? <p className="mt-2 text-sm text-muted">{msg}</p> : null}
+ 
+-- 
+2.53.0.windows.2
+
+
+From f14cc9f0b24ae19301af279c3ab3c63a57a79dbb Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 22:56:26 +0530
+Subject: [PATCH 3/7] Record You screen change, rules tests and Redmi update
+
+---
+ chatgpt_changes.md | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+index 586b762..911c546 100644
+--- a/chatgpt_changes.md
++++ b/chatgpt_changes.md
+@@ -24,8 +24,12 @@ Under **You > Personal welcome**, select Save welcome to use the signed-in chat
+ 
+ New friend requests alert the recipient. Acceptance alerts the requester. When a member accepts Indrjeet's welcome, the linked chat account gets the new-friend alert. Messages between accepted contacts can also generate alerts. Background notifications omit names and message text. The separate stranger notification settings remain in place.
+ 
+-## Release status
++## Follow-up on 17 December 2026
+ 
+-These are source changes. The welcome requires updated Firestore rules and a linked profile. Background alerts require the Android Firebase configuration, deployed Firebase functions, and an updated Android app. The web build, TypeScript check, four recipient-routing tests, and all 98 local Firestore rules tests passed. The rules suite includes six new checks for this feature. The emulator used the updated firestore.rules file and did not modify the live project. End-to-end push delivery has not been verified on a phone.
++Moved Personal welcome from Admin to You. The You button opens the current profile under the same sign-in. Only the owner sees this setting. Save welcome uses that profile automatically, so no share link or Find friends activation is required. Admin remains the place for support queries.
+ 
+-See [setup and verification](docs/welcome-alerts.md) for release steps. Automatic 3D welcome cards are outside this change.
++The updated Firestore rule requires the admin claim and a target matching the signed-in user. The owner reported publishing the updated rules. The earlier full suite passed 98 tests. After this change, all six welcome and device tests and all five standard contact tests passed in the emulator. TypeScript and the production web build passed.
++
++The signed debug APK was checked for the updated screen and installed over version 20 on the Redmi Note 8 Pro at 22:56. Android confirmed successful installation. This test build used cached Firebase Installations 18.0.0 and coroutines-play-services 1.7.3. The live two-account welcome flow still needs verification.
++
++The project stays on Spark. Background alert delivery requires a free sender and remains unverified. No paid services were enabled. See [setup and verification](docs/welcome-alerts.md).
+-- 
+2.53.0.windows.2
+
+
+From 817b5b5cdef716c2ab1ff31a5d5515c06f32d445 Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:21:41 +0530
+Subject: [PATCH 4/7] Connect friend events to a standalone Cloudflare
+ notification Worker and retry device registration
+
+---
+ chatgpt_changes.md             |  4 ++
+ notification-worker/auth.ts    | 39 +++++++++++++++++++
+ notification-worker/entry.js   |  1 +
+ notification-worker/env.ts     | 32 ++++++++++++++++
+ notification-worker/google.ts  | 37 ++++++++++++++++++
+ notification-worker/index.js   | 68 ++++++++++++++++++++++++++++++++++
+ notification-worker/worker.mjs |  1 +
+ src/components/alerts.tsx      | 27 +++++++++++---
+ src/components/welcome.tsx     |  2 +
+ src/lib/chat-remote.ts         |  2 +
+ src/lib/contacts-remote.ts     |  3 ++
+ src/lib/notify.ts              | 15 ++++++++
+ 12 files changed, 226 insertions(+), 5 deletions(-)
+ create mode 100644 notification-worker/auth.ts
+ create mode 100644 notification-worker/entry.js
+ create mode 100644 notification-worker/env.ts
+ create mode 100644 notification-worker/google.ts
+ create mode 100644 notification-worker/index.js
+ create mode 100644 notification-worker/worker.mjs
+ create mode 100644 src/lib/notify.ts
+
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+index 911c546..2f3ae03 100644
+--- a/chatgpt_changes.md
++++ b/chatgpt_changes.md
+@@ -33,3 +33,7 @@ The updated Firestore rule requires the admin claim and a target matching the si
+ The signed debug APK was checked for the updated screen and installed over version 20 on the Redmi Note 8 Pro at 22:56. Android confirmed successful installation. This test build used cached Firebase Installations 18.0.0 and coroutines-play-services 1.7.3. The live two-account welcome flow still needs verification.
+ 
+ The project stays on Spark. Background alert delivery requires a free sender and remains unverified. No paid services were enabled. See [setup and verification](docs/welcome-alerts.md).
++
++## Free notification Worker
++
++The Cloudflare dashboard entry is notification-worker/worker.mjs. Replace the Hello World script in radiusmeet-notifications and deploy with FIREBASE_SA_JSON set as a production secret. No Firebase Functions deployment is needed. The app source now requests notification delivery after a confirmed request, acceptance, welcome connection or contact message. Always saves a pending preference and retries failed registration. Rebuild the app before testing. Local routing checks are separate from live delivery. The Worker uses best-effort in-memory throttling and duplicate suppression. No live deployment or phone delivery was verified for this update.
+diff --git a/notification-worker/auth.ts b/notification-worker/auth.ts
+new file mode 100644
+index 0000000..a0ea9e6
+--- /dev/null
++++ b/notification-worker/auth.ts
+@@ -0,0 +1,39 @@
++/** Firebase ID token check (Google's public keys, jose). */
++import { createLocalJWKSet, createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
++import { ApiError, isEmulator, type Env } from "./env.ts";
++
++const GOOGLE_JWKS = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
++let remote: JWTVerifyGetKey | null = null;
++
++export type Caller = { uid: string; email: string; emailVerified: boolean; admin: boolean };
++
++function keySet(env: Env): JWTVerifyGetKey {
++  // Test keys only ever work against the emulator (never against real data).
++  if (env.TEST_JWKS && isEmulator(env)) return createLocalJWKSet(JSON.parse(env.TEST_JWKS));
++  remote ??= createRemoteJWKSet(new URL(GOOGLE_JWKS), { cacheMaxAge: 6 * 60 * 60 * 1000 });
++  return remote;
++}
++
++export async function verifyIdToken(env: Env, authHeader: string | null): Promise<Caller> {
++  const m = /^Bearer\s+(.+)$/i.exec(authHeader ?? "");
++  if (!m) throw new ApiError("unauthenticated", "Sign in first.", 401);
++  try {
++    const { payload } = await jwtVerify(m[1]!, keySet(env), {
++      issuer: `https://securetoken.google.com/${env.FIREBASE_PROJECT_ID}`,
++      audience: env.FIREBASE_PROJECT_ID,
++      algorithms: ["RS256"],
++      clockTolerance: 30,
++    });
++    const uid = typeof payload.sub === "string" ? payload.sub : "";
++    if (!uid || uid.length > 128) throw new Error("no sub");
++    if (typeof payload.auth_time === "number" && payload.auth_time > Date.now() / 1000 + 30) throw new Error("auth_time");
++    return {
++      uid,
++      email: typeof payload.email === "string" ? payload.email : "",
++      emailVerified: payload.email_verified === true,
++      admin: payload.admin === true,
++    };
++  } catch {
++    throw new ApiError("unauthenticated", "Invalid or expired sign-in. Sign in again.", 401);
++  }
++}
+diff --git a/notification-worker/entry.js b/notification-worker/entry.js
+new file mode 100644
+index 0000000..56175a7
+--- /dev/null
++++ b/notification-worker/entry.js
+@@ -0,0 +1 @@
++export { default } from "./index.js";
+diff --git a/notification-worker/env.ts b/notification-worker/env.ts
+new file mode 100644
+index 0000000..0b7e28d
+--- /dev/null
++++ b/notification-worker/env.ts
+@@ -0,0 +1,32 @@
++/** Worker bindings. Secrets are set with `wrangler secret put` and never live in the repo. */
++export type Env = {
++  /** Firebase project id (var). */
++  FIREBASE_PROJECT_ID: string;
++  /** Secret: the Firebase service-account JSON key (Firestore + Identity Toolkit access). */
++  FIREBASE_SA_JSON?: string;
++  /** Secret: the Google Play service-account JSON key (task B4). Falls back to FIREBASE_SA_JSON. */
++  PLAY_SA_JSON?: string;
++  /** "on" = verify every purchase with Google Play. Anything else = trusted fallback (see play.ts). */
++  PLAY_VERIFY?: string;
++  PLAY_PACKAGE_NAME?: string;
++  /** Tests only: a mock Play API base URL. Honoured only together with FIRESTORE_EMULATOR_HOST. */
++  PLAY_API_BASE?: string;
++  /** Tests only: "host:port" of the Firestore emulator (no service account needed). */
++  FIRESTORE_EMULATOR_HOST?: string;
++  /** Tests only: a JWKS JSON used to check test ID tokens. Honoured only with the emulator. */
++  TEST_JWKS?: string;
++  /** Optional Cloudflare rate limiting binding (free plan). In-memory limits are used as well. */
++  RATE_LIMITER?: { limit(o: { key: string }): Promise<{ success: boolean }> };
++};
++
++export class ApiError extends Error {
++  status: string;
++  http: number;
++  constructor(status: string, message: string, http = 400) {
++    super(message);
++    this.status = status;
++    this.http = http;
++  }
++}
++
++export const isEmulator = (env: Env) => Boolean(env.FIRESTORE_EMULATOR_HOST);
+diff --git a/notification-worker/google.ts b/notification-worker/google.ts
+new file mode 100644
+index 0000000..3ac8d3c
+--- /dev/null
++++ b/notification-worker/google.ts
+@@ -0,0 +1,37 @@
++/** Google OAuth access tokens from a service-account key (JWT bearer grant, RS256 via jose). */
++import { SignJWT, importPKCS8 } from "jose";
++
++type ServiceAccount = { client_email: string; private_key: string; project_id?: string };
++const cache = new Map<string, { token: string; exp: number }>();
++
++export function parseServiceAccount(json: string | undefined): ServiceAccount {
++  if (!json) throw new Error("Service account key missing (wrangler secret put FIREBASE_SA_JSON)");
++  const sa = JSON.parse(json) as ServiceAccount;
++  if (!sa.client_email || !sa.private_key) throw new Error("Service account key is not valid JSON key");
++  return sa;
++}
++
++export async function accessToken(saJson: string | undefined, scope: string): Promise<string> {
++  const sa = parseServiceAccount(saJson);
++  const key = `${sa.client_email}|${scope}`;
++  const hit = cache.get(key);
++  const now = Math.floor(Date.now() / 1000);
++  if (hit && hit.exp - 60 > now) return hit.token;
++  const pk = await importPKCS8(sa.private_key, "RS256");
++  const assertion = await new SignJWT({ scope })
++    .setProtectedHeader({ alg: "RS256", typ: "JWT" })
++    .setIssuer(sa.client_email)
++    .setAudience("https://oauth2.googleapis.com/token")
++    .setIssuedAt(now)
++    .setExpirationTime(now + 3600)
++    .sign(pk);
++  const res = await fetch("https://oauth2.googleapis.com/token", {
++    method: "POST",
++    headers: { "content-type": "application/x-www-form-urlencoded" },
++    body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
++  });
++  if (!res.ok) throw new Error(`OAuth token failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
++  const j = (await res.json()) as { access_token: string; expires_in: number };
++  cache.set(key, { token: j.access_token, exp: now + (j.expires_in || 3600) });
++  return j.access_token;
++}
+diff --git a/notification-worker/index.js b/notification-worker/index.js
+new file mode 100644
+index 0000000..d7b0d38
+--- /dev/null
++++ b/notification-worker/index.js
+@@ -0,0 +1,68 @@
++import {verifyIdToken} from "./auth.ts";
++import {accessToken} from "./google.ts";
++
++const project = "radiusmeet";
++const root = "https://firestore.googleapis.com/v1/projects/"+project+"/databases/(default)/documents/";
++const cors = {"Access-Control-Allow-Origin":"*", "Access-Control-Allow-Headers":"authorization,content-type","Access-Control-Allow-Methods":"POST,OPTIONS"};
++const reply = status => new Response(null,{status,headers:cors});
++const recent = new Map();
++const limits = new Map();
++const valid = id => typeof id === "string" && /^[a-zA-Z0-9_-]{1,260}$/.test(id);
++export function destination(uid, link, message) {
++  const from = link?.from?.stringValue, to = link?.to?.stringValue;
++  if (!valid(from) || !valid(to) || ![from,to].includes(uid) || from===to) return;
++  const state = link.status?.stringValue;
++  if (message) return state==="accepted" && message.senderUid?.stringValue===uid ? [uid===to?from:to,"message"] : undefined;
++  if (state==="pending" && uid===from) return [to,"request"];
++  if (state!=="accepted") return;
++  const direct = link.via?.stringValue==="welcome";
++  if (uid===(direct?from:to)) return [direct?to:from,"accepted"];
++}
++
++async function handle(req,env) {
++  if(req.method==="OPTIONS") return reply(204);
++  if(req.method!=="POST" || new URL(req.url).pathname!=="/notify") return reply(404);
++  if(Number(req.headers.get("content-length"))>2048) return reply(413);
++  const {pair,message}=await req.json().catch(()=>({})) || {};
++  if(!valid(pair) || (message!==undefined && !valid(message))) return reply(400);
++  const user=await verifyIdToken({FIREBASE_PROJECT_ID:project},req.headers.get("authorization")).catch(()=>null);
++  if(!user || !valid(user.uid)) return reply(401);
++  const uid=user.uid, now=Date.now();
++  for(const map of [recent,limits]) for(const [key,item] of map) if(item.until<now) map.delete(key);
++  const bucket=limits.get(uid)||{count:0,until:now+60000};
++  limits.set(uid,bucket);
++  if(++bucket.count>40) return reply(429);
++  const event=pair+"/"+(message||"contact")+"/"+uid;
++  if(recent.has(event)) return reply(204);
++  const secret=env.FIREBASE_SA_JSON;
++  if(JSON.parse(secret).client_email!=="radiusmeet-notifications@radiusmeet.iam.gserviceaccount.com") return reply(503);
++  const auth=await accessToken(secret,"https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging");
++  const headers={Authorization:"Bearer "+auth,"Content-Type":"application/json"};
++  async function read(path){
++    const res=await fetch(root+path,{headers,redirect:"error"});
++    if(res.status===404) return null;
++    if(!res.ok) throw Error("Firestore");
++    return res.json();
++  }
++  const link=await read("contactLinks/"+pair);
++  if(!link) return reply(204);
++  const record=message?await read("conversations/"+pair+"/messages/"+message):link;
++  if(!record || !(Math.abs(now-Date.parse(record.updateTime))<120000)) return reply(204);
++  const target=destination(uid,link.fields,message?record.fields:null);
++  if(!target || pair!==[uid,target[0]].sort().join("_")) return reply(204);
++  const [receiver,kind]=target;
++  const [a,b,profile]=await Promise.all([read("blocks/"+uid+"/blocked/"+receiver),read("blocks/"+receiver+"/blocked/"+uid),read("profiles/"+uid+"?mask.fieldPaths=banned")]);
++  if(a||b||!profile||profile.fields?.banned?.booleanValue) return reply(204);
++  const devices=await read("pushDevices/"+receiver+"/tokens?pageSize=10&orderBy=updated%20desc");
++  if(recent.has(event)) return reply(204);
++  recent.set(event,{until:now+120000});
++  for(const device of devices?.documents||[]){
++    const token=device.fields?.token?.stringValue;
++    if(!token) continue;
++    const result=await fetch("https://fcm.googleapis.com/v1/projects/"+project+"/messages:send",{method:"POST",headers,body:JSON.stringify({message:{token,android:{priority:"HIGH",ttl:"3600s"},data:{uid:receiver,kind,event:record.updateTime+":"+kind}}})});
++    if(!result.ok) console.warn("FCM delivery failed",result.status);
++    await result.body?.cancel();
++  }
++  return reply(204);
++}
++export default { fetch(req,env){return handle(req,env).catch(()=>reply(503))} };
+diff --git a/notification-worker/worker.mjs b/notification-worker/worker.mjs
+new file mode 100644
+index 0000000..213247f
+--- /dev/null
++++ b/notification-worker/worker.mjs
+@@ -0,0 +1 @@
++const e=new TextEncoder,t=new TextDecoder,n=new TextDecoder(`utf-8`,{fatal:!0});function r(...e){let t=e.reduce((e,{length:t})=>e+t,0),n=new Uint8Array(t),r=0;for(let t of e)n.set(t,r),r+=t.length;return n}function i(e){let t=new Uint8Array(e.length);for(let n=0;n<e.length;n++){let r=e.charCodeAt(n);if(r>127)throw TypeError(`non-ASCII string encountered in encode()`);t[n]=r}return t}const a=(e,t=`algorithm.name`)=>TypeError(`CryptoKey does not support this operation, its ${t} must be ${e}`);function o(e,t){if(t&&!e.usages.includes(t))throw TypeError(`CryptoKey does not support this operation, its usages must include ${t}.`)}function s(e,t){let{modulusLength:n}=t.algorithm;if(typeof n!=`number`||n<2048)throw TypeError(`${e} requires key modulusLength to be 2048 bits or larger`)}function c(e,t,n){let r=e.algorithm;if(r.name!==t.name)throw a(t.name);if(t.hash&&r.hash?.name!==t.hash)throw a(t.hash,`algorithm.hash`);if(t.namedCurve&&r.namedCurve!==t.namedCurve)throw a(t.namedCurve,`algorithm.namedCurve`);if(t.length!==void 0&&r.length!==t.length)throw a(t.length,`algorithm.length`);o(e,n)}function l(e,t,...n){if(n.length>2){let t=n.pop();e+=`one of type ${n.join(`, `)}, or ${t}.`}else n.length===2?e+=`one of type ${n[0]} or ${n[1]}.`:e+=`of type ${n[0]}.`;return t==null?e+=` Received ${t}`:typeof t==`function`&&t.name?e+=` Received function ${t.name}`:typeof t==`object`&&t&&t.constructor?.name&&(e+=` Received an instance of ${t.constructor.name}`),e}const u=(e,t,...n)=>l(`Key for the ${e} algorithm must be `,t,...n);var d=class extends Error{static code=`ERR_JOSE_GENERIC`;code=`ERR_JOSE_GENERIC`;constructor(e,t){super(e,t),this.name=this.constructor.name,Error.captureStackTrace?.(this,this.constructor)}},f=class extends d{static code=`ERR_JWT_CLAIM_VALIDATION_FAILED`;code=`ERR_JWT_CLAIM_VALIDATION_FAILED`;claim;reason;payload;constructor(e,t,n=`unspecified`,r=`unspecified`){super(e,{cause:{claim:n,reason:r,payload:t}}),this.claim=n,this.reason=r,this.payload=t}},p=class extends d{static code=`ERR_JWT_EXPIRED`;code=`ERR_JWT_EXPIRED`;claim;reason;payload;constructor(e,t,n=`unspecified`,r=`unspecified`){super(e,{cause:{claim:n,reason:r,payload:t}}),this.claim=n,this.reason=r,this.payload=t}},m=class extends d{static code=`ERR_JOSE_ALG_NOT_ALLOWED`;code=`ERR_JOSE_ALG_NOT_ALLOWED`},h=class extends d{static code=`ERR_JOSE_NOT_SUPPORTED`;code=`ERR_JOSE_NOT_SUPPORTED`},g=class extends d{static code=`ERR_JWS_INVALID`;code=`ERR_JWS_INVALID`},_=class extends d{static code=`ERR_JWT_INVALID`;code=`ERR_JWT_INVALID`},v=class extends d{static code=`ERR_JWKS_INVALID`;code=`ERR_JWKS_INVALID`},y=class extends d{static code=`ERR_JWKS_NO_MATCHING_KEY`;code=`ERR_JWKS_NO_MATCHING_KEY`;constructor(e=`no applicable key found in the JSON Web Key Set`,t){super(e,t)}},b=class extends d{[Symbol.asyncIterator]=async function*(){};static code=`ERR_JWKS_MULTIPLE_MATCHING_KEYS`;code=`ERR_JWKS_MULTIPLE_MATCHING_KEYS`;constructor(e=`multiple matching keys found in the JSON Web Key Set`,t){super(e,t)}},x=class extends d{static code=`ERR_JWKS_TIMEOUT`;code=`ERR_JWKS_TIMEOUT`;constructor(e=`request timed out`,t){super(e,t)}},ee=class extends d{static code=`ERR_JWS_SIGNATURE_VERIFICATION_FAILED`;code=`ERR_JWS_SIGNATURE_VERIFICATION_FAILED`;constructor(e=`signature verification failed`,t){super(e,t)}};const te=e=>{if(e?.[Symbol.toStringTag]===`CryptoKey`)return!0;try{return e instanceof CryptoKey}catch{return!1}},ne=e=>e?.[Symbol.toStringTag]===`KeyObject`,re=e=>te(e)||ne(e);function ie(e){if(Uint8Array.prototype.toBase64)return e.toBase64();let t=32768,n=[];for(let r=0;r<e.length;r+=t)n.push(String.fromCharCode.apply(null,e.subarray(r,r+t)));return btoa(n.join(``))}function ae(e){if(Uint8Array.fromBase64)return Uint8Array.fromBase64(e);let t=atob(e),n=new Uint8Array(t.length);for(let e=0;e<t.length;e++)n[e]=t.charCodeAt(e);return n}const S=`The input to be decoded is not correctly encoded.`;function oe(e){if(Uint8Array.fromBase64)try{return Uint8Array.fromBase64(typeof e==`string`?e:t.decode(e),{alphabet:`base64url`})}catch(e){throw TypeError(S,{cause:e})}let n=e;if(n instanceof Uint8Array&&(n=t.decode(n)),n.includes(`+`)||n.includes(`/`))throw TypeError(S);n=n.replace(/-/g,`+`).replace(/_/g,`/`);try{return ae(n)}catch{throw TypeError(S)}}function se(t){let n=t;return typeof n==`string`&&(n=e.encode(n)),Uint8Array.prototype.toBase64?n.toBase64({alphabet:`base64url`,omitPadding:!0}):ie(n).replace(/=/g,``).replace(/\+/g,`-`).replace(/\//g,`_`)}function C(e){if(typeof e!=`object`||!e||Object.prototype.toString.call(e)!==`[object Object]`)return!1;let t=Object.getPrototypeOf(e);if(t===null)return!0;let n=t;for(;Object.getPrototypeOf(n)!==null;)n=Object.getPrototypeOf(n);return t===n}function ce(...e){let t=new Set;for(let n of e)if(n)for(let e of Object.keys(n)){if(t.has(e))return!1;t.add(e)}return!0}const le=e=>C(e)&&typeof e.kty==`string`,ue=e=>e.kty!==`oct`&&(e.kty===`AKP`&&typeof e.priv==`string`||typeof e.d==`string`),de=e=>e.kty!==`oct`&&e.d===void 0&&e.priv===void 0,fe=e=>e.kty===`oct`&&typeof e.k==`string`;function pe(e,t){if(e)throw TypeError(`${t} can only be called once`)}function me(e,t,n){try{return oe(e)}catch{throw new n(`Failed to base64url decode the ${t}`)}}function he(e,t,n){try{return i(e)}catch{throw new n(`The ${t} is not a valid base64url string`)}}function ge(e,t,r){let i;try{i=JSON.parse(n.decode(oe(e)))}catch{throw new t(r)}if(!C(i))throw new t(r);return i}async function _e(e,t){if(t.kty===`RSA`&&`oth`in t&&t.oth!==void 0)throw new h(`RSA JWK "oth" (Other Primes Info) Parameter value is not supported`);if(!e.kty.includes(t.kty))throw new h(`Invalid or unsupported JWK "alg" (Algorithm) Parameter value`);let n=e.resolve?.({kty:t.kty,crv:t.crv})??e.subtle,r=!!(t.d||t.priv),i={...t};return i.kty!==`AKP`&&delete i.alg,delete i.use,crypto.subtle.importKey(`jwk`,i,n,t.ext??!r,t.key_ops??e.usages[+!!r])}const w=e=>e[Symbol.toStringTag],ve=(e,t,n)=>{let{alg:r}=e;if(t.use!==void 0){let e=n===`sign`||n===`verify`?`sig`:`enc`;if(t.use!==e)throw TypeError(`Invalid key for this operation, its "use" must be "${e}" when present`)}if(t.alg!==void 0&&t.alg!==r)throw TypeError(`Invalid key for this operation, its "alg" must be "${r}" when present`);if(Array.isArray(t.key_ops)){let r=n===`encrypt`||n===`decrypt`?e.ops?.[n===`encrypt`?0:1]:n;if(r&&!t.key_ops.includes(r))throw TypeError(`Invalid key for this operation, its "key_ops" must include "${r}" when present`)}};function ye(e,t,n){let{alg:r,secret:i}=e,a=n===`decrypt`||n===`sign`;if(i&&t instanceof Uint8Array)return[be,t];if(le(t)){if(i?!fe(t):!(a?ue(t):de(t)))throw TypeError(i?`JSON Web Key for symmetric algorithms must have JWK "kty" (Key Type) equal to "oct" and the JWK "k" (Key Value) present`:`JSON Web Key for this operation must be a ${a?`private`:`public`} JWK`);return ve(e,t,n),[Ce,t]}if(!re(t))throw TypeError(i?u(r,t,`CryptoKey`,`KeyObject`,`JSON Web Key`,`Uint8Array`):u(r,t,`CryptoKey`,`KeyObject`,`JSON Web Key`));if(i){if(t.type!==`secret`)throw TypeError(`${w(t)} instances for symmetric algorithms must be of type "secret"`)}else{if(t.type===`secret`)throw TypeError(`${w(t)} instances for asymmetric algorithms must not be of type "secret"`);let e=a?`private`:`public`;if((t.type===`public`||t.type===`private`)&&t.type!==e){let r=n===`sign`?`signing`:n===`verify`?`verifying`:`${n.slice(0,-1)}tion`;throw TypeError(`${w(t)} instances for asymmetric algorithm ${r} must be of type "${e}"`)}}return te(t)?[xe,t]:[Se,t]}const be=0,xe=1,Se=2,Ce=3;let T;const we={__proto__:null,prime256v1:`P-256`,secp384r1:`P-384`,secp521r1:`P-521`};function E(e,t,n){T||=new WeakMap;let r=T.get(e);return n&&(r?r[t]=n:T.set(e,{__proto__:null,[t]:n})),n??r?.[t]}const Te=async(e,t,n)=>E(e,n.alg)??E(e,n.alg,await _e(n,{...t,alg:n.alg})),Ee=(e,t)=>{let n=E(e,t.alg);if(n)return n;let r=e.type===`public`,i=t.usages[+!r],{asymmetricKeyType:a}=e,o=we[e.asymmetricKeyDetails?.namedCurve],s=t.resolve?.({crv:o,asymmetricKeyType:a})??t.subtle;return E(e,t.alg,e.toCryptoKey(s,r,i))};async function De(e,t,n){let r=ye(e,t,n);switch(r[0]){case 0:case 1:return r[1];case 3:{let t=r[1];if(t.k)return oe(t.k);if(!Object.isFrozen(t)){let{key_ops:e}=t;Array.isArray(e)&&Object.freeze(e),Object.freeze(t)}return Te(t,t,e)}case 2:{let t=r[1];return t.type===`secret`?t.export():`toCryptoKey`in t&&typeof t.toCryptoKey==`function`?Ee(t,e):Te(t,t.export({format:`jwk`}),e)}}}function D(e){let t={__proto__:null};for(let n in e)t[n]={...e[n],alg:n};return t}const Oe=[[`encrypt`,`wrapKey`],[`decrypt`,`unwrapKey`]],ke=[[],[`deriveBits`]],O=[[],[]];function k(e){return{kty:[`RSA`],subtle:{name:`RSA-OAEP`,hash:`SHA-${e}`},usages:Oe,ops:[`wrapKey`,`unwrapKey`]}}function A(){return{kty:[`EC`,`OKP`],subtle:{name:`ECDH`},resolve:({kty:e,crv:t,asymmetricKeyType:n})=>{if(t===`X25519`||n===`x25519`)return{name:`X25519`};if(e===`OKP`)throw new h(`Invalid or unsupported JWK "alg" (Algorithm) Parameter value`);return{name:`ECDH`,namedCurve:t}},usages:ke,ops:[void 0,`deriveBits`]}}function j(e,t=!1){return{kty:[`oct`],secret:!0,subtle:{name:t?`AES-GCM`:`AES-KW`,length:e},usages:O,ops:t?[`encrypt`,`decrypt`]:[`wrapKey`,`unwrapKey`]}}function M(){return{kty:[`oct`],secret:!0,subtle:{name:`PBKDF2`},usages:O,ops:[`deriveBits`,`deriveBits`]}}const Ae=D({dir:{kty:[`oct`],secret:!0,subtle:{name:`AES-GCM`},usages:O,ops:[`encrypt`,`decrypt`]},"RSA-OAEP":k(1),"RSA-OAEP-256":k(256),"RSA-OAEP-384":k(384),"RSA-OAEP-512":k(512),"ECDH-ES":A(),"ECDH-ES+A128KW":A(),"ECDH-ES+A192KW":A(),"ECDH-ES+A256KW":A(),A128KW:j(128),A192KW:j(192),A256KW:j(256),A128GCMKW:j(128,!0),A192GCMKW:j(192,!0),A256GCMKW:j(256,!0),"PBES2-HS256+A128KW":M(),"PBES2-HS384+A192KW":M(),"PBES2-HS512+A256KW":M()}),je=[`encrypt`,`decrypt`];function N(e,t=!1){return{kty:[`oct`],secret:!0,subtle:{name:t?`AES-CBC`:`AES-GCM`,length:e},usages:O,ops:je,cekBits:e,ivBits:t?128:96,cbc:t}}D({A128GCM:N(128),A192GCM:N(192),A256GCM:N(256),"A128CBC-HS256":N(256,!0),"A192CBC-HS384":N(384,!0),"A256CBC-HS512":N(512,!0)});const Me={__proto__:null,b64:!0};function Ne(e,t){if(t!==void 0&&(!Array.isArray(t)||t.some(e=>typeof e!=`string`)))throw TypeError(`"${e}" option must be an array of strings`);if(t)return new Set(t)}function Pe(e,t){let{crit:n}=t??{};if(Array.isArray(n)&&new Set(n).size!==n.length)throw new e(`"crit" (Critical) Header Parameter MUST NOT contain duplicate values`)}function Fe(e,t,n,r,i){if(i.crit!==void 0&&r?.crit===void 0)throw new e(`"crit" (Critical) Header Parameter MUST be integrity protected`);if(!r||r.crit===void 0)return[];if(!Array.isArray(r.crit)||r.crit.length===0||r.crit.some(e=>typeof e!=`string`||e.length===0))throw new e(`"crit" (Critical) Header Parameter MUST be an array of non-empty strings when present`);let a=n===void 0?t:{__proto__:null,...n,...t};for(let t of r.crit){if(!(t in a))throw new h(`Extension Header Parameter "${t}" is not recognized`);if(!Object.hasOwn(i,t)||i[t]===void 0)throw new e(`Extension Header Parameter "${t}" is missing`);if(a[t]&&(!Object.hasOwn(r,t)||r[t]===void 0))throw new e(`Extension Header Parameter "${t}" MUST be integrity protected`)}return r.crit}async function Ie(e,t,n){return t instanceof Uint8Array?crypto.subtle.importKey(`raw`,t,e.subtle,!1,[n]):(c(t,e.subtle,n),e.minRsaBits&&s(e.alg,t),t)}async function Le(e,t,n){let r=await Ie(e,t,`sign`),i=await crypto.subtle.sign(e.signing,r,n);return new Uint8Array(i)}async function Re(e,t,n,r){let i=await Ie(e,t,`verify`);try{return await crypto.subtle.verify(e.signing,i,n,r)}catch{return!1}}const P=[[`verify`],[`sign`]];function F(e){let t={name:`HMAC`,hash:`SHA-${e}`};return{kty:[`oct`],secret:!0,subtle:t,signing:t,usages:P}}function I(e,t){let n={name:t?`RSA-PSS`:`RSASSA-PKCS1-v1_5`,hash:`SHA-${e}`};return{kty:[`RSA`],subtle:n,signing:t?{...n,saltLength:t}:n,usages:P,minRsaBits:2048}}function L(e,t){return{kty:[`EC`],crv:e,subtle:{name:`ECDSA`,namedCurve:e},signing:{name:`ECDSA`,hash:`SHA-${t}`},usages:P}}function ze(){let e={name:`Ed25519`};return{kty:[`OKP`],crv:`Ed25519`,subtle:e,signing:e,usages:P}}function R(e){let t={name:`ML-DSA-${e}`};return{kty:[`AKP`],subtle:t,signing:t,usages:P}}const z=D({HS256:F(256),HS384:F(384),HS512:F(512),RS256:I(256),RS384:I(384),RS512:I(512),PS256:I(256,32),PS384:I(384,48),PS512:I(512,64),ES256:L(`P-256`,256),ES384:L(`P-384`,384),ES512:L(`P-521`,512),EdDSA:ze(),Ed25519:ze(),"ML-DSA-44":R(44),"ML-DSA-65":R(65),"ML-DSA-87":R(87)});function Be(e){let t=typeof e==`string`?z[e]:void 0;if(!t)throw new h(`alg ${e} is not supported either by JOSE or your javascript runtime`);return t}function Ve(e){return[e&&Ne(`algorithms`,e.algorithms),e?.crit]}async function He(t,n,a){let{protected:o,header:s,payload:c}=t,l={};o&&(l=ge(o,g,`JWS Protected Header is invalid`));let u;if(s!==void 0){if(!ce(l,s))throw new g(`JWS Protected and JWS Unprotected Header Parameter names must be disjoint`);u={...l,...s}}else u=l;let d=Fe(g,Me,n[1],l,u),f=!0;if(d.includes(`b64`)&&(f=l.b64,typeof f!=`boolean`))throw new g(`The "b64" (base64url-encode payload) Header Parameter must be a boolean`);let{alg:p}=u;if(typeof p!=`string`||!p)throw new g(`JWS "alg" (Algorithm) Header Parameter missing or invalid`);if(n[0]&&!n[0].has(p))throw new m(`"alg" (Algorithm) Header Parameter value not allowed`);if(f){if(typeof c!=`string`)throw new g(`JWS Payload must be a string`)}else if(typeof c!=`string`&&!(c instanceof Uint8Array))throw new g(`JWS Payload must be a string or an Uint8Array instance`);let h=!1;typeof a==`function`&&(a=await a(l,t),h=!0);let _=Be(p),v=r(o===void 0?new Uint8Array:i(o),i(`.`),typeof c==`string`?f?n[2]??=he(c,`payload`,g):e.encode(c):c),y=me(t.signature,`signature`,g),b=await De(_,a,`verify`);if(!await Re(_,b,y,v))throw new ee;let x;return x=f?me(c,`payload`,g):typeof c==`string`?e.encode(c):c,[x,l,f,b,h]}async function Ue(e,n,r){if(e instanceof Uint8Array&&(e=t.decode(e)),typeof e!=`string`)throw new g(`Compact JWS must be a string or Uint8Array`);let{0:i,1:a,2:o,length:s}=e.split(`.`);if(s!==3)throw new g(`Invalid Compact JWS`);return He({payload:a,protected:i,signature:o},n,r)}const B=e=>Math.floor(e.getTime()/1e3),We={s:1,m:60,h:3600,d:86400,w:604800,y:31557600},Ge=/^(\+|\-)? ?(\d+|\d+\.\d+) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)(?: (ago|from now))?$/i,V=`check_failed`;function H(e){let t=Ge.exec(e);if(!t||t[4]&&t[1])throw TypeError(`Invalid time period format`);let n=parseFloat(t[2]),r=Math.round(n*We[t[3][0].toLowerCase()]);return t[1]===`-`||t[4]===`ago`?-r:r}function U(e,t){if(!Number.isFinite(t))throw TypeError(`Invalid ${e} input`);return t}function W(e,t){return typeof e==`number`?U(t,e):e instanceof Date?U(t,B(e)):B(new Date)+H(e)}const Ke=e=>e.includes(`/`)?e.toLowerCase():`application/${e.toLowerCase()}`,qe=(e,t)=>typeof e==`string`?t.includes(e):Array.isArray(e)?t.some(t=>e.includes(t)):!1;function G(e,t,n=!1){let r=e[t];if(r!==void 0||n){if(typeof r!=`number`)throw new f(`"${t}" claim must be a number`,e,t,`invalid`);return r}}function K(e,t){throw new f(`unexpected "${t}" claim value`,e,t,V)}function Je(e,t,r={}){let i;try{i=JSON.parse(n.decode(t))}catch{}if(!C(i))throw new _(`JWT Claims Set must be a top-level JSON object`);let{typ:a}=r;if(a&&(typeof e.typ!=`string`||Ke(e.typ)!==Ke(a)))throw new f(`unexpected "typ" JWT header value`,i,`typ`,V);let{requiredClaims:o=[],issuer:s,subject:c,audience:l,maxTokenAge:u}=r,d=[...o];u!==void 0&&d.push(`iat`),l!==void 0&&d.push(`aud`),c!==void 0&&d.push(`sub`),s!==void 0&&d.push(`iss`);for(let e of new Set(d.reverse()))if(!Object.hasOwn(i,e))throw new f(`missing required "${e}" claim`,i,e,`missing`);s!==void 0&&!(Array.isArray(s)?s:[s]).includes(i.iss)&&K(i,`iss`),c!==void 0&&i.sub!==c&&K(i,`sub`),l!==void 0&&!qe(i.aud,typeof l==`string`?[l]:l)&&K(i,`aud`);let{clockTolerance:m}=r,h=0;if(typeof m==`string`)h=H(m);else if(m!==void 0){if(typeof m!=`number`)throw TypeError(`Invalid clockTolerance option type`);h=m}U(`clockTolerance option`,h);let{currentDate:g}=r,v=U(`currentDate option`,B(g||new Date)),y=G(i,`iat`,u!==void 0),b=G(i,`nbf`);if(b!==void 0&&b>v+h)throw new f(`"nbf" claim timestamp check failed`,i,`nbf`,V);let x=G(i,`exp`);if(x!==void 0&&x<=v-h)throw new p(`"exp" claim timestamp check failed`,i,`exp`,V);if(u!==void 0){let e=v-y,t=typeof u==`number`?u:H(u);if(e-h>t)throw new p(`"iat" claim timestamp check failed (too far in the past)`,i,`iat`,V);if(e<0-h)throw new f(`"iat" claim timestamp check failed (it should be in the past)`,i,`iat`,V)}return i}var Ye=class{#e;constructor(e){if(!C(e))throw TypeError(`JWT Claims Set MUST be an object`);this.#e=structuredClone(e)}data(){return e.encode(JSON.stringify(this.#e))}get iss(){return this.#e.iss}set iss(e){this.#e.iss=e}get sub(){return this.#e.sub}set sub(e){this.#e.sub=e}get aud(){return this.#e.aud}set aud(e){this.#e.aud=e}set jti(e){this.#e.jti=e}set nbf(e){this.#e.nbf=W(e,`setNotBefore`)}set exp(e){this.#e.exp=W(e,`setExpirationTime`)}set iat(e){e===void 0?this.#e.iat=B(new Date):typeof e==`string`?this.#e.iat=U(`setIssuedAt`,B(new Date)+H(e)):this.#e.iat=W(e,`setIssuedAt`)}};async function Xe(e,t,n){let r=await Ue(e,Ve(n),t);if(!r[2])throw new _(`JWTs MUST NOT use unencoded payload`);let i={payload:Je(r[1],r[0],n),protectedHeader:r[1]};return typeof t==`function`?{...i,key:r[3]}:i}function Ze(e){return e?.b64===!1&&Array.isArray(e.crit)&&e.crit.includes(`b64`)}async function Qe(e,t){let{protectedHeader:n,unprotectedHeader:a}=e;if(!n&&!a)throw new g(`either setProtectedHeader or setUnprotectedHeader must be called before #sign()`);if(!ce(n,a))throw new g(`JWS Protected and JWS Unprotected Header Parameter names must be disjoint`);let o={...n,...a};Pe(g,n);let s=Fe(g,Me,e.crit,n,o),c=!0;if(s.includes(`b64`)&&(c=n.b64,typeof c!=`boolean`))throw new g(`The "b64" (base64url-encode payload) Header Parameter must be a boolean`);let{alg:l}=o;if(typeof l!=`string`||!l)throw new g(`JWS "alg" (Algorithm) Header Parameter missing or invalid`);let u=Be(l),d,f;if(c){let t=e.encoded??=[];t[0]??=se(e.payload),t[1]??=i(t[0]),d=t[0],f=t[1]}else f=e.payload,d=``;let p,m;n?(p=se(JSON.stringify(n)),m=i(p)):(p=``,m=new Uint8Array);let h=r(m,i(`.`),f),_={signature:se(await Le(u,await De(u,t,`sign`),h)),payload:d};return n&&(_.protected=p),a&&(_.header=a),_}var $e=class{#e;#t;#n;constructor(e){if(!(e instanceof Uint8Array))throw TypeError(`payload must be an instance of Uint8Array`);this.#e=e}setProtectedHeader(e){return pe(this.#t,`setProtectedHeader`),this.#t=e,this}setUnprotectedHeader(e){return pe(this.#n,`setUnprotectedHeader`),this.#n=e,this}async sign(e,t){return Qe({payload:this.#e,protectedHeader:this.#t,unprotectedHeader:this.#n,crit:t?.crit},e)}},et=class{#e;#t;constructor(e){this.#e=new $e(e)}setProtectedHeader(e){return this.#e.setProtectedHeader(e),this.#t=e,this}async sign(e,t){if(Ze(this.#t))throw TypeError(`use the flattened module for creating JWS with b64: false`);let n=await this.#e.sign(e,t);return`${n.protected}.${n.payload}.${n.signature}`}},tt=class{#e;#t;constructor(e={}){this.#t=new Ye(e)}setIssuer(e){return this.#t.iss=e,this}setSubject(e){return this.#t.sub=e,this}setAudience(e){return this.#t.aud=e,this}setJti(e){return this.#t.jti=e,this}setNotBefore(e){return this.#t.nbf=e,this}setExpirationTime(e){return this.#t.exp=e,this}setIssuedAt(e){return this.#t.iat=e,this}setProtectedHeader(e){return this.#e=e,this}async sign(e,t){let n=new et(this.#t.data());if(n.setProtectedHeader(this.#e),Ze(this.#e))throw new _(`JWTs MUST NOT use unencoded payload`);return n.sign(e,t)}};const nt=`"alg" (Algorithm)`;function rt(e=`JWK "alg" (Algorithm) Parameter`){throw new h(`Invalid or unsupported ${e} value`)}function it(e,t){return(typeof e==`string`?z[e]??Ae[e]:void 0)??rt(t)}const q=(e,t)=>{if(e.byteLength!==t.length)return!1;for(let n=0;n<e.byteLength;n++)if(e[n]!==t[n])return!1;return!0},at=e=>({data:e,pos:0}),J=e=>{let t=e.data[e.pos++];if(t===void 0)throw Error(`Unexpected end of ASN.1 input`);return t},Y=e=>{let t=J(e);if(t&128){let n=t&127,r=0;for(let t=0;t<n;t++)r=r<<8|J(e);return r}return t},X=(e,t,n)=>{if(J(e)!==t)throw Error(n)},ot=(e,t)=>{if(t<0||e.pos+t>e.data.length)throw Error(`Unexpected end of ASN.1 input`);let n=e.data.subarray(e.pos,e.pos+t);return e.pos+=t,n},st=e=>{X(e,6,`Expected algorithm OID`);let t=Y(e);return ot(e,t)};function ct(e,t){if(X(e,48,`Invalid ${t===`spki`?`SPKI`:`PKCS#8`} structure`),Y(e),t===`pkcs8`){X(e,2,`Expected version field`);let t=Y(e);e.pos+=t}X(e,48,`Expected algorithm identifier`),Y(e)}const lt=e=>{let t=st(e);if(q(t,[43,101,110]))return`X25519`;if(!q(t,[42,134,72,206,61,2,1]))throw Error(`Unsupported key algorithm`);X(e,6,`Expected curve OID`);let n=Y(e),r=ot(e,n);if(q(r,[42,134,72,206,61,3,1,7]))return`P-256`;if(q(r,[43,129,4,0,34]))return`P-384`;if(q(r,[43,129,4,0,35]))return`P-521`;throw Error(`Unsupported named curve`)},ut=async(e,t,n,r)=>{let i=it(n,nt);i.secret&&rt(nt);let a=e===`spki`,o;if(i.resolve)try{let n=at(t);ct(n,e),o=i.resolve({crv:lt(n)})}catch{throw new h(`Invalid or unsupported key format`)}else o=i.subtle;return crypto.subtle.importKey(e,t,o,r?.extractable??a,i.usages[+!a])},dt=(e,t)=>ae(e.replace(t,``)),ft=(e,t,n)=>{let r=dt(e,/(?:-----(?:BEGIN|END) PRIVATE KEY-----|\s)/g);return ut(`pkcs8`,r,t,n)};function pt(e){let t=typeof e==`string`?z[e]:void 0;if(!t||t.secret)throw new h(`Unsupported "alg" value for a JSON Web Key Set`);return t}function mt(e){if(!e||typeof e!=`object`)return!1;let{keys:t}=e;return Array.isArray(t)&&t.every(C)}var ht=class{#e;#t=new WeakMap;constructor(e){if(!mt(e))throw new v(`JSON Web Key Set malformed`);this.#e=structuredClone(e)}jwks(){return this.#e}async getKey(e,t){let{alg:n,kid:r}={...e,...t?.header},i=pt(n),a=this.#e.keys.filter(e=>i.kty.includes(e.kty)&&(typeof r!=`string`||r===e.kid)&&(typeof e.alg!=`string`&&e.kty!==`AKP`||n===e.alg)&&(typeof e.use!=`string`||e.use===`sig`)&&(!Array.isArray(e.key_ops)||e.key_ops.includes(`verify`))&&(!i.crv||e.crv===i.crv)),{0:o,length:s}=a;if(s===0)throw new y;if(s!==1){let e=new b,t=this.#t;throw e[Symbol.asyncIterator]=async function*(){for(let e of a)try{yield await gt(t,e,i)}catch{}},e}return gt(this.#t,o,i)}};async function gt(e,t,n){let r=e.get(t)||e.set(t,{__proto__:null}).get(t);if(r[n.alg]===void 0){let e=await _e(n,{...t,alg:n.alg,ext:!0});if(e.type!==`public`)throw new v(`JSON Web Key Set members must be public keys`);r[n.alg]=e}return r[n.alg]}function _t(e){let t=new ht(e),n=async(e,n)=>t.getKey(e,n);return Object.defineProperty(n,"jwks",{value:()=>structuredClone(t.jwks())}),n}function vt(){return typeof WebSocketPair<`u`||typeof navigator<`u`&&navigator.userAgent===`Cloudflare-Workers`||typeof EdgeRuntime<`u`&&EdgeRuntime===`vercel`}let yt;(typeof navigator>`u`||!navigator.userAgent?.startsWith?.(`Mozilla/5.0 `))&&(yt=`jose/v6.2.9`);const bt=Symbol();async function xt(e,t,n,r=fetch){let i=await r(e,{method:`GET`,signal:n,redirect:`manual`,headers:t}).catch(e=>{throw e.name===`TimeoutError`?new x:e});if(i.status!==200)throw new d(`Expected 200 OK from the JSON Web Key Set HTTP response`);try{return await i.json()}catch{throw new d(`Failed to parse the JSON Web Key Set HTTP response as JSON`)}}const St=Symbol();function Ct(e,t){return!(typeof e!=`object`||!e||!(`uat`in e)||typeof e.uat!=`number`||Date.now()-e.uat>=t||!(`jwks`in e)||!C(e.jwks)||!Array.isArray(e.jwks.keys)||!Array.prototype.every.call(e.jwks.keys,C))}var wt=class{#e;#t;#n;#r;#i;#a;#o;#s;#c;#l;constructor(e,t){if(!(e instanceof URL))throw TypeError(`url must be an instance of URL`);this.#e=new URL(e.href);let n=t??{};this.#t=typeof n.timeoutDuration==`number`?n.timeoutDuration:5e3,this.#n=typeof n.cooldownDuration==`number`?n.cooldownDuration:3e4,this.#r=typeof n.cacheMaxAge==`number`?n.cacheMaxAge:6e5,this.#o=new Headers(n.headers),yt&&!this.#o.has(`User-Agent`)&&this.#o.set(`User-Agent`,yt),this.#o.has(`accept`)||(this.#o.set(`accept`,`application/json`),this.#o.append(`accept`,`application/jwk-set+json`)),this.#s=n[bt];let r=n[St];r!==void 0&&(this.#l=r,Ct(r,this.#r)&&(this.#i=this.#l.uat,this.#c=_t(this.#l.jwks)))}pendingFetch(){return!!this.#a}#u(e){return typeof this.#i==`number`&&Date.now()<this.#i+e}coolingDown(){return this.#u(this.#n)}fresh(){return this.#u(this.#r)}jwks(){return this.#c?.jwks()}async getKey(e,t){(!this.#c||!this.fresh())&&await this.reload();try{return await this.#c(e,t)}catch(n){if(n instanceof y&&this.coolingDown()===!1)return await this.reload(),this.#c(e,t);throw n}}async reload(){this.#a&&vt()&&(this.#a=void 0),this.#a||=xt(this.#e.href,this.#o,AbortSignal.timeout(this.#t),this.#s).then(e=>{this.#c=_t(e),this.#l&&(this.#l.uat=Date.now(),this.#l.jwks=e),this.#i=Date.now()}).finally(()=>{this.#a=void 0}),await this.#a}};function Tt(e,t){let n=new wt(e,t),r=async(e,t)=>n.getKey(e,t);return Object.defineProperties(r,{coolingDown:{get:()=>n.coolingDown(),enumerable:!0},fresh:{get:()=>n.fresh(),enumerable:!0},reload:{value:()=>n.reload(),enumerable:!0},reloading:{get:()=>n.pendingFetch(),enumerable:!0},jwks:{value:()=>n.jwks(),enumerable:!0}}),r}async function Et(e,t,n){if(typeof e!=`string`||e.indexOf(`-----BEGIN PRIVATE KEY-----`)!==0)throw TypeError(`"pkcs8" must be PKCS#8 formatted string`);return ft(e,t,n)}var Dt=class extends Error{status;http;constructor(e,t,n=400){super(t),this.status=e,this.http=n}};const Ot=e=>!!e.FIRESTORE_EMULATOR_HOST;let kt=null;function At(e){return e.TEST_JWKS&&Ot(e)?_t(JSON.parse(e.TEST_JWKS)):(kt??=Tt(new URL(`https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com`),{cacheMaxAge:216e5}),kt)}async function jt(e,t){let n=/^Bearer\s+(.+)$/i.exec(t??``);if(!n)throw new Dt(`unauthenticated`,`Sign in first.`,401);try{let{payload:t}=await Xe(n[1],At(e),{issuer:`https://securetoken.google.com/${e.FIREBASE_PROJECT_ID}`,audience:e.FIREBASE_PROJECT_ID,algorithms:[`RS256`],clockTolerance:30}),r=typeof t.sub==`string`?t.sub:``;if(!r||r.length>128)throw Error(`no sub`);if(typeof t.auth_time==`number`&&t.auth_time>Date.now()/1e3+30)throw Error(`auth_time`);return{uid:r,email:typeof t.email==`string`?t.email:``,emailVerified:t.email_verified===!0,admin:t.admin===!0}}catch{throw new Dt(`unauthenticated`,`Invalid or expired sign-in. Sign in again.`,401)}}const Mt=new Map;function Nt(e){if(!e)throw Error(`Service account key missing (wrangler secret put FIREBASE_SA_JSON)`);let t=JSON.parse(e);if(!t.client_email||!t.private_key)throw Error(`Service account key is not valid JSON key`);return t}async function Pt(e,t){let n=Nt(e),r=`${n.client_email}|${t}`,i=Mt.get(r),a=Math.floor(Date.now()/1e3);if(i&&i.exp-60>a)return i.token;let o=await Et(n.private_key,`RS256`),s=await new tt({scope:t}).setProtectedHeader({alg:`RS256`,typ:`JWT`}).setIssuer(n.client_email).setAudience(`https://oauth2.googleapis.com/token`).setIssuedAt(a).setExpirationTime(a+3600).sign(o),c=await fetch(`https://oauth2.googleapis.com/token`,{method:`POST`,headers:{"content-type":`application/x-www-form-urlencoded`},body:new URLSearchParams({grant_type:`urn:ietf:params:oauth:grant-type:jwt-bearer`,assertion:s})});if(!c.ok)throw Error(`OAuth token failed: ${c.status} ${(await c.text()).slice(0,200)}`);let l=await c.json();return Mt.set(r,{token:l.access_token,exp:a+(l.expires_in||3600)}),l.access_token}const Ft={"Access-Control-Allow-Origin":`*`,"Access-Control-Allow-Headers":`authorization,content-type`,"Access-Control-Allow-Methods":`POST,OPTIONS`},Z=e=>new Response(null,{status:e,headers:Ft}),Q=new Map,It=new Map,$=e=>typeof e==`string`&&/^[a-zA-Z0-9_-]{1,260}$/.test(e);function Lt(e,t,n){let r=t?.from?.stringValue,i=t?.to?.stringValue;if(!$(r)||!$(i)||![r,i].includes(e)||r===i)return;let a=t.status?.stringValue;if(n)return a===`accepted`&&n.senderUid?.stringValue===e?[e===i?r:i,`message`]:void 0;if(a===`pending`&&e===r)return[i,`request`];if(a!==`accepted`)return;let o=t.via?.stringValue===`welcome`;if(e===(o?r:i))return[o?i:r,`accepted`]}async function Rt(e,t){if(e.method===`OPTIONS`)return Z(204);if(e.method!==`POST`||new URL(e.url).pathname!==`/notify`)return Z(404);if(Number(e.headers.get(`content-length`))>2048)return Z(413);let{pair:n,message:r}=await e.json().catch(()=>({}))||{};if(!$(n)||r!==void 0&&!$(r))return Z(400);let i=await jt({FIREBASE_PROJECT_ID:`radiusmeet`},e.headers.get(`authorization`)).catch(()=>null);if(!i||!$(i.uid))return Z(401);let a=i.uid,o=Date.now();for(let e of[Q,It])for(let[t,n]of e)n.until<o&&e.delete(t);let s=It.get(a)||{count:0,until:o+6e4};if(It.set(a,s),++s.count>40)return Z(429);let c=n+`/`+(r||`contact`)+`/`+a;if(Q.has(c))return Z(204);let l=t.FIREBASE_SA_JSON;if(JSON.parse(l).client_email!==`radiusmeet-notifications@radiusmeet.iam.gserviceaccount.com`)return Z(503);let u={Authorization:`Bearer `+await Pt(l,`https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging`),"Content-Type":`application/json`};async function d(e){let t=await fetch(`https://firestore.googleapis.com/v1/projects/radiusmeet/databases/(default)/documents/`+e,{headers:u,redirect:`error`});if(t.status===404)return null;if(!t.ok)throw Error(`Firestore`);return t.json()}let f=await d(`contactLinks/`+n);if(!f)return Z(204);let p=r?await d(`conversations/`+n+`/messages/`+r):f;if(!p||!(Math.abs(o-Date.parse(p.updateTime))<12e4))return Z(204);let m=Lt(a,f.fields,r?p.fields:null);if(!m||n!==[a,m[0]].sort().join(`_`))return Z(204);let[h,g]=m,[_,v,y]=await Promise.all([d(`blocks/`+a+`/blocked/`+h),d(`blocks/`+h+`/blocked/`+a),d(`profiles/`+a+`?mask.fieldPaths=banned`)]);if(_||v||!y||y.fields?.banned?.booleanValue)return Z(204);let b=await d(`pushDevices/`+h+`/tokens?pageSize=10&orderBy=updated%20desc`);if(Q.has(c))return Z(204);Q.set(c,{until:o+12e4});for(let e of b?.documents||[]){let t=e.fields?.token?.stringValue;if(!t)continue;let n=await fetch(`https://fcm.googleapis.com/v1/projects/radiusmeet/messages:send`,{method:`POST`,headers:u,body:JSON.stringify({message:{token:t,android:{priority:`HIGH`,ttl:`3600s`},data:{uid:h,kind:g,event:p.updateTime+`:`+g}}})});n.ok||console.warn(`FCM delivery failed`,n.status),await n.body?.cancel()}return Z(204)}var zt={fetch(e,t){return Rt(e,t).catch(()=>Z(503))}};export{zt as default};
+\ No newline at end of file
+diff --git a/src/components/alerts.tsx b/src/components/alerts.tsx
+index 7ba6da0..c314899 100644
+--- a/src/components/alerts.tsx
++++ b/src/components/alerts.tsx
+@@ -27,8 +27,10 @@ const bridge = registerPlugin<{
+ const key = "rm_alert_mode";
+ const mode = () => localStorage.getItem(key) || "open";
+ let pending = Promise.resolve();
++let retryTimer: number | undefined;
+ 
+ function configure(value: string, prompt = false) {
++  window.clearTimeout(retryTimer);
+   const task = pending.then(async () => {
+     if (android) {
+       const db = getFirebaseDb();
+@@ -60,16 +62,31 @@ function configure(value: string, prompt = false) {
+         } else localStorage.removeItem("alert-token:" + uid);
+       }
+     }
++    localStorage.removeItem("rm_alert_pending");
++    window.dispatchEvent(new Event("rm-alerts-ready"));
+     if (prompt) localStorage.setItem(key, value);
+   });
+-  pending = task.catch(() => {});
++  pending = task.catch(() => {
++    if (value === "always" && getFirebaseAuth()?.currentUser) {
++      localStorage.setItem(key, "always");
++      localStorage.setItem("rm_alert_pending","1");
++      retryTimer = window.setTimeout(() => {
++        if (mode() === "always") void configure("always").catch(()=>{});
++      }, 120000);
++    }
++  });
+   return task;
+ }
+ 
+ export function AlertSettings() {
+   const [selected, setSelected] = useState(mode);
+   const [busy, setBusy] = useState(false);
+-  const [error, setError] = useState("");
++  const [error, setError] = useState(() => localStorage.getItem("rm_alert_pending") ? "Phone registration pending. Retrying automatically." : "");
++  useEffect(() => {
++    const clear = () => setError("");
++    window.addEventListener("rm-alerts-ready", clear);
++    return () => window.removeEventListener("rm-alerts-ready", clear);
++  }, []);
+   return (
+     <fieldset
+       disabled={busy}
+@@ -94,9 +111,9 @@ export function AlertSettings() {
+                   await configure(id, true);
+                   setSelected(id);
+                 } catch (e) {
+-                  setError(
+-                    e instanceof Error ? e.message : "Could not update alerts.",
+-                  );
++                  setSelected(mode());
++                  setError((e instanceof Error ? e.message : "Could not update alerts.") +
++                    (localStorage.getItem("rm_alert_pending") ? " Registration pending. Retrying automatically." : ""));
+                 } finally {
+                   setBusy(false);
+                 }
+diff --git a/src/components/welcome.tsx b/src/components/welcome.tsx
+index e1c5749..17028c0 100644
+--- a/src/components/welcome.tsx
++++ b/src/components/welcome.tsx
+@@ -1,3 +1,4 @@
++import { notifyContact } from "@/lib/notify";
+ import { useEffect, useState } from "react";
+ import { doc, getDoc, onSnapshot, setDoc } from "firebase/firestore";
+ import { useNavigate } from "@tanstack/react-router";
+@@ -147,6 +148,7 @@ export function WelcomeCard() {
+         via: "welcome",
+         updatedAt: link.createdAt,
+       });
++      notifyContact(id);
+       putContactLink({ ...link, id, toName: "Indrjeet", remote: true });
+       const result = await openContactChat({ data: { peerId: target } });
+       void qc.invalidateQueries({ queryKey: ["contacts"] });
+diff --git a/src/lib/chat-remote.ts b/src/lib/chat-remote.ts
+index 52ebe33..a12ff12 100644
+--- a/src/lib/chat-remote.ts
++++ b/src/lib/chat-remote.ts
+@@ -1,3 +1,4 @@
++import { notifyContact } from "@/lib/notify";
+ /**
+  * Real chat between Firebase members (BUG-017).
+  *
+@@ -93,6 +94,7 @@ const firestoreImpl: RemoteChatImpl = {
+       createdAt: now,
+     });
+     await batch.commit();
++    notifyContact(id, msg.id);
+   },
+   async markRead(me, peer) {
+     const db = getFirebaseDb();
+diff --git a/src/lib/contacts-remote.ts b/src/lib/contacts-remote.ts
+index d90b8f0..b07b313 100644
+--- a/src/lib/contacts-remote.ts
++++ b/src/lib/contacts-remote.ts
+@@ -1,3 +1,4 @@
++import { notifyContact } from "@/lib/notify";
+ /**
+  * Task 58 step 1: contacts on Firestore (free Spark plan, no server).
+  *
+@@ -82,6 +83,7 @@ const firestoreImpl: RemoteContactsImpl = {
+       updatedAt: now,
+     });
+     await b.commit();
++    notifyContact(contactPairId(me, to));
+   },
+   async respond(_me, linkId, accept, myName) {
+     const db = getFirebaseDb()!;
+@@ -90,6 +92,7 @@ const firestoreImpl: RemoteContactsImpl = {
+       ...(accept ? { toName: myName.slice(0, 60) } : {}),
+       updatedAt: Date.now(),
+     });
++    if (accept) notifyContact(linkId);
+   },
+   async remove(linkId) {
+     const db = getFirebaseDb()!;
+diff --git a/src/lib/notify.ts b/src/lib/notify.ts
+new file mode 100644
+index 0000000..021f796
+--- /dev/null
++++ b/src/lib/notify.ts
+@@ -0,0 +1,15 @@
++import { getFirebaseAuth } from "@/lib/firebase";
++
++// Delivery is independent of the committed chat write.
++export function notifyContact(pair: string, message?: string) {
++  const user = getFirebaseAuth()?.currentUser;
++  if (!user) return;
++  void user.getIdToken().then(async token => {
++    const response = await fetch("https://radiusmeet-notifications.radiusmeet.workers.dev/notify", {
++      method: "POST",
++      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
++      body: JSON.stringify({ pair, message }),
++    });
++    if (!response.ok) console.warn("Notification unavailable", response.status);
++  }).catch(() => console.warn("Notification unavailable"));
++}
+-- 
+2.53.0.windows.2
+
+
+From 01f6508900c394a5566bc1e7059970e1348d484f Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 07:43:09 +0530
+Subject: [PATCH 5/7] Verify Cloudflare Worker routing and document Android
+ push test build
+
+---
+ chatgpt_changes.md                  |   10 +-
+ docs/welcome-alerts.md              |    2 +-
+ notification-worker/worker.js       | 1467 +++++++++++++++++++++++++++
+ notification-worker/worker.test.mjs |   45 +
+ 4 files changed, 1522 insertions(+), 2 deletions(-)
+ create mode 100644 notification-worker/worker.js
+ create mode 100644 notification-worker/worker.test.mjs
+
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+index 2f3ae03..8b9a7f0 100644
+--- a/chatgpt_changes.md
++++ b/chatgpt_changes.md
+@@ -36,4 +36,12 @@ The project stays on Spark. Background alert delivery requires a free sender and
+ 
+ ## Free notification Worker
+ 
+-The Cloudflare dashboard entry is notification-worker/worker.mjs. Replace the Hello World script in radiusmeet-notifications and deploy with FIREBASE_SA_JSON set as a production secret. No Firebase Functions deployment is needed. The app source now requests notification delivery after a confirmed request, acceptance, welcome connection or contact message. Always saves a pending preference and retries failed registration. Rebuild the app before testing. Local routing checks are separate from live delivery. The Worker uses best-effort in-memory throttling and duplicate suppression. No live deployment or phone delivery was verified for this update.
++The Cloudflare dashboard entry is notification-worker/worker.js. Replace the Hello World script in radiusmeet-notifications and deploy with FIREBASE_SA_JSON set as a production secret. No Firebase Functions deployment is needed. The app source now requests notification delivery after a confirmed request, acceptance, welcome connection or contact message. Always saves a pending preference and retries failed registration. Local routing checks are separate from live delivery. The Worker uses best-effort in-memory throttling and duplicate suppression. 
++
++## 18 December 2026 | Notification update
++
++Built and installed RadiusMeet-push-test.apk as an in-place debug update on the Redmi Note 8 Pro. Version code 20, installation time 07:42:40. Android reported a successful launch and Firebase initialization. The offline build used the same two cached dependency substitutions described above. No billing change was made.
++
++TypeScript, the production web build, Android packaging, signature verification and checks for the Worker endpoint and pending registration code passed. The Worker simulation used ephemeral test credentials and mocked Firebase endpoints. It covered welcome acceptance, contact messages, forged or stale requests, blocked contacts and duplicate suppression. A separate simulation verified that Always stays selected on registration failure, retries, clears pending status on success and stops on Off.
++
++The live Worker could not be reached from the workspace. Confirm that the version containing notification-worker/worker.js has production traffic. With Always selected and the app in the background, verify a real notification from a second updated account. Initialization alone does not confirm a successful push registration or delivery.
+diff --git a/docs/welcome-alerts.md b/docs/welcome-alerts.md
+index c3d7e89..24da6f3 100644
+--- a/docs/welcome-alerts.md
++++ b/docs/welcome-alerts.md
+@@ -7,7 +7,7 @@ The personal welcome appears in Contacts after sign-in and profile setup. It als
+ 1. Publish the updated Firestore rules. On You, open Personal welcome and save the signed-in owner profile. No share link is needed. Show welcome and Everyone are the defaults. The card stays hidden until a target is saved.
+ 2. Switching off the welcome stops new invitations. It leaves existing friendships intact. Gender filters use the saved profile gender and do not change Find friends.
+ 3. For Android push, register app.radiusmeet.android in the same Firebase project used by the web client. Supply android/app/google-services.json privately at build time. Build and sync the web assets, then build a new Android release.
+-4. Install the functions dependencies and run the functions build followed by node --test functions/scripts/alerts.test.mjs from the project root. Deploy only functions:contactAlert and functions:messageAlert with the updated Firestore rules. Check project billing and deployment permissions first. This feature requires a trusted sender. The existing client-only configuration cannot deliver closed-app alerts.
++4. Deploy notification-worker/worker.js to radiusmeet-notifications on Cloudflare Workers Free with FIREBASE_SA_JSON set as a production secret. Confirm the saved version is active under Deployments. Keep the private key out of the project and leave Firebase on Spark. Do not deploy the duplicate Firebase Functions senders. Run node --test notification-worker/worker.test.mjs for a local simulation. A POST to /notify with a valid pair and no authorization should return 401. That checks routing only. Confirm real delivery separately.
+ 5. On Android choose Always under Friends and messages and allow notifications. Open-only is the default. Off preserves unread counts. The device refreshes its registration on authenticated startup. Android force-stop, permission denial, network loss and device battery restrictions can prevent delivery.
+ 
+ ## Verification with two accounts
+diff --git a/notification-worker/worker.js b/notification-worker/worker.js
+new file mode 100644
+index 0000000..1055857
+--- /dev/null
++++ b/notification-worker/worker.js
+@@ -0,0 +1,1467 @@
++const e = new TextEncoder(),
++  t = new TextDecoder(),
++  n = new TextDecoder(`utf-8`, { fatal: true, ignoreBOM: false });
++function r(...e) {
++  let t = e.reduce((e, { length: t }) => e + t, 0),
++    n = new Uint8Array(t),
++    r = 0;
++  for (let t of e) (n.set(t, r), (r += t.length));
++  return n;
++}
++function i(e) {
++  let t = new Uint8Array(e.length);
++  for (let n = 0; n < e.length; n++) {
++    let r = e.charCodeAt(n);
++    if (r > 127) throw TypeError(`non-ASCII string encountered in encode()`);
++    t[n] = r;
++  }
++  return t;
++}
++const a = (e, t = `algorithm.name`) =>
++  TypeError(`CryptoKey does not support this operation, its ${t} must be ${e}`);
++function o(e, t) {
++  if (t && !e.usages.includes(t))
++    throw TypeError(
++      `CryptoKey does not support this operation, its usages must include ${t}.`,
++    );
++}
++function s(e, t) {
++  let { modulusLength: n } = t.algorithm;
++  if (typeof n != `number` || n < 2048)
++    throw TypeError(
++      `${e} requires key modulusLength to be 2048 bits or larger`,
++    );
++}
++function c(e, t, n) {
++  let r = e.algorithm;
++  if (r.name !== t.name) throw a(t.name);
++  if (t.hash && r.hash?.name !== t.hash) throw a(t.hash, `algorithm.hash`);
++  if (t.namedCurve && r.namedCurve !== t.namedCurve)
++    throw a(t.namedCurve, `algorithm.namedCurve`);
++  if (t.length !== void 0 && r.length !== t.length)
++    throw a(t.length, `algorithm.length`);
++  o(e, n);
++}
++function l(e, t, ...n) {
++  if (n.length > 2) {
++    let t = n.pop();
++    e += `one of type ${n.join(`, `)}, or ${t}.`;
++  } else
++    n.length === 2
++      ? (e += `one of type ${n[0]} or ${n[1]}.`)
++      : (e += `of type ${n[0]}.`);
++  return (
++    t == null
++      ? (e += ` Received ${t}`)
++      : typeof t == `function` && t.name
++        ? (e += ` Received function ${t.name}`)
++        : typeof t == `object` &&
++          t &&
++          t.constructor?.name &&
++          (e += ` Received an instance of ${t.constructor.name}`),
++    e
++  );
++}
++const u = (e, t, ...n) => l(`Key for the ${e} algorithm must be `, t, ...n);
++var d = class extends Error {
++    static code = `ERR_JOSE_GENERIC`;
++    code = `ERR_JOSE_GENERIC`;
++    constructor(e, t) {
++      super(e, t); (
++        (this.name = this.constructor.name),
++        Reflect.get(Error, "captureStackTrace")?.(this, this.constructor));
++    }
++  },
++  f = class extends d {
++    static code = `ERR_JWT_CLAIM_VALIDATION_FAILED`;
++    code = `ERR_JWT_CLAIM_VALIDATION_FAILED`;
++    claim;
++    reason;
++    payload;
++    constructor(e, t, n = `unspecified`, r = `unspecified`) {
++      super(e, { cause: { claim: n, reason: r, payload: t } }); (
++        (this.claim = n),
++        (this.reason = r),
++        (this.payload = t));
++    }
++  },
++  p = class extends d {
++    static code = `ERR_JWT_EXPIRED`;
++    code = `ERR_JWT_EXPIRED`;
++    claim;
++    reason;
++    payload;
++    constructor(e, t, n = `unspecified`, r = `unspecified`) {
++      super(e, { cause: { claim: n, reason: r, payload: t } }); (
++        (this.claim = n),
++        (this.reason = r),
++        (this.payload = t));
++    }
++  },
++  m = class extends d {
++    static code = `ERR_JOSE_ALG_NOT_ALLOWED`;
++    code = `ERR_JOSE_ALG_NOT_ALLOWED`;
++  },
++  h = class extends d {
++    static code = `ERR_JOSE_NOT_SUPPORTED`;
++    code = `ERR_JOSE_NOT_SUPPORTED`;
++  },
++  g = class extends d {
++    static code = `ERR_JWS_INVALID`;
++    code = `ERR_JWS_INVALID`;
++  },
++  _ = class extends d {
++    static code = `ERR_JWT_INVALID`;
++    code = `ERR_JWT_INVALID`;
++  },
++  v = class extends d {
++    static code = `ERR_JWKS_INVALID`;
++    code = `ERR_JWKS_INVALID`;
++  },
++  y = class extends d {
++    static code = `ERR_JWKS_NO_MATCHING_KEY`;
++    code = `ERR_JWKS_NO_MATCHING_KEY`;
++    constructor(e = `no applicable key found in the JSON Web Key Set`, t) {
++      super(e, t);
++    }
++  },
++  b = class extends d {
++    [Symbol.asyncIterator] = async function* () {};
++    static code = `ERR_JWKS_MULTIPLE_MATCHING_KEYS`;
++    code = `ERR_JWKS_MULTIPLE_MATCHING_KEYS`;
++    constructor(e = `multiple matching keys found in the JSON Web Key Set`, t) {
++      super(e, t);
++    }
++  },
++  x = class extends d {
++    static code = `ERR_JWKS_TIMEOUT`;
++    code = `ERR_JWKS_TIMEOUT`;
++    constructor(e = `request timed out`, t) {
++      super(e, t);
++    }
++  },
++  ee = class extends d {
++    static code = `ERR_JWS_SIGNATURE_VERIFICATION_FAILED`;
++    code = `ERR_JWS_SIGNATURE_VERIFICATION_FAILED`;
++    constructor(e = `signature verification failed`, t) {
++      super(e, t);
++    }
++  };
++const te = (e) => {
++    if (e?.[Symbol.toStringTag] === `CryptoKey`) return !0;
++    try {
++      return e instanceof CryptoKey;
++    } catch {
++      return !1;
++    }
++  },
++  ne = (e) => e?.[Symbol.toStringTag] === `KeyObject`,
++  re = (e) => te(e) || ne(e);
++function ie(e) {
++  if (Reflect.get(Uint8Array.prototype, "toBase64")) return e.toBase64();
++  let t = 32768,
++    n = [];
++  for (let r = 0; r < e.length; r += t)
++    n.push(String.fromCharCode.apply(null, e.subarray(r, r + t)));
++  return btoa(n.join(``));
++}
++function ae(e) {
++  if (Reflect.get(Uint8Array, "fromBase64"))
++    return Reflect.get(Uint8Array, "fromBase64")(e);
++  let t = atob(e),
++    n = new Uint8Array(t.length);
++  for (let e = 0; e < t.length; e++) n[e] = t.charCodeAt(e);
++  return n;
++}
++const S = `The input to be decoded is not correctly encoded.`;
++function oe(e) {
++  if (Reflect.get(Uint8Array, "fromBase64"))
++    try {
++      return Reflect.get(Uint8Array, "fromBase64")(
++        typeof e == `string` ? e : t.decode(e),
++        { alphabet: `base64url` },
++      );
++    } catch (e) {
++      throw TypeError(S, { cause: e });
++    }
++  let n = e;
++  if (
++    (n instanceof Uint8Array && (n = t.decode(n)),
++    n.includes(`+`) || n.includes(`/`))
++  )
++    throw TypeError(S);
++  n = n.replace(/-/g, `+`).replace(/_/g, `/`);
++  try {
++    return ae(n);
++  } catch {
++    throw TypeError(S);
++  }
++}
++function se(t) {
++  let n = t;
++  return (
++    typeof n == `string` && (n = e.encode(n)),
++    Reflect.get(Uint8Array.prototype, "toBase64")
++      ? n.toBase64({ alphabet: `base64url`, omitPadding: !0 })
++      : ie(n).replace(/=/g, ``).replace(/\+/g, `-`).replace(/\//g, `_`)
++  );
++}
++function C(e) {
++  if (
++    typeof e != `object` ||
++    !e ||
++    Object.prototype.toString.call(e) !== `[object Object]`
++  )
++    return !1;
++  let t = Object.getPrototypeOf(e);
++  if (t === null) return !0;
++  let n = t;
++  for (; Object.getPrototypeOf(n) !== null;) n = Object.getPrototypeOf(n);
++  return t === n;
++}
++function ce(...e) {
++  let t = new Set();
++  for (let n of e)
++    if (n)
++      for (let e of Object.keys(n)) {
++        if (t.has(e)) return !1;
++        t.add(e);
++      }
++  return !0;
++}
++const le = (e) => C(e) && typeof e.kty == `string`,
++  ue = (e) =>
++    e.kty !== `oct` &&
++    ((e.kty === `AKP` && typeof e.priv == `string`) || typeof e.d == `string`),
++  de = (e) => e.kty !== `oct` && e.d === void 0 && e.priv === void 0,
++  fe = (e) => e.kty === `oct` && typeof e.k == `string`;
++function pe(e, t) {
++  if (e) throw TypeError(`${t} can only be called once`);
++}
++function me(e, t, n) {
++  try {
++    return oe(e);
++  } catch {
++    throw new n(`Failed to base64url decode the ${t}`);
++  }
++}
++function he(e, t, n) {
++  try {
++    return i(e);
++  } catch {
++    throw new n(`The ${t} is not a valid base64url string`);
++  }
++}
++function ge(e, t, r) {
++  let i;
++  try {
++    i = JSON.parse(n.decode(oe(e)));
++  } catch {
++    throw new t(r);
++  }
++  if (!C(i)) throw new t(r);
++  return i;
++}
++async function _e(e, t) {
++  if (t.kty === `RSA` && `oth` in t && t.oth !== void 0)
++    throw new h(
++      `RSA JWK "oth" (Other Primes Info) Parameter value is not supported`,
++    );
++  if (!e.kty.includes(t.kty))
++    throw new h(`Invalid or unsupported JWK "alg" (Algorithm) Parameter value`);
++  let n = e.resolve?.({ kty: t.kty, crv: t.crv }) ?? e.subtle,
++    r = !!(t.d || t.priv),
++    i = { ...t };
++  return (
++    i.kty !== `AKP` && delete i.alg,
++    delete i.use,
++    crypto.subtle.importKey(
++      `jwk`,
++      i,
++      n,
++      t.ext ?? !r,
++      t.key_ops ?? e.usages[+!!r],
++    )
++  );
++}
++const w = (e) => e[Symbol.toStringTag],
++  ve = (e, t, n) => {
++    let { alg: r } = e;
++    if (t.use !== void 0) {
++      let e = n === `sign` || n === `verify` ? `sig` : `enc`;
++      if (t.use !== e)
++        throw TypeError(
++          `Invalid key for this operation, its "use" must be "${e}" when present`,
++        );
++    }
++    if (t.alg !== void 0 && t.alg !== r)
++      throw TypeError(
++        `Invalid key for this operation, its "alg" must be "${r}" when present`,
++      );
++    if (Array.isArray(t.key_ops)) {
++      let r =
++        n === `encrypt` || n === `decrypt`
++          ? e.ops?.[n === `encrypt` ? 0 : 1]
++          : n;
++      if (r && !t.key_ops.includes(r))
++        throw TypeError(
++          `Invalid key for this operation, its "key_ops" must include "${r}" when present`,
++        );
++    }
++  };
++function ye(e, t, n) {
++  let { alg: r, secret: i } = e,
++    a = n === `decrypt` || n === `sign`;
++  if (i && t instanceof Uint8Array) return [be, t];
++  if (le(t)) {
++    if (i ? !fe(t) : !(a ? ue(t) : de(t)))
++      throw TypeError(
++        i
++          ? `JSON Web Key for symmetric algorithms must have JWK "kty" (Key Type) equal to "oct" and the JWK "k" (Key Value) present`
++          : `JSON Web Key for this operation must be a ${a ? `private` : `public`} JWK`,
++      );
++    return (ve(e, t, n), [Ce, t]);
++  }
++  if (!re(t))
++    throw TypeError(
++      i
++        ? u(r, t, `CryptoKey`, `KeyObject`, `JSON Web Key`, `Uint8Array`)
++        : u(r, t, `CryptoKey`, `KeyObject`, `JSON Web Key`),
++    );
++  if (i) {
++    if (t.type !== `secret`)
++      throw TypeError(
++        `${w(t)} instances for symmetric algorithms must be of type "secret"`,
++      );
++  } else {
++    if (t.type === `secret`)
++      throw TypeError(
++        `${w(t)} instances for asymmetric algorithms must not be of type "secret"`,
++      );
++    let e = a ? `private` : `public`;
++    if ((t.type === `public` || t.type === `private`) && t.type !== e) {
++      let r =
++        n === `sign`
++          ? `signing`
++          : n === `verify`
++            ? `verifying`
++            : `${n.slice(0, -1)}tion`;
++      throw TypeError(
++        `${w(t)} instances for asymmetric algorithm ${r} must be of type "${e}"`,
++      );
++    }
++  }
++  return te(t) ? [xe, t] : [Se, t];
++}
++const be = 0,
++  xe = 1,
++  Se = 2,
++  Ce = 3;
++let T;
++const we = {
++  __proto__: null,
++  prime256v1: `P-256`,
++  secp384r1: `P-384`,
++  secp521r1: `P-521`,
++};
++function E(e, t, n) {
++  T ||= new WeakMap();
++  let r = T.get(e);
++  return (
++    n && (r ? (r[t] = n) : T.set(e, { __proto__: null, [t]: n })),
++    n ?? r?.[t]
++  );
++}
++const Te = async (e, t, n) =>
++    E(e, n.alg) ?? E(e, n.alg, await _e(n, { ...t, alg: n.alg })),
++  Ee = (e, t) => {
++    let n = E(e, t.alg);
++    if (n) return n;
++    let r = e.type === `public`,
++      i = t.usages[+!r],
++      { asymmetricKeyType: a } = e,
++      o = we[e.asymmetricKeyDetails?.namedCurve],
++      s = t.resolve?.({ crv: o, asymmetricKeyType: a }) ?? t.subtle;
++    return E(e, t.alg, e.toCryptoKey(s, r, i));
++  };
++async function De(e, t, n) {
++  let r = ye(e, t, n);
++  switch (r[0]) {
++    case 0:
++    case 1:
++      return r[1];
++    case 3: {
++      let t = r[1];
++      if (t.k) return oe(t.k);
++      if (!Object.isFrozen(t)) {
++        let { key_ops: e } = t;
++        (Array.isArray(e) && Object.freeze(e), Object.freeze(t));
++      }
++      return Te(t, t, e);
++    }
++    case 2: {
++      let t = r[1];
++      return t.type === `secret`
++        ? t.export()
++        : `toCryptoKey` in t && typeof t.toCryptoKey == `function`
++          ? Ee(t, e)
++          : Te(t, t.export({ format: `jwk` }), e);
++    }
++  }
++}
++function D(e) {
++  let t = { __proto__: null };
++  for (let n in e) t[n] = { ...e[n], alg: n };
++  return t;
++}
++const Oe = [
++    [`encrypt`, `wrapKey`],
++    [`decrypt`, `unwrapKey`],
++  ],
++  ke = [[], [`deriveBits`]],
++  O = [[], []];
++function k(e) {
++  return {
++    kty: [`RSA`],
++    subtle: { name: `RSA-OAEP`, hash: `SHA-${e}` },
++    usages: Oe,
++    ops: [`wrapKey`, `unwrapKey`],
++  };
++}
++function A() {
++  return {
++    kty: [`EC`, `OKP`],
++    subtle: { name: `ECDH` },
++    resolve: ({ kty: e, crv: t, asymmetricKeyType: n }) => {
++      if (t === `X25519` || n === `x25519`) return { name: `X25519` };
++      if (e === `OKP`)
++        throw new h(
++          `Invalid or unsupported JWK "alg" (Algorithm) Parameter value`,
++        );
++      return { name: `ECDH`, namedCurve: t };
++    },
++    usages: ke,
++    ops: [void 0, `deriveBits`],
++  };
++}
++function j(e, t = !1) {
++  return {
++    kty: [`oct`],
++    secret: !0,
++    subtle: { name: t ? `AES-GCM` : `AES-KW`, length: e },
++    usages: O,
++    ops: t ? [`encrypt`, `decrypt`] : [`wrapKey`, `unwrapKey`],
++  };
++}
++function M() {
++  return {
++    kty: [`oct`],
++    secret: !0,
++    subtle: { name: `PBKDF2` },
++    usages: O,
++    ops: [`deriveBits`, `deriveBits`],
++  };
++}
++const Ae = D({
++    dir: {
++      kty: [`oct`],
++      secret: !0,
++      subtle: { name: `AES-GCM` },
++      usages: O,
++      ops: [`encrypt`, `decrypt`],
++    },
++    "RSA-OAEP": k(1),
++    "RSA-OAEP-256": k(256),
++    "RSA-OAEP-384": k(384),
++    "RSA-OAEP-512": k(512),
++    "ECDH-ES": A(),
++    "ECDH-ES+A128KW": A(),
++    "ECDH-ES+A192KW": A(),
++    "ECDH-ES+A256KW": A(),
++    A128KW: j(128),
++    A192KW: j(192),
++    A256KW: j(256),
++    A128GCMKW: j(128, !0),
++    A192GCMKW: j(192, !0),
++    A256GCMKW: j(256, !0),
++    "PBES2-HS256+A128KW": M(),
++    "PBES2-HS384+A192KW": M(),
++    "PBES2-HS512+A256KW": M(),
++  }),
++  je = [`encrypt`, `decrypt`];
++function N(e, t = !1) {
++  return {
++    kty: [`oct`],
++    secret: !0,
++    subtle: { name: t ? `AES-CBC` : `AES-GCM`, length: e },
++    usages: O,
++    ops: je,
++    cekBits: e,
++    ivBits: t ? 128 : 96,
++    cbc: t,
++  };
++}
++D({
++  A128GCM: N(128),
++  A192GCM: N(192),
++  A256GCM: N(256),
++  "A128CBC-HS256": N(256, !0),
++  "A192CBC-HS384": N(384, !0),
++  "A256CBC-HS512": N(512, !0),
++});
++const Me = { __proto__: null, b64: !0 };
++function Ne(e, t) {
++  if (
++    t !== void 0 &&
++    (!Array.isArray(t) || t.some((e) => typeof e != `string`))
++  )
++    throw TypeError(`"${e}" option must be an array of strings`);
++  if (t) return new Set(t);
++}
++function Pe(e, t) {
++  let { crit: n } = t ?? {};
++  if (Array.isArray(n) && new Set(n).size !== n.length)
++    throw new e(
++      `"crit" (Critical) Header Parameter MUST NOT contain duplicate values`,
++    );
++}
++function Fe(e, t, n, r, i) {
++  if (i.crit !== void 0 && r?.crit === void 0)
++    throw new e(
++      `"crit" (Critical) Header Parameter MUST be integrity protected`,
++    );
++  if (!r || r.crit === void 0) return [];
++  if (
++    !Array.isArray(r.crit) ||
++    r.crit.length === 0 ||
++    r.crit.some((e) => typeof e != `string` || e.length === 0)
++  )
++    throw new e(
++      `"crit" (Critical) Header Parameter MUST be an array of non-empty strings when present`,
++    );
++  let a = n === void 0 ? t : { __proto__: null, ...n, ...t };
++  for (let t of r.crit) {
++    if (!(t in a))
++      throw new h(`Extension Header Parameter "${t}" is not recognized`);
++    if (!Object.hasOwn(i, t) || i[t] === void 0)
++      throw new e(`Extension Header Parameter "${t}" is missing`);
++    if (a[t] && (!Object.hasOwn(r, t) || r[t] === void 0))
++      throw new e(
++        `Extension Header Parameter "${t}" MUST be integrity protected`,
++      );
++  }
++  return r.crit;
++}
++async function Ie(e, t, n) {
++  return t instanceof Uint8Array
++    ? crypto.subtle.importKey(`raw`, new Uint8Array(t), e.subtle, !1, [n])
++    : (c(t, e.subtle, n), e.minRsaBits && s(e.alg, t), t);
++}
++async function Le(e, t, n) {
++  let r = await Ie(e, t, `sign`),
++    i = await crypto.subtle.sign(e.signing, r, n);
++  return new Uint8Array(i);
++}
++async function Re(e, t, n, r) {
++  let i = await Ie(e, t, `verify`);
++  try {
++    return await crypto.subtle.verify(e.signing, i, n, r);
++  } catch {
++    return !1;
++  }
++}
++const P = [[`verify`], [`sign`]];
++function F(e) {
++  let t = { name: `HMAC`, hash: `SHA-${e}` };
++  return { kty: [`oct`], secret: !0, subtle: t, signing: t, usages: P };
++}
++function I(e, t) {
++  let n = { name: t ? `RSA-PSS` : `RSASSA-PKCS1-v1_5`, hash: `SHA-${e}` };
++  return {
++    kty: [`RSA`],
++    subtle: n,
++    signing: t ? { ...n, saltLength: t } : n,
++    usages: P,
++    minRsaBits: 2048,
++  };
++}
++function L(e, t) {
++  return {
++    kty: [`EC`],
++    crv: e,
++    subtle: { name: `ECDSA`, namedCurve: e },
++    signing: { name: `ECDSA`, hash: `SHA-${t}` },
++    usages: P,
++  };
++}
++function ze() {
++  let e = { name: `Ed25519` };
++  return { kty: [`OKP`], crv: `Ed25519`, subtle: e, signing: e, usages: P };
++}
++function R(e) {
++  let t = { name: `ML-DSA-${e}` };
++  return { kty: [`AKP`], subtle: t, signing: t, usages: P };
++}
++const z = D({
++  HS256: F(256),
++  HS384: F(384),
++  HS512: F(512),
++  RS256: I(256),
++  RS384: I(384),
++  RS512: I(512),
++  PS256: I(256, 32),
++  PS384: I(384, 48),
++  PS512: I(512, 64),
++  ES256: L(`P-256`, 256),
++  ES384: L(`P-384`, 384),
++  ES512: L(`P-521`, 512),
++  EdDSA: ze(),
++  Ed25519: ze(),
++  "ML-DSA-44": R(44),
++  "ML-DSA-65": R(65),
++  "ML-DSA-87": R(87),
++});
++function Be(e) {
++  let t = typeof e == `string` ? z[e] : void 0;
++  if (!t)
++    throw new h(
++      `alg ${e} is not supported either by JOSE or your javascript runtime`,
++    );
++  return t;
++}
++function Ve(e) {
++  return [e && Ne(`algorithms`, e.algorithms), e?.crit];
++}
++async function He(t, n, a) {
++  let { protected: o, header: s, payload: c } = t,
++    l = {};
++  o && (l = ge(o, g, `JWS Protected Header is invalid`));
++  let u;
++  if (s !== void 0) {
++    if (!ce(l, s))
++      throw new g(
++        `JWS Protected and JWS Unprotected Header Parameter names must be disjoint`,
++      );
++    u = { ...l, ...s };
++  } else u = l;
++  let d = Fe(g, Me, n[1], l, u),
++    f = !0;
++  if (d.includes(`b64`) && ((f = l.b64), typeof f != `boolean`))
++    throw new g(
++      `The "b64" (base64url-encode payload) Header Parameter must be a boolean`,
++    );
++  let { alg: p } = u;
++  if (typeof p != `string` || !p)
++    throw new g(`JWS "alg" (Algorithm) Header Parameter missing or invalid`);
++  if (n[0] && !n[0].has(p))
++    throw new m(`"alg" (Algorithm) Header Parameter value not allowed`);
++  if (f) {
++    if (typeof c != `string`) throw new g(`JWS Payload must be a string`);
++  } else if (typeof c != `string` && !(c instanceof Uint8Array))
++    throw new g(`JWS Payload must be a string or an Uint8Array instance`);
++  let h = !1;
++  typeof a == `function` && ((a = await a(l, t)), (h = !0));
++  let _ = Be(p),
++    v = r(
++      o === void 0 ? new Uint8Array() : i(o),
++      i(`.`),
++      typeof c == `string`
++        ? f
++          ? (n[2] ??= he(c, `payload`, g))
++          : e.encode(c)
++        : c,
++    ),
++    y = me(t.signature, `signature`, g),
++    b = await De(_, a, `verify`);
++  if (!(await Re(_, b, y, v))) throw new ee();
++  let x;
++  return (
++    (x = f ? me(c, `payload`, g) : typeof c == `string` ? e.encode(c) : c),
++    [x, l, f, b, h]
++  );
++}
++async function Ue(e, n, r) {
++  if ((e instanceof Uint8Array && (e = t.decode(e)), typeof e != `string`))
++    throw new g(`Compact JWS must be a string or Uint8Array`);
++  let { 0: i, 1: a, 2: o, length: s } = e.split(`.`);
++  if (s !== 3) throw new g(`Invalid Compact JWS`);
++  return He({ payload: a, protected: i, signature: o }, n, r);
++}
++const B = (e) => Math.floor(e.getTime() / 1e3),
++  We = { s: 1, m: 60, h: 3600, d: 86400, w: 604800, y: 31557600 },
++  Ge =
++    /^(\+|\-)? ?(\d+|\d+\.\d+) ?(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)(?: (ago|from now))?$/i,
++  V = `check_failed`;
++function H(e) {
++  let t = Ge.exec(e);
++  if (!t || (t[4] && t[1])) throw TypeError(`Invalid time period format`);
++  let n = parseFloat(t[2]),
++    r = Math.round(n * We[t[3][0].toLowerCase()]);
++  return t[1] === `-` || t[4] === `ago` ? -r : r;
++}
++function U(e, t) {
++  if (!Number.isFinite(t)) throw TypeError(`Invalid ${e} input`);
++  return t;
++}
++function W(e, t) {
++  return typeof e == `number`
++    ? U(t, e)
++    : e instanceof Date
++      ? U(t, B(e))
++      : B(new Date()) + H(e);
++}
++const Ke = (e) =>
++    e.includes(`/`) ? e.toLowerCase() : `application/${e.toLowerCase()}`,
++  qe = (e, t) =>
++    typeof e == `string`
++      ? t.includes(e)
++      : Array.isArray(e)
++        ? t.some((t) => e.includes(t))
++        : !1;
++function G(e, t, n = !1) {
++  let r = e[t];
++  if (r !== void 0 || n) {
++    if (typeof r != `number`)
++      throw new f(`"${t}" claim must be a number`, e, t, `invalid`);
++    return r;
++  }
++}
++function K(e, t) {
++  throw new f(`unexpected "${t}" claim value`, e, t, V);
++}
++function Je(e, t, r = {}) {
++  let i;
++  try {
++    i = JSON.parse(n.decode(t));
++  } catch {}
++  if (!C(i)) throw new _(`JWT Claims Set must be a top-level JSON object`);
++  let { typ: a } = r;
++  if (a && (typeof e.typ != `string` || Ke(e.typ) !== Ke(a)))
++    throw new f(`unexpected "typ" JWT header value`, i, `typ`, V);
++  let {
++      requiredClaims: o = [],
++      issuer: s,
++      subject: c,
++      audience: l,
++      maxTokenAge: u,
++    } = r,
++    d = [...o];
++  (u !== void 0 && d.push(`iat`),
++    l !== void 0 && d.push(`aud`),
++    c !== void 0 && d.push(`sub`),
++    s !== void 0 && d.push(`iss`));
++  for (let e of new Set(d.reverse()))
++    if (!Object.hasOwn(i, e))
++      throw new f(`missing required "${e}" claim`, i, e, `missing`);
++  (s !== void 0 && !(Array.isArray(s) ? s : [s]).includes(i.iss) && K(i, `iss`),
++    c !== void 0 && i.sub !== c && K(i, `sub`),
++    l !== void 0 && !qe(i.aud, typeof l == `string` ? [l] : l) && K(i, `aud`));
++  let { clockTolerance: m } = r,
++    h = 0;
++  if (typeof m == `string`) h = H(m);
++  else if (m !== void 0) {
++    if (typeof m != `number`)
++      throw TypeError(`Invalid clockTolerance option type`);
++    h = m;
++  }
++  U(`clockTolerance option`, h);
++  let { currentDate: g } = r,
++    v = U(`currentDate option`, B(g || new Date())),
++    y = G(i, `iat`, u !== void 0),
++    b = G(i, `nbf`);
++  if (b !== void 0 && b > v + h)
++    throw new f(`"nbf" claim timestamp check failed`, i, `nbf`, V);
++  let x = G(i, `exp`);
++  if (x !== void 0 && x <= v - h)
++    throw new p(`"exp" claim timestamp check failed`, i, `exp`, V);
++  if (u !== void 0) {
++    let e = v - y,
++      t = typeof u == `number` ? u : H(u);
++    if (e - h > t)
++      throw new p(
++        `"iat" claim timestamp check failed (too far in the past)`,
++        i,
++        `iat`,
++        V,
++      );
++    if (e < 0 - h)
++      throw new f(
++        `"iat" claim timestamp check failed (it should be in the past)`,
++        i,
++        `iat`,
++        V,
++      );
++  }
++  return i;
++}
++var Ye = class {
++  #e;
++  constructor(e) {
++    if (!C(e)) throw TypeError(`JWT Claims Set MUST be an object`);
++    this.#e = structuredClone(e);
++  }
++  data() {
++    return e.encode(JSON.stringify(this.#e));
++  }
++  get iss() {
++    return this.#e.iss;
++  }
++  set iss(e) {
++    this.#e.iss = e;
++  }
++  get sub() {
++    return this.#e.sub;
++  }
++  set sub(e) {
++    this.#e.sub = e;
++  }
++  get aud() {
++    return this.#e.aud;
++  }
++  set aud(e) {
++    this.#e.aud = e;
++  }
++  set jti(e) {
++    this.#e.jti = e;
++  }
++  set nbf(e) {
++    this.#e.nbf = W(e, `setNotBefore`);
++  }
++  set exp(e) {
++    this.#e.exp = W(e, `setExpirationTime`);
++  }
++  set iat(e) {
++    e === void 0
++      ? (this.#e.iat = B(new Date()))
++      : typeof e == `string`
++        ? (this.#e.iat = U(`setIssuedAt`, B(new Date()) + H(e)))
++        : (this.#e.iat = W(e, `setIssuedAt`));
++  }
++};
++async function Xe(e, t, n) {
++  let r = await Ue(e, Ve(n), t);
++  if (!r[2]) throw new _(`JWTs MUST NOT use unencoded payload`);
++  let i = { payload: Je(r[1], r[0], n), protectedHeader: r[1] };
++  return typeof t == `function` ? { ...i, key: r[3] } : i;
++}
++function Ze(e) {
++  return e?.b64 === !1 && Array.isArray(e.crit) && e.crit.includes(`b64`);
++}
++async function Qe(e, t) {
++  let { protectedHeader: n, unprotectedHeader: a } = e;
++  if (!n && !a)
++    throw new g(
++      `either setProtectedHeader or setUnprotectedHeader must be called before #sign()`,
++    );
++  if (!ce(n, a))
++    throw new g(
++      `JWS Protected and JWS Unprotected Header Parameter names must be disjoint`,
++    );
++  let o = { ...n, ...a };
++  Pe(g, n);
++  let s = Fe(g, Me, e.crit, n, o),
++    c = !0;
++  if (s.includes(`b64`) && ((c = n.b64), typeof c != `boolean`))
++    throw new g(
++      `The "b64" (base64url-encode payload) Header Parameter must be a boolean`,
++    );
++  let { alg: l } = o;
++  if (typeof l != `string` || !l)
++    throw new g(`JWS "alg" (Algorithm) Header Parameter missing or invalid`);
++  let u = Be(l),
++    d,
++    f;
++  if (c) {
++    let t = (e.encoded ??= []);
++    ((t[0] ??= se(e.payload)), (t[1] ??= i(t[0])), (d = t[0]), (f = t[1]));
++  } else ((f = e.payload), (d = ``));
++  let p, m;
++  n
++    ? ((p = se(JSON.stringify(n))), (m = i(p)))
++    : ((p = ``), (m = new Uint8Array()));
++  let h = r(m, i(`.`), f),
++    _ = { signature: se(await Le(u, await De(u, t, `sign`), h)), payload: d };
++  return (n && (_.protected = p), a && (_.header = a), _);
++}
++var $e = class {
++    #e;
++    #t;
++    #n;
++    constructor(e) {
++      if (!(e instanceof Uint8Array))
++        throw TypeError(`payload must be an instance of Uint8Array`);
++      this.#e = e;
++    }
++    setProtectedHeader(e) {
++      return (pe(this.#t, `setProtectedHeader`), (this.#t = e), this);
++    }
++    setUnprotectedHeader(e) {
++      return (pe(this.#n, `setUnprotectedHeader`), (this.#n = e), this);
++    }
++    async sign(e, t) {
++      return Qe(
++        {
++          payload: this.#e,
++          protectedHeader: this.#t,
++          unprotectedHeader: this.#n,
++          crit: t?.crit,
++        },
++        e,
++      );
++    }
++  },
++  et = class {
++    #e;
++    #t;
++    constructor(e) {
++      this.#e = new $e(e);
++    }
++    setProtectedHeader(e) {
++      return (this.#e.setProtectedHeader(e), (this.#t = e), this);
++    }
++    async sign(e, t) {
++      if (Ze(this.#t))
++        throw TypeError(
++          `use the flattened module for creating JWS with b64: false`,
++        );
++      let n = await this.#e.sign(e, t);
++      return `${n.protected}.${n.payload}.${n.signature}`;
++    }
++  },
++  tt = class {
++    #e;
++    #t;
++    constructor(e = {}) {
++      this.#t = new Ye(e);
++    }
++    setIssuer(e) {
++      return ((this.#t.iss = e), this);
++    }
++    setSubject(e) {
++      return ((this.#t.sub = e), this);
++    }
++    setAudience(e) {
++      return ((this.#t.aud = e), this);
++    }
++    setJti(e) {
++      return ((this.#t.jti = e), this);
++    }
++    setNotBefore(e) {
++      return ((this.#t.nbf = e), this);
++    }
++    setExpirationTime(e) {
++      return ((this.#t.exp = e), this);
++    }
++    setIssuedAt(e) {
++      return ((this.#t.iat = e), this);
++    }
++    setProtectedHeader(e) {
++      return ((this.#e = e), this);
++    }
++    async sign(e, t) {
++      let n = new et(this.#t.data());
++      if ((n.setProtectedHeader(this.#e), Ze(this.#e)))
++        throw new _(`JWTs MUST NOT use unencoded payload`);
++      return n.sign(e, t);
++    }
++  };
++const nt = `"alg" (Algorithm)`;
++function rt(e = `JWK "alg" (Algorithm) Parameter`) {
++  throw new h(`Invalid or unsupported ${e} value`);
++}
++function it(e, t) {
++  return (typeof e == `string` ? (z[e] ?? Ae[e]) : void 0) ?? rt(t);
++}
++const q = (e, t) => {
++    if (e.byteLength !== t.length) return !1;
++    for (let n = 0; n < e.byteLength; n++) if (e[n] !== t[n]) return !1;
++    return !0;
++  },
++  at = (e) => ({ data: e, pos: 0 }),
++  J = (e) => {
++    let t = e.data[e.pos++];
++    if (t === void 0) throw Error(`Unexpected end of ASN.1 input`);
++    return t;
++  },
++  Y = (e) => {
++    let t = J(e);
++    if (t & 128) {
++      let n = t & 127,
++        r = 0;
++      for (let t = 0; t < n; t++) r = (r << 8) | J(e);
++      return r;
++    }
++    return t;
++  },
++  X = (e, t, n) => {
++    if (J(e) !== t) throw Error(n);
++  },
++  ot = (e, t) => {
++    if (t < 0 || e.pos + t > e.data.length)
++      throw Error(`Unexpected end of ASN.1 input`);
++    let n = e.data.subarray(e.pos, e.pos + t);
++    return ((e.pos += t), n);
++  },
++  st = (e) => {
++    X(e, 6, `Expected algorithm OID`);
++    let t = Y(e);
++    return ot(e, t);
++  };
++function ct(e, t) {
++  if (
++    (X(e, 48, `Invalid ${t === `spki` ? `SPKI` : `PKCS#8`} structure`),
++    Y(e),
++    t === `pkcs8`)
++  ) {
++    X(e, 2, `Expected version field`);
++    let t = Y(e);
++    e.pos += t;
++  }
++  (X(e, 48, `Expected algorithm identifier`), Y(e));
++}
++const lt = (e) => {
++    let t = st(e);
++    if (q(t, [43, 101, 110])) return `X25519`;
++    if (!q(t, [42, 134, 72, 206, 61, 2, 1]))
++      throw Error(`Unsupported key algorithm`);
++    X(e, 6, `Expected curve OID`);
++    let n = Y(e),
++      r = ot(e, n);
++    if (q(r, [42, 134, 72, 206, 61, 3, 1, 7])) return `P-256`;
++    if (q(r, [43, 129, 4, 0, 34])) return `P-384`;
++    if (q(r, [43, 129, 4, 0, 35])) return `P-521`;
++    throw Error(`Unsupported named curve`);
++  },
++  ut = async (e, t, n, r) => {
++    let i = it(n, nt);
++    i.secret && rt(nt);
++    let a = e === `spki`,
++      o;
++    if (i.resolve)
++      try {
++        let n = at(t);
++        (ct(n, e), (o = i.resolve({ crv: lt(n) })));
++      } catch {
++        throw new h(`Invalid or unsupported key format`);
++      }
++    else o = i.subtle;
++    return crypto.subtle.importKey(e, t, o, r?.extractable ?? a, i.usages[+!a]);
++  },
++  dt = (e, t) => ae(e.replace(t, ``)),
++  ft = (e, t, n) => {
++    let r = dt(e, /(?:-----(?:BEGIN|END) PRIVATE KEY-----|\s)/g);
++    return ut(`pkcs8`, r, t, n);
++  };
++function pt(e) {
++  let t = typeof e == `string` ? z[e] : void 0;
++  if (!t || t.secret)
++    throw new h(`Unsupported "alg" value for a JSON Web Key Set`);
++  return t;
++}
++function mt(e) {
++  if (!e || typeof e != `object`) return !1;
++  let { keys: t } = e;
++  return Array.isArray(t) && t.every(C);
++}
++var ht = class {
++  #e;
++  #t = new WeakMap();
++  constructor(e) {
++    if (!mt(e)) throw new v(`JSON Web Key Set malformed`);
++    this.#e = structuredClone(e);
++  }
++  jwks() {
++    return this.#e;
++  }
++  async getKey(e, t) {
++    let { alg: n, kid: r } = { ...e, ...t?.header },
++      i = pt(n),
++      a = this.#e.keys.filter(
++        (e) =>
++          i.kty.includes(e.kty) &&
++          (typeof r != `string` || r === e.kid) &&
++          ((typeof e.alg != `string` && e.kty !== `AKP`) || n === e.alg) &&
++          (typeof e.use != `string` || e.use === `sig`) &&
++          (!Array.isArray(e.key_ops) || e.key_ops.includes(`verify`)) &&
++          (!i.crv || e.crv === i.crv),
++      ),
++      { 0: o, length: s } = a;
++    if (s === 0) throw new y();
++    if (s !== 1) {
++      let e = new b(),
++        t = this.#t;
++      throw (
++        (e[Symbol.asyncIterator] = async function* () {
++          for (let e of a)
++            try {
++              yield await gt(t, e, i);
++            } catch {}
++        }),
++        e
++      );
++    }
++    return gt(this.#t, o, i);
++  }
++};
++async function gt(e, t, n) {
++  let r = e.get(t) || e.set(t, { __proto__: null }).get(t);
++  if (r[n.alg] === void 0) {
++    let e = await _e(n, { ...t, alg: n.alg, ext: !0 });
++    if (e.type !== `public`)
++      throw new v(`JSON Web Key Set members must be public keys`);
++    r[n.alg] = e;
++  }
++  return r[n.alg];
++}
++function _t(e) {
++  let t = new ht(e),
++    n = async (e, n) => t.getKey(e, n);
++  return (
++    Object.defineProperty(n, "jwks", {
++      value: () => structuredClone(t.jwks()),
++    }),
++    n
++  );
++}
++function vt() {
++  return (
++    typeof Reflect.get(globalThis, "WebSocketPair") < `u` ||
++    (typeof navigator < `u` && navigator.userAgent === `Cloudflare-Workers`) ||
++    (typeof Reflect.get(globalThis, "EdgeRuntime") < `u` &&
++      Reflect.get(globalThis, "EdgeRuntime") === `vercel`)
++  );
++}
++let yt;
++(typeof navigator > `u` ||
++  !navigator.userAgent?.startsWith?.(`Mozilla/5.0 `)) &&
++  (yt = `jose/v6.2.9`);
++const bt = Symbol();
++async function xt(e, t, n, r = fetch) {
++  let i = await r(e, {
++    method: `GET`,
++    signal: n,
++    redirect: `manual`,
++    headers: t,
++  }).catch((e) => {
++    throw e.name === `TimeoutError` ? new x() : e;
++  });
++  if (i.status !== 200)
++    throw new d(`Expected 200 OK from the JSON Web Key Set HTTP response`);
++  try {
++    return await i.json();
++  } catch {
++    throw new d(`Failed to parse the JSON Web Key Set HTTP response as JSON`);
++  }
++}
++const St = Symbol();
++function Ct(e, t) {
++  return !(
++    typeof e != `object` ||
++    !e ||
++    !(`uat` in e) ||
++    typeof e.uat != `number` ||
++    Date.now() - e.uat >= t ||
++    !(`jwks` in e) ||
++    !C(e.jwks) ||
++    !Array.isArray(e.jwks.keys) ||
++    !Array.prototype.every.call(e.jwks.keys, C)
++  );
++}
++var wt = class {
++  #e;
++  #t;
++  #n;
++  #r;
++  #i;
++  #a;
++  #o;
++  #s;
++  #c;
++  #l;
++  constructor(e, t) {
++    if (!(e instanceof URL)) throw TypeError(`url must be an instance of URL`);
++    this.#e = new URL(e.href);
++    let n = t ?? {};
++    ((this.#t = typeof n.timeoutDuration == `number` ? n.timeoutDuration : 5e3),
++      (this.#n =
++        typeof n.cooldownDuration == `number` ? n.cooldownDuration : 3e4),
++      (this.#r = typeof n.cacheMaxAge == `number` ? n.cacheMaxAge : 6e5),
++      (this.#o = new Headers(n.headers)),
++      yt && !this.#o.has(`User-Agent`) && this.#o.set(`User-Agent`, yt),
++      this.#o.has(`accept`) ||
++        (this.#o.set(`accept`, `application/json`),
++        this.#o.append(`accept`, `application/jwk-set+json`)),
++      (this.#s = n[bt]));
++    let r = n[St];
++    r !== void 0 &&
++      ((this.#l = r),
++      Ct(r, this.#r) &&
++        ((this.#i = this.#l.uat), (this.#c = _t(this.#l.jwks))));
++  }
++  pendingFetch() {
++    return !!this.#a;
++  }
++  #u(e) {
++    return typeof this.#i == `number` && Date.now() < this.#i + e;
++  }
++  coolingDown() {
++    return this.#u(this.#n);
++  }
++  fresh() {
++    return this.#u(this.#r);
++  }
++  jwks() {
++    return this.#c && this.#c.jwks;
++  }
++  async getKey(e, t) {
++    (!this.#c || !this.fresh()) && (await this.reload());
++    try {
++      return await this.#c(e, t);
++    } catch (n) {
++      if (n instanceof y && this.coolingDown() === !1)
++        return (await this.reload(), this.#c(e, t));
++      throw n;
++    }
++  }
++  async reload() {
++    (this.#a && vt() && (this.#a = void 0),
++      (this.#a ||= xt(
++        this.#e.href,
++        this.#o,
++        AbortSignal.timeout(this.#t),
++        this.#s,
++      )
++        .then((e) => {
++          ((this.#c = _t(e)),
++            this.#l && ((this.#l.uat = Date.now()), (this.#l.jwks = e)),
++            (this.#i = Date.now()));
++        })
++        .finally(() => {
++          this.#a = void 0;
++        })),
++      await this.#a);
++  }
++};
++function Tt(e, t) {
++  let n = new wt(e, t),
++    r = async (e, t) => n.getKey(e, t);
++  return (
++    Object.defineProperties(r, {
++      coolingDown: { get: () => n.coolingDown(), enumerable: !0 },
++      fresh: { get: () => n.fresh(), enumerable: !0 },
++      reload: { value: () => n.reload(), enumerable: !0 },
++      reloading: { get: () => n.pendingFetch(), enumerable: !0 },
++      jwks: { value: () => n.jwks(), enumerable: !0 },
++    }),
++    r
++  );
++}
++async function Et(e, t, n) {
++  if (typeof e != `string` || e.indexOf(`-----BEGIN PRIVATE KEY-----`) !== 0)
++    throw TypeError(`"pkcs8" must be PKCS#8 formatted string`);
++  return ft(e, t, n);
++}
++var Dt = class extends Error {
++  status;
++  http;
++  constructor(e, t, n = 400) {
++    super(t); ( (this.status = e), (this.http = n));
++  }
++};
++const Ot = (e) => !!e.FIRESTORE_EMULATOR_HOST;
++let kt = null;
++function At(e) {
++  return e.TEST_JWKS && Ot(e)
++    ? _t(JSON.parse(e.TEST_JWKS))
++    : ((kt ??= Tt(
++        new URL(
++          `https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com`,
++        ),
++        { cacheMaxAge: 216e5 },
++      )),
++      kt);
++}
++async function jt(e, t) {
++  let n = /^Bearer\s+(.+)$/i.exec(t ?? ``);
++  if (!n) throw new Dt(`unauthenticated`, `Sign in first.`, 401);
++  try {
++    let { payload: t } = await Xe(n[1], At(e), {
++        issuer: `https://securetoken.google.com/${e.FIREBASE_PROJECT_ID}`,
++        audience: e.FIREBASE_PROJECT_ID,
++        algorithms: [`RS256`],
++        clockTolerance: 30,
++      }),
++      r = typeof t.sub == `string` ? t.sub : ``;
++    if (!r || r.length > 128) throw Error(`no sub`);
++    if (typeof t.auth_time == `number` && t.auth_time > Date.now() / 1e3 + 30)
++      throw Error(`auth_time`);
++    return {
++      uid: r,
++      email: typeof t.email == `string` ? t.email : ``,
++      emailVerified: t.email_verified === !0,
++      admin: t.admin === !0,
++    };
++  } catch {
++    throw new Dt(
++      `unauthenticated`,
++      `Invalid or expired sign-in. Sign in again.`,
++      401,
++    );
++  }
++}
++const Mt = new Map();
++function Nt(e) {
++  if (!e)
++    throw Error(
++      `Service account key missing (wrangler secret put FIREBASE_SA_JSON)`,
++    );
++  let t = JSON.parse(e);
++  if (!t.client_email || !t.private_key)
++    throw Error(`Service account key is not valid JSON key`);
++  return t;
++}
++async function Pt(e, t) {
++  let n = Nt(e),
++    r = `${n.client_email}|${t}`,
++    i = Mt.get(r),
++    a = Math.floor(Date.now() / 1e3);
++  if (i && i.exp - 60 > a) return i.token;
++  let o = await Et(n.private_key, `RS256`),
++    s = await new tt({ scope: t })
++      .setProtectedHeader({ alg: `RS256`, typ: `JWT` })
++      .setIssuer(n.client_email)
++      .setAudience(`https://oauth2.googleapis.com/token`)
++      .setIssuedAt(a)
++      .setExpirationTime(a + 3600)
++      .sign(o),
++    c = await fetch(`https://oauth2.googleapis.com/token`, {
++      method: `POST`,
++      headers: { "content-type": `application/x-www-form-urlencoded` },
++      body: new URLSearchParams({
++        grant_type: `urn:ietf:params:oauth:grant-type:jwt-bearer`,
++        assertion: s,
++      }),
++    });
++  if (!c.ok)
++    throw Error(
++      `OAuth token failed: ${c.status} ${(await c.text()).slice(0, 200)}`,
++    );
++  let l = await c.json();
++  return (
++    Mt.set(r, { token: l.access_token, exp: a + (l.expires_in || 3600) }),
++    l.access_token
++  );
++}
++const Ft = {
++    "Access-Control-Allow-Origin": `*`,
++    "Access-Control-Allow-Headers": `authorization,content-type`,
++    "Access-Control-Allow-Methods": `POST,OPTIONS`,
++  },
++  Z = (e) => new Response(null, { status: e, headers: Ft }),
++  Q = new Map(),
++  It = new Map(),
++  $ = (e) => typeof e == `string` && /^[a-zA-Z0-9_-]{1,260}$/.test(e);
++function Lt(e, t, n) {
++  let r = t?.from?.stringValue,
++    i = t?.to?.stringValue;
++  if (!$(r) || !$(i) || ![r, i].includes(e) || r === i) return;
++  let a = t.status?.stringValue;
++  if (n)
++    return a === `accepted` && n.senderUid?.stringValue === e
++      ? [e === i ? r : i, `message`]
++      : void 0;
++  if (a === `pending` && e === r) return [i, `request`];
++  if (a !== `accepted`) return;
++  let o = t.via?.stringValue === `welcome`;
++  if (e === (o ? r : i)) return [o ? i : r, `accepted`];
++}
++async function Rt(e, t) {
++  if (e.method === `OPTIONS`) return Z(204);
++  if (e.method !== `POST` || new URL(e.url).pathname !== `/notify`)
++    return Z(404);
++  if (Number(e.headers.get(`content-length`)) > 2048) return Z(413);
++  let { pair: n, message: r } = (await e.json().catch(() => ({}))) || {};
++  if (!$(n) || (r !== void 0 && !$(r))) return Z(400);
++  let i = await jt(
++    { FIREBASE_PROJECT_ID: `radiusmeet` },
++    e.headers.get(`authorization`),
++  ).catch(() => null);
++  if (!i || !$(i.uid)) return Z(401);
++  let a = i.uid,
++    o = Date.now();
++  for (let e of [Q, It]) for (let [t, n] of e) n.until < o && e.delete(t);
++  let s = It.get(a) || { count: 0, until: o + 6e4 };
++  if ((It.set(a, s), ++s.count > 40)) return Z(429);
++  let c = n + `/` + (r || `contact`) + `/` + a;
++  if (Q.has(c)) return Z(204);
++  let l = t.FIREBASE_SA_JSON;
++  if (
++    JSON.parse(l).client_email !==
++    `radiusmeet-notifications@radiusmeet.iam.gserviceaccount.com`
++  )
++    return Z(503);
++  let u = {
++    Authorization:
++      `Bearer ` +
++      (await Pt(
++        l,
++        `https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/firebase.messaging`,
++      )),
++    "Content-Type": `application/json`,
++  };
++  async function d(e) {
++    let t = await fetch(
++      `https://firestore.googleapis.com/v1/projects/radiusmeet/databases/(default)/documents/` +
++        e,
++      { headers: u, redirect: `error` },
++    );
++    if (t.status === 404) return null;
++    if (!t.ok) throw Error(`Firestore`);
++    return t.json();
++  }
++  let f = await d(`contactLinks/` + n);
++  if (!f) return Z(204);
++  let p = r ? await d(`conversations/` + n + `/messages/` + r) : f;
++  if (!p || !(Math.abs(o - Date.parse(p.updateTime)) < 12e4)) return Z(204);
++  let m = Lt(a, f.fields, r ? p.fields : null);
++  if (!m || n !== [a, m[0]].sort().join(`_`)) return Z(204);
++  let [h, g] = m,
++    [_, v, y] = await Promise.all([
++      d(`blocks/` + a + `/blocked/` + h),
++      d(`blocks/` + h + `/blocked/` + a),
++      d(`profiles/` + a + `?mask.fieldPaths=banned`),
++    ]);
++  if (_ || v || !y || y.fields?.banned?.booleanValue) return Z(204);
++  let b = await d(
++    `pushDevices/` + h + `/tokens?pageSize=10&orderBy=updated%20desc`,
++  );
++  if (Q.has(c)) return Z(204);
++  Q.set(c, { until: o + 12e4 });
++  for (let e of b?.documents || []) {
++    let t = e.fields?.token?.stringValue;
++    if (!t) continue;
++    let n = await fetch(
++      `https://fcm.googleapis.com/v1/projects/radiusmeet/messages:send`,
++      {
++        method: `POST`,
++        headers: u,
++        body: JSON.stringify({
++          message: {
++            token: t,
++            android: { priority: `HIGH`, ttl: `3600s` },
++            data: { uid: h, kind: g, event: p.updateTime + `:` + g },
++          },
++        }),
++      },
++    );
++    (n.ok || console.warn(`FCM delivery failed`, n.status),
++      await n.body?.cancel());
++  }
++  return Z(204);
++}
++var zt = {
++  fetch(e, t) {
++    return Rt(e, t).catch(() => Z(503));
++  },
++};
++export { zt as default };
+diff --git a/notification-worker/worker.test.mjs b/notification-worker/worker.test.mjs
+new file mode 100644
+index 0000000..fb74bac
+--- /dev/null
++++ b/notification-worker/worker.test.mjs
+@@ -0,0 +1,45 @@
++import {test} from "node:test";
++import assert from "node:assert/strict";
++import {generateKeyPair, exportJWK, exportPKCS8, SignJWT} from "jose";
++
++test("Worker checks identity and stored events before sending an alert", async t => {
++  const {privateKey,publicKey}=await generateKeyPair("RS256",{extractable:true});
++  const keys=[{...await exportJWK(publicKey),kid:"test",alg:"RS256"}];
++  const token=await new SignJWT({auth_time:Math.floor(Date.now()/1000)})
++    .setProtectedHeader({alg:"RS256",kid:"test"})
++    .setIssuer("https://securetoken.google.com/radiusmeet")
++    .setAudience("radiusmeet").setSubject("alice").setIssuedAt().setExpirationTime("5m").sign(privateKey);
++  const env={FIREBASE_SA_JSON:JSON.stringify({
++    private_key:await exportPKCS8(privateKey),
++    client_email:"radiusmeet-notifications@radiusmeet.iam.gserviceaccount.com"
++  })};
++  const sends=[];
++  const field=stringValue=>({stringValue});
++  let blocked=false, old=false;
++  const original=globalThis.fetch;
++  t.after(()=>{globalThis.fetch=original});
++  globalThis.fetch=async (url,opts)=>{
++    const path=String(url);
++    const doc=fields=>Response.json({fields,updateTime:new Date(Date.now()-(old?300000:0)).toISOString()});
++    if(path.includes("service_accounts/v1/jwk"))return Response.json({keys});
++    if(path.includes("oauth2.googleapis.com"))return Response.json({access_token:"mock",expires_in:3600});
++    if(path.includes("/contactLinks/"))return doc({from:field("alice"),to:field("bob"),status:field("accepted"),via:field("welcome")});
++    if(path.includes("/messages/"))return doc({senderUid:field(path.endsWith("forged")?"bob":"alice")});
++    if(path.includes("/blocks/"))return blocked?doc({}):new Response(null,{status:404});
++    if(path.includes("/profiles/"))return doc({});
++    if(path.includes("/pushDevices/bob/"))return Response.json({documents:[{fields:{token:field("mock-device")}}]});
++    if(path.includes("fcm.googleapis.com")){sends.push(JSON.parse(opts.body).message);return Response.json({});}
++    throw Error("Unexpected request");
++  };
++  const worker=(await import("./worker.js")).default;
++  const send=(message,jwt=token)=>worker.fetch(new Request("https://local.test/notify",{method:"POST",headers:{authorization:"Bearer "+jwt},body:JSON.stringify({pair:"alice_bob",message})}),env);
++  assert.equal((await send("fake","invalid")).status,401);
++  assert.equal((await send()).status,204);
++  assert.equal((await send("first")).status,204);
++  await send("first");
++  await send("forged");
++  old=true; await send("stale"); old=false;
++  blocked=true; await send("blocked");
++  assert.deepEqual(sends.map(m=>[m.data.uid,m.data.kind]),[["bob","accepted"],["bob","message"]]);
++  assert.ok(sends.every(m=>m.token==="mock-device" && !m.notification && !m.data.body));
++});
+-- 
+2.53.0.windows.2
+
+
+From b6579462bf922b5da034a04f67750b77b7e3975e Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 07:52:17 +0530
+Subject: [PATCH 6/7] Increment Android version code to 21
+
+---
+ android/app/build.gradle | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index 072f803..a8e3722 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -14,7 +14,7 @@ android {
+         applicationId "app.radiusmeet.android"
+         minSdkVersion rootProject.ext.minSdkVersion
+         targetSdkVersion rootProject.ext.targetSdkVersion
+-        versionCode 20
++        versionCode 21
+         versionName "2.0.0"
+         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+         aaptOptions {
+-- 
+2.53.0.windows.2
+
+
+From 0df8408cee748ab8cf60f969d9fd7a956c8bfbea Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 08:18:22 +0530
+Subject: [PATCH 7/7] Link Android Gradle build from the project root and add
+ bundle run configuration
+
+---
+ .idea/AndroidProjectSystem.xml   |  6 ++++++
+ .idea/gradle.xml                 | 22 ++++++++++++++++++++++
+ .idea/misc.xml                   |  6 +++++-
+ .run/Build Signed Bundle.run.xml | 14 ++++++++++++++
+ chatgpt_changes.md               |  6 ++++++
+ 5 files changed, 53 insertions(+), 1 deletion(-)
+ create mode 100644 .idea/AndroidProjectSystem.xml
+ create mode 100644 .idea/gradle.xml
+ create mode 100644 .run/Build Signed Bundle.run.xml
+
+diff --git a/.idea/AndroidProjectSystem.xml b/.idea/AndroidProjectSystem.xml
+new file mode 100644
+index 0000000..4a53bee
+--- /dev/null
++++ b/.idea/AndroidProjectSystem.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project version="4">
++  <component name="AndroidProjectSystem">
++    <option name="providerId" value="com.android.tools.idea.GradleProjectSystem" />
++  </component>
++</project>
+\ No newline at end of file
+diff --git a/.idea/gradle.xml b/.idea/gradle.xml
+new file mode 100644
+index 0000000..57de541
+--- /dev/null
++++ b/.idea/gradle.xml
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project version="4">
++  <component name="GradleMigrationSettings" migrationVersion="1" />
++  <component name="GradleSettings">
++    <option name="linkedExternalProjectsSettings">
++      <GradleProjectSettings>
++        <option name="testRunner" value="CHOOSE_PER_TEST" />
++        <option name="externalProjectPath" value="$PROJECT_DIR$/android" />
++        <option name="gradleJvm" value="#GRADLE_LOCAL_JAVA_HOME" />
++        <option name="modules">
++          <set>
++            <option value="$PROJECT_DIR$/android" />
++            <option value="$PROJECT_DIR$/android/app" />
++            <option value="$PROJECT_DIR$/android/capacitor-cordova-android-plugins" />
++            <option value="$PROJECT_DIR$/node_modules/@capacitor/android/capacitor" />
++            <option value="$PROJECT_DIR$/node_modules/@capacitor/share/android" />
++          </set>
++        </option>
++      </GradleProjectSettings>
++    </option>
++  </component>
++</project>
+\ No newline at end of file
+diff --git a/.idea/misc.xml b/.idea/misc.xml
+index c08a2df..47f8828 100644
+--- a/.idea/misc.xml
++++ b/.idea/misc.xml
+@@ -1,5 +1,9 @@
+ <project version="4">
+-  <component name="ProjectRootManager" version="2">
++  <component name="ExternalStorageConfigurationManager" enabled="true" />
++  <component name="ProjectRootManager" version="2" languageLevel="JDK_21" default="true" project-jdk-name="jbr-21" project-jdk-type="JavaSDK">
+     <output url="file://$PROJECT_DIR$/out" />
+   </component>
++  <component name="ProjectType">
++    <option name="id" value="Android" />
++  </component>
+ </project>
+\ No newline at end of file
+diff --git a/.run/Build Signed Bundle.run.xml b/.run/Build Signed Bundle.run.xml
+new file mode 100644
+index 0000000..86a3f11
+--- /dev/null
++++ b/.run/Build Signed Bundle.run.xml	
+@@ -0,0 +1,14 @@
++<component name="ProjectRunConfigurationManager">
++  <configuration default="false" name="Build Signed Bundle" type="GradleRunConfiguration" factoryName="Gradle">
++    <ExternalSystemSettings>
++      <option name="externalProjectPath" value="$PROJECT_DIR$/android" />
++      <option name="externalSystemIdString" value="GRADLE" />
++      <option name="taskNames">
++        <list>
++          <option value=":app:bundleRelease" />
++        </list>
++      </option>
++    </ExternalSystemSettings>
++    <method v="2" />
++  </configuration>
++</component>
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+index 8b9a7f0..6127c05 100644
+--- a/chatgpt_changes.md
++++ b/chatgpt_changes.md
+@@ -45,3 +45,9 @@ Built and installed RadiusMeet-push-test.apk as an in-place debug update on the
+ TypeScript, the production web build, Android packaging, signature verification and checks for the Worker endpoint and pending registration code passed. The Worker simulation used ephemeral test credentials and mocked Firebase endpoints. It covered welcome acceptance, contact messages, forged or stale requests, blocked contacts and duplicate suppression. A separate simulation verified that Always stays selected on registration failure, retries, clears pending status on success and stops on Off.
+ 
+ The live Worker could not be reached from the workspace. Confirm that the version containing notification-worker/worker.js has production traffic. With Always selected and the app in the background, verify a real notification from a second updated account. Initialization alone does not confirm a successful push registration or delivery.
++
++## 18 December 2026 | Signing from the main folder and store media
++
++The main Android Studio project now links to the existing android Gradle project. After reopening the root and syncing, choose Build Signed Bundle in the run configurations. It runs :app:bundleRelease using the existing release signing configuration and the web assets already synced into Android. After web changes, refresh the packaged assets before signing. The output path is android/app/build/outputs/bundle/release/app-release.aab. A dry run confirmed the signing and bundle tasks. No release bundle was generated by that check.
++
++Captured on the Redmi Note 8 Pro in Aisha's demo conversation. The six Play screenshots use the app viewport at 1080 by 2134 pixels, excluding system bars. The vertical video features demo gameplay and animated gifts. Nothing was uploaded to Play or YouTube.
+-- 
+2.53.0.windows.2
+

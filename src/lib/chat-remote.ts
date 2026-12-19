@@ -1,3 +1,4 @@
+import { notifyContact } from "@/lib/notify";
 /**
  * Real chat between Firebase members (BUG-017).
  *
@@ -93,6 +94,7 @@ const firestoreImpl: RemoteChatImpl = {
       createdAt: now,
     });
     await batch.commit();
+    notifyContact(id, msg.id);
   },
   async markRead(me, peer) {
     const db = getFirebaseDb();

@@ -1,3 +1,4 @@
+import { WelcomeCard } from "@/components/welcome";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -282,6 +283,7 @@ function Inbox() {
           </div>
         </div>
       ) : null}
+      {onList && uid && !isAdmin && <WelcomeCard key={uid} />}
       {onList ? <HomeList inbox={q.data?.conversations ?? []} discoverable={discoverable} /> : (
         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
       )}

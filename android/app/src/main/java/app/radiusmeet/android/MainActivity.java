@@ -10,6 +10,16 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
+    @Override public void onStart() {
+        super.onStart();
+        AlertService.visible = true;
+    }
+
+    @Override public void onStop() {
+        AlertService.visible = false;
+        super.onStop();
+    }
+
     private static final int COARSE_REQ = 4611;
     private String pendingGeoOrigin;
     private GeolocationPermissions.Callback pendingGeoCallback;
@@ -17,6 +27,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // Registered before the WebView loads, so window.RadiusMeetBillingNative exists on first page load (BUG-026).
+        registerPlugin(AlertBridge.class);
         registerPlugin(BillingBridge.class);
         // Task 46: shared profile links (app links, radiusmeet://, Play Install Referrer, share sheet).
         registerPlugin(ShareLinkBridge.class);

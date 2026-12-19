@@ -1088,3 +1088,52 @@ describe("task 55: free in-game emoji reactions", () => {
     await assertFails(setDoc(r(A), ok()));
   });
 });
+
+describe("Personal welcome and Android alerts", () => {
+  const settings = {target:B, enabled:true, audience:"all"};
+  const link = {members:PAIR,from:A,to:B,fromName:"A",via:"welcome",status:"accepted",createdAt:1,updatedAt:1};
+  beforeEach(async () => {
+    await seed(async store => {
+      for (const id of [A,B,C]) await setDoc(doc(store,"profiles",id),profile(id,{discoverable:false}));
+    });
+    await assertSucceeds(setDoc(doc(db(B,{admin:true}),"settings/welcome"),settings));
+  });
+  test("only the owner can link their own chat profile", async () => {
+    await assertFails(setDoc(doc(db(A),"settings/welcome"),{...settings,target:A}));
+    await assertFails(setDoc(doc(db(D,{admin:true}),"settings/welcome"),settings));
+    await assertFails(getDoc(doc(db(null),"settings/welcome")));
+    await assertSucceeds(getDoc(doc(db(A),"settings/welcome")));
+  });
+  test("free contact can chat both ways with Find friends off", async () => {
+    await assertSucceeds(setDoc(doc(db(A),"contactLinks",CONV),link));
+    await assertSucceeds(sendBatch(db(A),A,B));
+    await assertSucceeds(sendBatch(db(B),B,A,{id:"reply"}));
+  });
+  test("no direct friendship with another user or through normal lookup", async () => {
+    await assertFails(setDoc(doc(db(A),"contactLinks",A+"_"+C),{...link,members:[A,C],to:C}));
+    await assertFails(setDoc(doc(db(A),"contactLinks",CONV),{...link,via:"lookup"}));
+  });
+  test("disabled and excluded profiles cannot join, matching profiles can", async () => {
+    const ref = doc(db(B,{admin:true}),"settings/welcome");
+    const dest = doc(db(A),"contactLinks",CONV);
+    await updateDoc(ref,{enabled:false});
+    await assertFails(setDoc(dest,link));
+    await updateDoc(ref,{enabled:true,audience:"man"});
+    await assertFails(setDoc(dest,link));
+    await updateDoc(ref,{audience:"woman"});
+    await assertSucceeds(setDoc(dest,link));
+  });
+  test("a block prevents joining", async () => {
+    await seed(store=>setDoc(doc(store,"blocks",B,"blocked",A),{createdAt:1}));
+    await assertFails(setDoc(doc(db(A),"contactLinks",CONV),link));
+  });
+  test("device registration is private and can be disabled by its owner", async () => {
+    const path = "pushDevices/"+A+"/tokens/device";
+    const data = {token:"test",updated:serverTimestamp()};
+    await assertSucceeds(setDoc(doc(db(A),path),data));
+    await assertFails(getDoc(doc(db(B),path)));
+    await assertFails(setDoc(doc(db(B),path),data));
+    await assertFails(deleteDoc(doc(db(B),path)));
+    await assertSucceeds(deleteDoc(doc(db(A),path)));
+  });
+});

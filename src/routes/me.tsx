@@ -1,4 +1,6 @@
-import { PUSH_READY, getPhoneNotify, getStrangerNotify, setPhoneNotify, setStrangerNotify } from "@/lib/stranger-world";
+import { WelcomeSettings } from "@/components/welcome";
+import { AlertSettings } from "@/components/alerts";
+import { getStrangerNotify, setStrangerNotify } from "@/lib/stranger-world";
 import { sentence } from "@/lib/utils";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -273,8 +275,6 @@ function SoundBox() {
 /** Task 108: how new people (stranger world) notify me; contacts keep the Sound / Vibrate switches. */
 function StrangerNotifyBox() {
   const [mode, setMode] = useState(() => getStrangerNotify());
-  const [push, setPush] = useState(() => getPhoneNotify());
-  const [note, setNote] = useState<string | null>(null);
   const opt = (id: "badge" | "loud", label: string) => (
     <label className="flex items-center gap-2">
       <input
@@ -296,22 +296,7 @@ function StrangerNotifyBox() {
       {opt("badge", "Badge only (no sound)")}
       {opt("loud", "Loud: sound and/or vibration (uses the switches above)")}
       <p className="text-[11px] text-muted">On the Chats home, new people only ever show as a number on the Find friends button.</p>
-      {PUSH_READY ? (
-        <label className="mt-2 flex items-center gap-2 border-t border-border pt-2">
-          <input
-            type="checkbox"
-            data-testid="phone-notify"
-            checked={push}
-            onChange={(e) => {
-              const on = e.target.checked;
-              setPush(on);
-              void setPhoneNotify(on).then((r) => setNote(r.ok ? null : "Phone notifications aren't available yet."));
-            }}
-          />
-          Phone notifications (while the app is closed)
-        </label>
-      ) : null}
-      {note ? <p className="text-[11px] text-gold">{note}</p> : null}
+
     </div>
   );
 }
@@ -600,6 +585,8 @@ function Me() {
             <LocationBox />
             <ThemeBox />
             <SoundBox />
+            {p.is_admin && <WelcomeSettings key={p.user_id} name={p.display_name} />}
+            <AlertSettings />
             <StrangerNotifyBox />
             {/* Task 66 step 2: no share link while Meet new people is OFF. */}
             {p.discoverable ? <ShareProfileBox /> : null}
@@ -616,12 +603,6 @@ function Me() {
               </Link>
             ) : null}
 
-            {p.is_admin ? (
-              <p className="mt-3 text-xs text-gold">
-                Admin: chat, video, gifts, and unlocks are free. Users messaging you are not charged for admin
-                threads (wire free-with-admin flag when you add live peers).
-              </p>
-            ) : null}
 
             {msg ? <p className="mt-2 text-sm text-muted">{msg}</p> : null}
 

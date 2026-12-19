@@ -77,6 +77,7 @@ function buzz(kind: FeedbackKind) {
 
 /** Play the feedback for something the OTHER person did (never call it for my own actions). */
 export function playFeedback(kind: FeedbackKind) {
+  if (kind === "message" && typeof document !== "undefined" && (document.hidden || localStorage.getItem("rm_alert_mode") === "off")) return;
   if (typeof window === "undefined") return;
   const s = getFeedbackSettings();
   const log = ((window as unknown as { __rmFeedback?: Array<{ kind: FeedbackKind; sound: boolean; vibrate: boolean }> }).__rmFeedback ??= []);

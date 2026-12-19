@@ -1,0 +1,568 @@
+/**
+ * Firestore security rules tests (task 7e). Runs against the local Firestore emulator:
+ *   npm run test:rules
+ * (scripts/test-rules.mjs starts the emulator with firebase-tools and runs this file.)
+ * Uses a "demo-" project id, so nothing ever touches the real Firebase project.
+ */
+import { after, before, beforeEach, describe, test } from "node:test";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+} from "@firebase/rules-unit-testing";
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc, collection, writeBatch, increment, setLogLevel, deleteField } from "firebase/firestore";
+
+// Denied writes are expected in these tests; keep the output readable.
+setLogLevel("silent");
+
+const PROJECT = "demo-radiusmeet";
+const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+
+let env;
+const A = "uidA";
+const B = "uidB";
+const C = "uidC";
+const D = "uidD";
+const PAIR = [A, B].sort();
+const CONV = PAIR.join("_");
+
+const db = (uid, claims) => (uid ? env.authenticatedContext(uid, claims).firestore() : env.unauthenticatedContext().firestore());
+const seed = (fn) => env.withSecurityRulesDisabled((ctx) => fn(ctx.firestore()));
+
+function sendBatch(fdb, me, peer, msg = {}) {
+  const members = [me, peer].sort();
+  const id = members.join("_");
+  const b = writeBatch(fdb);
+  b.set(
+    doc(fdb, "conversations", id),
+    { members, lastBody: "hi", lastAt: Date.now(), lastSender: me, unread: { [peer]: increment(1), [me]: 0 } },
+    { merge: true },
+  );
+  b.set(doc(fdb, "conversations", id, "messages", msg.id ?? "m1"), {
+    senderUid: msg.senderUid ?? me,
+    body: msg.body ?? "hello",
+    kind: msg.kind ?? "text",
+    payload: msg.payload ?? null,
+    createdAt: Date.now(),
+  });
+  return b.commit();
+}
+
+const profile = (uid, extra = {}) => ({
+  userId: uid, displayName: uid, age: 25, gender: "woman", seeking: "men",
+  bio: "", photoData: null, area: "X", lat: null, lng: null, searchRadiusKm: 50, updatedAt: 1, ...extra,
+});
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: PROJECT,
+    firestore: { host, port: Number(port), rules: fs.readFileSync(path.resolve("firestore.rules"), "utf8") },
+  });
+});
+after(async () => env?.cleanup());
+beforeEach(async () => {
+  await env.clearFirestore();
+  // Task 20: chats/calls need the two profiles; A and C are men, B and D are women.
+  await seed(async (f) => {
+    await setDoc(doc(f, "profiles", A), profile(A, { gender: "man", seeking: "women" }));
+    await setDoc(doc(f, "profiles", B), profile(B));
+    await setDoc(doc(f, "profiles", C), profile(C, { gender: "man", seeking: "women" }));
+    await setDoc(doc(f, "profiles", D), profile(D));
+  });
+});
+
+describe("profiles", () => {
+  test("owner can write, others can't, signed-out can't read", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
+    await assertFails(setDoc(doc(db(B), "profiles", A), profile(A)));
+    await assertSucceeds(getDoc(doc(db(B), "profiles", A)));
+    await assertFails(getDoc(doc(db(null), "profiles", A)));
+  });
+  test("can't make yourself admin", async () => {
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { isAdmin: true })));
+    await assertSucceeds(setDoc(doc(db(A, { admin: true }), "profiles", A), profile(A, { isAdmin: true })));
+  });
+  test("presence + status (tasks 7d, 13)", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: Date.now(), status: "looking" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { status: "invisible" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: "now" }));
+    await assertFails(updateDoc(doc(db(B), "profiles", A), { lastActiveAt: Date.now() }));
+  });
+});
+
+describe("BUG-043/044: admin flag and private contact details", () => {
+  test("other users can't read private info; owner and admin can", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", A, "private", "info"), { email: "a@t.io", phone: "+1" }));
+    await assertSucceeds(getDoc(doc(db(A), "profiles", A, "private", "info")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "profiles", A, "private", "info")));
+    await assertFails(getDoc(doc(db(B), "profiles", A, "private", "info")));
+    await assertFails(getDoc(doc(db(null), "profiles", A, "private", "info")));
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A, "private", "info"), { email: "a2@t.io", phone: "+2", updatedAt: 1 }));
+    await assertFails(setDoc(doc(db(B), "profiles", A, "private", "info"), { email: "x@t.io" }));
+    await assertFails(setDoc(doc(db(A), "profiles", A, "private", "info"), { email: "a@t.io", isAdmin: true }));
+    await assertFails(setDoc(doc(db(A), "profiles", A, "private", "other"), { email: "a@t.io" }));
+  });
+  test("public profile can't carry email or phone", async () => {
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { email: "a@t.io" })));
+    await assertFails(setDoc(doc(db(A), "profiles", A), profile(A, { phone: "+1" })));
+    await assertSucceeds(setDoc(doc(db(A), "profiles", A), profile(A)));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { email: "a@t.io" }));
+  });
+  test("owner can remove old isAdmin/email/phone; isAdmin true refused without claim", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", A), profile(A, { isAdmin: true, email: "a@t.io", phone: "+1" })));
+    // The old doc blocks plain updates until the fields are removed.
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 5 }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 5, email: deleteField(), phone: deleteField() }));
+    await assertSucceeds(
+      updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 5, isAdmin: deleteField(), email: deleteField(), phone: deleteField() }),
+    );
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { lastActiveAt: 6 }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { isAdmin: true }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { isAdmin: false }));
+    await seed((f) => setDoc(doc(f, "profiles", B), profile(B, { isAdmin: true })));
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B), { isAdmin: deleteField(), lastActiveAt: 1 }, { merge: true }));
+  });
+});
+
+describe("task 37: radius search location privacy", () => {
+  test("only a 6-char geohash, never exact coordinates", async () => {
+    await assertSucceeds(setDoc(doc(db(B), "profiles", B), profile(B, { geohash: "ttnfv2", country: "IN" })));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { lat: 28.6139, lng: 77.209 })));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { lat: 12.97 }));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { geohash: "ttnfv2xyz" })));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { geohash: "ttnfa2" })));
+    await assertFails(setDoc(doc(db(B), "profiles", B), profile(B, { country: "India" })));
+    await assertSucceeds(updateDoc(doc(db(B), "profiles", B), { geohash: null, country: null }));
+  });
+  test("old exact coordinates may stay until re-saved, but can't be changed", async () => {
+    await seed((f) => setDoc(doc(f, "profiles", D), profile(D, { lat: 1.5, lng: 2.5 })));
+    await assertSucceeds(updateDoc(doc(db(D), "profiles", D), { lastActiveAt: 5 }));
+    await assertFails(updateDoc(doc(db(D), "profiles", D), { lat: 1.6 }));
+    await assertSucceeds(updateDoc(doc(db(D), "profiles", D), { lat: null, lng: null }));
+  });
+  test("hide distance / hide from people within 2 km: women only", async () => {
+    await assertSucceeds(updateDoc(doc(db(B), "profiles", B), { hideDistance: true, hideNearby: true }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { hideDistance: true }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { hideNearby: true }));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { hideDistance: false, hideNearby: false }));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { hideNearby: "yes" }));
+  });
+});
+
+describe("money data is server-only", () => {
+  test("wallets / purchases / withdraw / support can't be written by clients", async () => {
+    await assertFails(setDoc(doc(db(A), "wallets", A), { credits: 99999 }));
+    await assertFails(setDoc(doc(db(B), "wallets", A), { credits: 99999 }));
+    await assertFails(setDoc(doc(db(A), "wallets", A, "ledger", "x"), { amount: 1 }));
+    await assertFails(setDoc(doc(db(A), "purchases", "p"), { uid: A }));
+    await assertFails(setDoc(doc(db(A), "withdrawRequests", "w"), { userId: A }));
+    await assertFails(setDoc(doc(db(A), "supportThreads", A), { x: 1 }));
+  });
+  test("own wallet readable, other wallet not; admin reads all", async () => {
+    await seed((f) => setDoc(doc(f, "wallets", A), { credits: 5 }));
+    await assertSucceeds(getDoc(doc(db(A), "wallets", A)));
+    await assertFails(getDoc(doc(db(B), "wallets", A)));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "wallets", A)));
+  });
+});
+
+// BUG-037: client-written wallet mirror with an append-only ledger.
+describe("wallet mirror (BUG-037)", () => {
+  const W = (o = {}) => ({
+    credits: 0, freeTexts: 3, earningsBase: 0, creditsSpent: 0, creditsPurchased: 0, hasPlan: false,
+    womanBonusGranted: false, foundingBonusGranted: false, dailyDay: "", dailyStreak: 0, claims: {},
+    earnings: 0, withdrawable: 0, version: 1, lastCommit: "c1", lastPurchase: "", updatedAt: 1, ...o,
+  });
+  const delta = (version, credits, o = {}) => ({ type: "delta", version, commitId: "c", at: 1, credits, creditsPurchased: 0, creditsSpent: 0, earningsBase: 0, freeTexts: 0, ...o });
+  function commit(fdb, uid, wallet, rows) {
+    const b = writeBatch(fdb);
+    for (const [id, data] of rows) b.set(doc(fdb, "wallets", uid, "ledger", id), data);
+    b.set(doc(fdb, "wallets", uid), wallet);
+    return b.commit();
+  }
+  const buy = (fdb, prev, token, version) => commit(fdb, A, W({ credits: prev + 100, creditsPurchased: 100 * (version - 1), hasPlan: true, version, lastPurchase: `p_${token}` }),
+    [[`v${version}`, delta(version, 100)], [`p_${token}`, { type: "purchase", productId: "starter", credits: 100, version, at: 1 }]]);
+
+  test("owner creates + updates with matching ledger rows; others can't", async () => {
+    await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
+    await assertFails(commit(db(B), A, W({ credits: 5, version: 2 }), [["v2", delta(2, 0)]]));
+    await assertSucceeds(buy(db(A), 5, "tok1", 2));
+    await assertSucceeds(getDoc(doc(db(A), "wallets", A, "ledger", "p_tok1")));
+    await assertFails(getDoc(doc(db(B), "wallets", A, "ledger", "p_tok1")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "wallets", A, "ledger", "v2")));
+  });
+  test("refused: no ledger row, wrong delta, version skip, negative, unknown keys, reuse of a token", async () => {
+    await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
+    await assertFails(setDoc(doc(db(A), "wallets", A), W({ credits: 900, version: 2 })));
+    await assertFails(commit(db(A), A, W({ credits: 900, version: 2 }), [["v2", delta(2, 1)]]));
+    await assertFails(commit(db(A), A, W({ credits: 5, version: 3 }), [["v3", delta(3, 0)]]));
+    await assertFails(commit(db(A), A, W({ credits: -1, version: 2 }), [["v2", delta(2, -6)]]));
+    await assertFails(commit(db(A), A, W({ credits: 5, version: 2, admin: true }), [["v2", delta(2, 0)]]));
+    // More purchased credits without a new purchase row.
+    await assertFails(commit(db(A), A, W({ credits: 105, creditsPurchased: 100, version: 2 }), [["v2", delta(2, 100)]]));
+    await assertSucceeds(buy(db(A), 5, "tok1", 2));
+    // Same token again: the row exists, create-only.
+    await assertFails(buy(db(A), 105, "tok1", 3));
+    await assertSucceeds(buy(db(A), 105, "tok2", 3));
+  });
+  test("BUG-039: pre-mirror purchases create once with p_legacy_<uid>, never on update", async () => {
+    const leg = (uid, credits, version) => [`p_legacy_${uid}`, { type: "purchase", productId: "legacy", credits, version, at: 1 }];
+    // Without the legacy row the create is refused (the bug); someone else's legacy id is refused.
+    await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)]]));
+    await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)], leg(B, 40, 1)]));
+    // BUG-040: creditsPurchased must match the legacy row (+ the lastPurchase row).
+    await assertFails(commit(db(A), A, W({ credits: 40, creditsPurchased: 1000000, hasPlan: true }), [["v1", delta(1, 40)], leg(A, 1, 1)]));
+    await assertFails(commit(db(A), A, W({ credits: 60, creditsPurchased: 99, hasPlan: true, lastPurchase: "p_t0" }),
+      [["v1", delta(1, 60)], leg(A, 40, 1), ["p_t0", { type: "purchase", productId: "starter", credits: 20, version: 1, at: 1 }]]));
+    await assertSucceeds(commit(db(B), B, W({ credits: 60, creditsPurchased: 60, hasPlan: true, lastPurchase: "p_t0" }),
+      [["v1", delta(1, 60)], leg(B, 40, 1), ["p_t0", { type: "purchase", productId: "starter", credits: 20, version: 1, at: 1 }]]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true }), [["v1", delta(1, 40)], leg(A, 40, 1)]));
+    // Later increases can't use a legacy row again (exists, version != 1, or lastPurchase p_legacy_).
+    await assertFails(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2 }), [["v2", delta(2, 100)], leg(A, 100, 2)]));
+    await assertFails(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2, lastPurchase: `p_legacy_${A}` }), [["v2", delta(2, 100)]]));
+    await assertFails(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2, lastPurchase: "p_legacy_x" }), [["v2", delta(2, 100)], leg("x", 100, 2)]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 140, creditsPurchased: 140, hasPlan: true, version: 2, lastPurchase: "p_tokL" }),
+      [["v2", delta(2, 100)], ["p_tokL", { type: "purchase", productId: "starter", credits: 100, version: 2, at: 1 }]]));
+  });
+  test("BUG-041: creditsPurchased rise must equal the lastPurchase row credits", async () => {
+    const row = (credits, version) => ({ type: "purchase", productId: "starter", credits, version, at: 1 });
+    // Create without legacy row: inflated rise refused, exact accepted.
+    await assertFails(commit(db(A), A, W({ credits: 1, creditsPurchased: 500, hasPlan: true, lastPurchase: "p_c1" }), [["v1", delta(1, 1)], ["p_c1", row(1, 1)]]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 10, creditsPurchased: 10, hasPlan: true, lastPurchase: "p_c1" }), [["v1", delta(1, 10)], ["p_c1", row(10, 1)]]));
+    // Update: inflated rise refused, exact rise accepted.
+    await assertFails(commit(db(A), A, W({ credits: 11, creditsPurchased: 1000, hasPlan: true, version: 2, lastPurchase: "p_x" }), [["v2", delta(2, 1)], ["p_x", row(1, 2)]]));
+    await assertSucceeds(commit(db(A), A, W({ credits: 40, creditsPurchased: 40, hasPlan: true, version: 2, lastPurchase: "p_x" }), [["v2", delta(2, 30)], ["p_x", row(30, 2)]]));
+  });
+  test("ledger is append-only", async () => {
+    await assertSucceeds(commit(db(A), A, W({ credits: 5 }), [["v1", delta(1, 5)]]));
+    await assertFails(updateDoc(doc(db(A), "wallets", A, "ledger", "v1"), { credits: 500 }));
+    await assertFails(deleteDoc(doc(db(A), "wallets", A, "ledger", "v1")));
+    await assertFails(deleteDoc(doc(db(A), "wallets", A)));
+    // A loose ledger row without the wallet change.
+    await assertFails(setDoc(doc(db(A), "wallets", A, "ledger", "v9"), delta(9, 1)));
+  });
+});
+
+describe("conversations + messages (BUG-017)", () => {
+  test("members can send and read; others can't read", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await assertSucceeds(getDoc(doc(db(B), "conversations", CONV)));
+    await assertSucceeds(getDoc(doc(db(B), "conversations", CONV, "messages", "m1")));
+    await assertFails(getDoc(doc(db(C), "conversations", CONV)));
+    await assertFails(getDoc(doc(db(C), "conversations", CONV, "messages", "m1")));
+  });
+  test("sender must be the signed-in user", async () => {
+    await assertFails(sendBatch(db(A), A, B, { senderUid: B }));
+  });
+  test("outsider can't write into someone else's conversation", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    const f = db(C);
+    await assertFails(setDoc(doc(f, "conversations", CONV, "messages", "x"), {
+      senderUid: C, body: "spam", kind: "text", payload: null, createdAt: Date.now(),
+    }));
+  });
+  test("message size cap and kinds", async () => {
+    await assertFails(sendBatch(db(A), A, B, { body: "x".repeat(2001) }));
+    await assertFails(sendBatch(db(A), A, B, { kind: "photo" }));
+    await assertSucceeds(sendBatch(db(A), A, B, { kind: "gift", body: "Rose", payload: "rose" }));
+  });
+  test("messages can't be edited or deleted", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    const ref = doc(db(A), "conversations", CONV, "messages", "m1");
+    await assertFails(updateDoc(ref, { body: "changed" }));
+    await assertFails(deleteDoc(ref));
+  });
+  test("refused when blocked, either way", async () => {
+    await seed((f) => setDoc(doc(f, "blocks", B, "blocked", A), { by: B, peer: A, blockedAt: 1 }));
+    await assertFails(sendBatch(db(A), A, B));
+    await assertFails(sendBatch(db(B), B, A, { id: "m2" }));
+  });
+  test("mark read: only my own unread counter", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await assertSucceeds(updateDoc(doc(db(B), "conversations", CONV), { [`unread.${B}`]: 0 }));
+    await assertFails(updateDoc(doc(db(B), "conversations", CONV), { [`unread.${A}`]: 5 }));
+  });
+});
+
+describe("blocks", () => {
+  test("blocker owns the list; blocked person can read the doc about them", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "blocks", A, "blocked", B), { by: A, peer: B, blockedAt: 1 }));
+    await assertFails(setDoc(doc(db(C), "blocks", A, "blocked", C), { by: C, peer: C, blockedAt: 1 }));
+    await assertSucceeds(getDoc(doc(db(B), "blocks", A, "blocked", B)));
+    await assertFails(getDoc(doc(db(C), "blocks", A, "blocked", B)));
+    await assertFails(deleteDoc(doc(db(B), "blocks", A, "blocked", B)));
+    await assertSucceeds(deleteDoc(doc(db(A), "blocks", A, "blocked", B)));
+  });
+});
+
+describe("reports + call ratings", () => {
+  const report = (uid, extra = {}) => ({
+    reporterUid: uid, peerId: B, reason: "spam", details: "x", status: "open", createdAt: 1, ...extra,
+  });
+  test("anyone signed in can report; only admin reads / resolves", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "reports", "r1"), report(A)));
+    await assertFails(setDoc(doc(db(A), "reports", "r2"), report(B)));
+    await assertFails(setDoc(doc(db(A), "reports", "r3"), report(A, { reason: "boring" })));
+    await assertFails(setDoc(doc(db(A), "reports", "r4"), report(A, { details: "x".repeat(1001) })));
+    await assertFails(getDoc(doc(db(A), "reports", "r1")));
+    const admin = db(C, { admin: true });
+    await assertSucceeds(getDoc(doc(admin, "reports", "r1")));
+    await assertSucceeds(updateDoc(doc(admin, "reports", "r1"), { status: "resolved" }));
+    await assertFails(updateDoc(doc(admin, "reports", "r1"), { details: "edited" }));
+  });
+  test("call ratings: 1-5 stars, rater = me, admin-only read", async () => {
+    const r = (extra = {}) => ({ raterUid: A, stars: 4, comment: "", createdAt: 1, ...extra });
+    await assertSucceeds(addDoc(collection(db(A), "callRatings"), r()));
+    await assertFails(addDoc(collection(db(A), "callRatings"), r({ stars: 6 })));
+    await assertFails(addDoc(collection(db(A), "callRatings"), r({ raterUid: B })));
+    await assertSucceeds(setDoc(doc(db(A), "callRatings", "k"), r()));
+    await assertFails(getDoc(doc(db(A), "callRatings", "k")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "callRatings", "k")));
+  });
+});
+
+describe("calls (WebRTC signaling)", () => {
+  const call = (extra = {}) => ({ callerUid: A, calleeUid: B, callerName: "A", kind: "video", status: "ringing", ...extra });
+  test("caller creates, both read, outsiders can't", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertFails(setDoc(doc(db(A), "calls", "c2"), call({ callerUid: C })));
+    await assertFails(setDoc(doc(db(A), "calls", "c3"), call({ kind: "screen" })));
+    await assertSucceeds(getDoc(doc(db(B), "calls", "c1")));
+    await assertFails(getDoc(doc(db(C), "calls", "c1")));
+  });
+  test("callee answers; nobody swaps the people on the call", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertSucceeds(updateDoc(doc(db(B), "calls", "c1"), { status: "answered" }));
+    await assertFails(updateDoc(doc(db(B), "calls", "c1"), { calleeUid: C }));
+    await assertFails(updateDoc(doc(db(C), "calls", "c1"), { status: "ended" }));
+  });
+  test("ICE candidates: only people on the call", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertSucceeds(addDoc(collection(db(A), "calls", "c1", "callerCandidates"), { c: 1 }));
+    await assertFails(addDoc(collection(db(C), "calls", "c1", "callerCandidates"), { c: 1 }));
+    await assertFails(addDoc(collection(db(A), "calls", "c1", "otherSide"), { c: 1 }));
+  });
+  test("no calls when blocked, either way", async () => {
+    await seed((f) => setDoc(doc(f, "blocks", B, "blocked", A), { by: B, peer: A, blockedAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "calls", "c1"), call()));
+    await assertFails(setDoc(doc(db(B), "calls", "c2"), call({ callerUid: B, calleeUid: A })));
+  });
+});
+
+describe("batch 3: men <-> women only (task 20)", () => {
+  test("man-man and woman-woman chats are refused, man-woman works", async () => {
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await assertFails(sendBatch(db(A), A, C));
+    await assertFails(sendBatch(db(B), B, D));
+  });
+  test("same-side calls are refused", async () => {
+    const call = (callee) => ({ callerUid: A, calleeUid: callee, callerName: "A", kind: "audio", status: "ringing" });
+    await assertSucceeds(setDoc(doc(db(A), "calls", "k1"), call(B)));
+    await assertFails(setDoc(doc(db(A), "calls", "k2"), call(C)));
+  });
+  test("no chat with someone without a profile", async () => {
+    await assertFails(sendBatch(db(A), A, "uidNobody"));
+  });
+  test("a gift sent into an existing man-man conversation is refused", async () => {
+    const id = [A, C].sort().join("_");
+    await seed((f) => setDoc(doc(f, "conversations", id), { members: [A, C].sort(), lastBody: "", lastAt: 1, lastSender: A, unread: {} }));
+    await assertFails(sendBatch(db(A), A, C, { kind: "gift", body: "Rose", payload: "rose" }));
+  });
+});
+
+describe("batch 3: admin-only profile fields (tasks 27-29)", () => {
+  test("owner can't give themselves Star, unban, or clear a selfie warning", async () => {
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { star: true }));
+    await assertFails(setDoc(doc(db("uidNew"), "profiles", "uidNew"), profile("uidNew", { banned: false })));
+    await seed((f) => updateDoc(doc(f, "profiles", B), { banned: true, selfieReview: "warned", selfieWarnAt: 1 }));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { banned: false }));
+    await assertFails(updateDoc(doc(db(B), "profiles", B), { selfieReview: "ok" }));
+    await assertSucceeds(updateDoc(doc(db(B), "profiles", B), { bio: "still fine" }));
+  });
+  test("admin may change only the admin fields", async () => {
+    const admin = db(C, { admin: true });
+    await assertSucceeds(updateDoc(doc(admin, "profiles", B), { star: true }));
+    await assertSucceeds(updateDoc(doc(admin, "profiles", B), { banned: true, bannedReason: "x" }));
+    await assertFails(updateDoc(doc(admin, "profiles", B), { bio: "edited by admin" }));
+  });
+  test("badge values", async () => {
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { badge: "gold" }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { badge: "platinum" }));
+  });
+  test("admin block-from-users: admin writes it, the user can't lift it", async () => {
+    const admin = db(C, { admin: true });
+    await assertSucceeds(setDoc(doc(admin, "blocks", B, "blocked", A), { by: "admin", peer: A, blockedAt: 1 }));
+    await assertFails(deleteDoc(doc(db(B), "blocks", B, "blocked", A)));
+    await assertFails(sendBatch(db(A), A, B));
+    await assertFails(setDoc(doc(db(D), "blocks", D, "blocked", A), { by: "admin", peer: A, blockedAt: 1 }));
+  });
+});
+
+describe("batch 3: spend ledger (task 24)", () => {
+  const row = (extra = {}) => ({ spenderUid: A, receiverUid: B, kind: "gift", tokens: 8, share: 0.8, createdAt: 1, ...extra });
+  test("spender creates; receiver reads but can't write; others can't read", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "spendLedger", "e1"), row()));
+    await assertSucceeds(getDoc(doc(db(B), "spendLedger", "e1")));
+    await assertFails(getDoc(doc(db(C), "spendLedger", "e1")));
+    await assertFails(updateDoc(doc(db(B), "spendLedger", "e1"), { tokens: 999 }));
+    await assertFails(deleteDoc(doc(db(B), "spendLedger", "e1")));
+    await assertFails(setDoc(doc(db(B), "spendLedger", "e2"), row()));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "spendLedger", "e1")));
+  });
+  test("share can't be more than 10%, kinds and sizes are checked", async () => {
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e3"), row({ share: 5 })));
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e4"), row({ kind: "bonus" })));
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e5"), row({ tokens: 0 })));
+    await assertFails(setDoc(doc(db(A), "spendLedger", "e6"), row({ receiverUid: A })));
+  });
+});
+
+describe("batch 3: selfies (task 29)", () => {
+  const img = "data:image/jpeg;base64,AAAA";
+  test("owner writes a camera image; only owner and admin read", async () => {
+    await assertSucceeds(setDoc(doc(db(A), "selfies", A), { data: img, pose: "Touch your nose", at: 1 }));
+    await assertFails(setDoc(doc(db(A), "selfies", A), { data: "https://x/y.png", pose: "p", at: 1 }));
+    await assertFails(setDoc(doc(db(B), "selfies", A), { data: img, pose: "p", at: 1 }));
+    await assertFails(getDoc(doc(db(B), "selfies", A)));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "selfies", A)));
+  });
+});
+
+describe("task 50: founding members counter", () => {
+  const claim = (fdb, uid, n, count = n) => {
+    const b = writeBatch(fdb);
+    b.set(doc(fdb, "meta", "founding"), { count });
+    b.set(doc(fdb, "foundingMembers", uid), { n, createdAt: 1 });
+    return b.commit();
+  };
+  test("first and next members take one place each, with matching numbers", async () => {
+    await assertSucceeds(claim(db(A), A, 1));
+    await assertSucceeds(claim(db(B), B, 2));
+    await assertSucceeds(getDoc(doc(db(C), "meta", "founding")));
+    await assertSucceeds(getDoc(doc(db(C), "foundingMembers", A)));
+    await assertFails(getDoc(doc(db(null), "meta", "founding")));
+  });
+  test("no skipping, no second place, no editing, no place for someone else", async () => {
+    await assertFails(claim(db(A), A, 5)); // must start at 1
+    await assertSucceeds(claim(db(A), A, 1));
+    await assertFails(claim(db(A), A, 2)); // already has a place
+    await assertFails(claim(db(B), B, 3)); // skips a number
+    await assertFails(claim(db(B), B, 2, 3)); // counter and number differ
+    await assertFails(claim(db(B), C, 2)); // for another user
+    await assertFails(setDoc(doc(db(B), "meta", "founding"), { count: 2 })); // counter alone
+    await assertFails(setDoc(doc(db(B), "foundingMembers", B), { n: 2, createdAt: 1 })); // row alone
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { n: 7 }));
+    await assertFails(deleteDoc(doc(db(A), "foundingMembers", A)));
+    await assertFails(deleteDoc(doc(db(A), "meta", "founding")));
+  });
+  test("BUG-036: creditsGranted set once by the owner, never back", async () => {
+    await assertSucceeds(claim(db(A), A, 1)); // old row without the flag
+    await assertFails(updateDoc(doc(db(B), "foundingMembers", A), { creditsGranted: true }));
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: "yes" }));
+    await assertSucceeds(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: true }));
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: false }));
+    await assertFails(updateDoc(doc(db(A), "foundingMembers", A), { creditsGranted: true, n: 1 }));
+    const fb = db(B);
+    const b = writeBatch(fb);
+    b.set(doc(fb, "meta", "founding"), { count: 2 });
+    b.set(doc(fb, "foundingMembers", B), { n: 2, createdAt: 1, creditsGranted: false });
+    await assertFails(b.commit()); // created with false
+    const b2 = writeBatch(fb);
+    b2.set(doc(fb, "meta", "founding"), { count: 2 });
+    b2.set(doc(fb, "foundingMembers", B), { n: 2, createdAt: 1, creditsGranted: true });
+    await assertSucceeds(b2.commit());
+    await assertFails(updateDoc(doc(db(B), "foundingMembers", B), { creditsGranted: true })); // already set
+  });
+  test("needs a profile and stops at 500", async () => {
+    await assertFails(claim(db("noProfile"), "noProfile", 1));
+    await seed(async (f) => setDoc(doc(f, "meta", "founding"), { count: 500 }));
+    await assertFails(claim(db(A), A, 501));
+  });
+  test("Founding member profile flag only with a place", async () => {
+    await assertFails(updateDoc(doc(db(C), "profiles", C), { foundingMember: true }));
+    await assertSucceeds(claim(db(C), C, 1));
+    await assertSucceeds(updateDoc(doc(db(C), "profiles", C), { foundingMember: true }));
+  });
+});
+
+describe("task 46: shared profile links", () => {
+  const CODE = "AbCdEf2345";
+  const CODE2 = "ZyXwVu6789";
+  const publish = (fdb, uid, code, owner = uid) => {
+    const b = writeBatch(fdb);
+    b.set(doc(fdb, "shareLinks", code), { uid: owner, createdAt: Date.now() });
+    b.set(doc(fdb, "profiles", uid), { shareCode: code }, { merge: true });
+    return b.commit();
+  };
+  test("owner publishes a code with their profile; others can open it but not list", async () => {
+    await assertSucceeds(publish(db(A), A, CODE));
+    await assertSucceeds(getDoc(doc(db(B), "shareLinks", CODE)));
+    await assertFails(getDoc(doc(db(null), "shareLinks", CODE)));
+    const { getDocs } = await import("firebase/firestore");
+    await assertFails(getDocs(collection(db(B), "shareLinks")));
+    // Later profile saves keep the code without touching shareLinks.
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { bio: "new", shareCode: CODE }));
+  });
+  test("can't claim a link for someone else, a bad code, extra fields, or a code without its link", async () => {
+    await assertFails(publish(db(A), A, CODE, B));
+    await assertFails(setDoc(doc(db(A), "shareLinks", CODE), { uid: B, createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "shareLinks", "short"), { uid: A, createdAt: 1 }));
+    await assertFails(setDoc(doc(db(A), "shareLinks", CODE), { uid: A, createdAt: 1, age: 25 }));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { shareCode: CODE }));
+    // B's link can't be pointed at by A's profile.
+    await assertSucceeds(publish(db(B), B, CODE2));
+    await assertFails(updateDoc(doc(db(A), "profiles", A), { shareCode: CODE2 }));
+  });
+  test("reset: owner deletes the old link, nobody else can; links can't be edited", async () => {
+    await assertSucceeds(publish(db(A), A, CODE));
+    await assertFails(deleteDoc(doc(db(B), "shareLinks", CODE)));
+    await assertFails(updateDoc(doc(db(A), "shareLinks", CODE), { createdAt: 2 }));
+    await assertSucceeds(publish(db(A), A, CODE2));
+    await assertSucceeds(deleteDoc(doc(db(A), "shareLinks", CODE)));
+    await assertSucceeds(updateDoc(doc(db(A), "profiles", A), { shareCode: null }));
+  });
+});
+
+describe("task 38: agreements audit log", () => {
+  const row = { kind: "signup", version: "2026-12-04", at: 1 };
+  test("owner appends; others can't; nobody edits or deletes", async () => {
+    const ref = doc(db(A), "agreements", A, "events", "e1");
+    await assertSucceeds(setDoc(ref, row));
+    await assertSucceeds(addDoc(collection(db(A), "agreements", A, "events"), { ...row, kind: "purchase" }));
+    await assertFails(setDoc(doc(db(B), "agreements", A, "events", "e2"), row));
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "e3"), { ...row, kind: "other" }));
+    await assertFails(setDoc(doc(db(A), "agreements", A, "events", "e4"), { ...row, extra: 1 }));
+    await assertFails(updateDoc(ref, { version: "x" }));
+    await assertFails(deleteDoc(ref));
+    await assertSucceeds(getDoc(ref));
+    await assertFails(getDoc(doc(db(B), "agreements", A, "events", "e1")));
+    await assertSucceeds(getDoc(doc(db(C, { admin: true }), "agreements", A, "events", "e1")));
+  });
+});
+
+describe("task 44: bad-word list config/badWords", () => {
+  const list = { add: ["extraword"], allow: ["kutta"], updatedAt: 1 };
+  test("admin writes, signed-in users read, others can't write", async () => {
+    const adminRef = doc(db(C, { admin: true }), "config", "badWords");
+    await assertSucceeds(setDoc(adminRef, list));
+    await assertSucceeds(updateDoc(adminRef, { add: ["a", "b"], updatedAt: 2 }));
+    await assertFails(setDoc(adminRef, { ...list, extra: 1 }));
+    await assertFails(setDoc(adminRef, { ...list, add: "notalist" }));
+    await assertSucceeds(getDoc(doc(db(A), "config", "badWords")));
+    await assertFails(getDoc(doc(db(null), "config", "badWords")));
+    await assertFails(setDoc(doc(db(A), "config", "badWords"), list));
+    await assertFails(updateDoc(doc(db(A), "config", "badWords"), { add: [] }));
+    await assertFails(deleteDoc(doc(db(A), "config", "badWords")));
+    await assertFails(setDoc(doc(db(C, { admin: true }), "config", "other"), { a: 1 }));
+  });
+});
+
+describe("everything else is closed", () => {
+  test("unknown collections", async () => {
+    await assertFails(setDoc(doc(db(A), "anything", "x"), { a: 1 }));
+    await assertFails(getDoc(doc(db(A, { admin: true }), "anything", "x")));
+  });
+});

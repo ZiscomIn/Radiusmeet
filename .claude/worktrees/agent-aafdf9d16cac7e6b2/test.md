@@ -1,0 +1,229 @@
+# Test results & bug list
+
+The tester agent (`.claude/agents/e2e-tester.md`) adds new bugs at the **top** of the "Open bugs" list.
+The fixer handles them from the top down, then moves each fixed bug to "Fixed" with the date.
+
+**How to run:** `npm run dev`, then `node scripts/e2e/run-e2e.mjs` (report: `screenshots/e2e/report.json`)
+
+## Last run: 2026-12-04 (run 27, Task 46 share profile link + QR, commit cc2f546)
+| Area | Result | Notes |
+|---|---|---|
+| share link / QR / reset / sharing off (e2e share suite) | PASS | both runs; resolveShareCode requires profile.shareCode == code and not banned, so reset or off links show "Link not found" |
+| shareLinks rules review | PASS | get only (no list, codes can't be enumerated); create only with uid == own uid, 10-char code, keys uid/createdAt; no update, so someone else's code can't be taken over; delete only own |
+| profile shareCode rule | PASS | shareCode must be unchanged/null or a code whose shareLinks doc (getAfter) has uid == this profile; pointing at another user's code refused. Rules test "task 46" passes |
+| linked: profile/me, chat start (men<->women, same_gender refused), discover, setup/sign-in (pending link kept through login), admin | PASS | both runs |
+| privacy: profiles readable by any signed-in user incl. email/phone | FAIL | BUG-044 (pre-existing) |
+| phone | SKIP | not requested |
+| full e2e (27 suites) | PASS | 27/27 |
+| e2e:backend | PASS | 27/27 (first attempt 24/27 during a network outage, ERR_INTERNET_DISCONNECTED; rerun clean) |
+| test:rules | PASS | 47/47 |
+| typecheck | PASS | tsc clean |
+
+## Phone check: 2026-12-04 (run 26, live rules published, Redmi cipzvgfa49g6wgoj, commit 524d26a, read-only via CDP + Firestore REST)
+| check | result | note |
+|---|---|---|
+| live rules are the new ones | PASS | wallets/{uid} created 03:22Z with version 1 + ledger p_legacy_{uid} (40 credits), only possible under BUG-039+ rules |
+| wallet sync | PASS | wallet doc present (credits 48, creditsPurchased 40, version 1) |
+| presence / area sync (profiles update) | FAIL | BUG-043: stored profile has isAdmin true, token has no admin claim |
+
+## Previous run: 2026-12-04 (run 25, Task 49 radius refinements, commit 524d26a, Redmi cipzvgfa49g6wgoj debug APK)
+
+| Area | Result | Notes |
+|---|---|---|
+| radius choices 2/5/10/20/50/100/My country/Worldwide | PASS | browser + phone chips correct; snapRadius(25)=20, (35)=20, (75)=50, empty=20; saved "25" reads back as 20 |
+| first search starts "My country" | PASS | new user with no saved radius gets radius "country" |
+| Worldwide paywall (non-Silver) | PASS | api returns "country"; chip labelled "Worldwide (Silver)" |
+| home area: city list (Pune) | PASS | e2e radius suite |
+| home area: OpenStreetMap small town (Kasauli) | PASS | browser and phone WebView: geohash ttqxz3, country IN, Discover "Around Kasauli (home area)"; bogus place and blank give clear errors; double-tap Use keeps one consistent state |
+| switch back to current location | PASS | area/geohash restored from kept current values; phone account restored to current + 50 km after test |
+| location card once for everyone | PASS | shows with consent unset even with a known city (browser + phone), hidden once decided |
+| setup radius picker | WARN | BUG-042: setup choice no longer used by Discover |
+| linked: discover, profile/me, presence, demo, founding, ui, chat, paywall | PASS | both runs |
+| full e2e (26 suites) | PASS | 26/26 (radius suite ~95 s, slow but passing) |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 44/44 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 24, BUG-041 re-check: purchase rise == lastPurchase row credits, one purchase per version)
+
+| Area | Result | Notes |
+|---|---|---|
+| BUG-041 rules + wallet-sync review | PASS | rise tied to getAfter(lastPurchase).credits; legacy create uses first purchase only, later ones held back and re-added locally; landed-commit retry recomputes held amounts; consume still only for committed batch ids. No new loophole found (p_ row credits remain client-chosen, known design limit) |
+| linked: walletsync, payment, paymentReview, earnings, admin, founding, dailyfree, gifts | PASS | both runs |
+| phone (Redmi) | SKIP | not requested; rules not deployed |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 44/44 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 23, BUG-040 re-check: legacy row bound to creditsPurchased on create)
+
+| Area | Result | Notes |
+|---|---|---|
+| BUG-040 rules review | WARN | create with p_legacy_ now needs legacy credits == creditsPurchased - lastPurchase p_ row credits (rules tests mismatched refused / matching accepted, pass); fixer's gap confirmed as BUG-041 (low) |
+| linked: walletsync, payment, paymentReview, earnings, admin, founding, dailyfree, gifts | PASS | both runs |
+| phone (Redmi) | SKIP | not requested; rules not deployed |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 43/43 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 22, BUG-039 re-check: p_legacy_ row on wallet create)
+
+| Area | Result | Notes |
+|---|---|---|
+| BUG-039 rules review | WARN | legacy row refused on update, for other uid, when wallet exists, version!=1, and as lastPurchase on update (all tested, pass); loophole BUG-040: creditsPurchased on create not tied to legacy row credits (low, stats only) |
+| BUG-039 walletsync / rules test | PASS | walletsync both runs; rules test "BUG-039 ... never on update" passes |
+| linked: payment, paymentReview, earnings, admin, founding, dailyfree, gifts, walletsync | PASS | both runs |
+| phone (Redmi) | SKIP | rules not deployed to live project; phone still denied until user deploys firestore.rules |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 43/43 (first attempt hit port 8085 busy right after e2e:backend; retry clean) |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 21, BUG-038 re-check + admin withdraw ledger check + Redmi smoke)
+Browser + emulator + mock Firestore, plus debug APK from v2 (5300d52) on Redmi Note 8 Pro cipzvgfa49g6wgoj. No real purchases.
+| Area | Result | Notes |
+|---|---|---|
+| BUG-038 walletsync (fresh device, offline buy, back online) | PASS | both runs; code review: p_ rows written in same txn, consume only via committed-listener, returns false until every p_ row lands |
+| admin withdraw ledger check | WARN | no automated test; code review only. Rules allow admin read of spendLedger. Same-device / sample-peer earnings are never written to spendLedger, so those requests show a false "Mismatch" |
+| linked: payment, paymentReview, walletsync, earnings, admin, gifts, founding, dailyfree, video/audio/webrtc | PASS | both runs |
+| phone smoke (Redmi) | FAIL | launches, signed in, Wallet shows 48 credits, no crash/JS errors; but BUG-039: wallet mirror create permission-denied, retried forever |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 42/42 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 20, BUG-037 wallet mirror re-check)
+Browser + emulator + mock Firestore only; nothing installed on the phone. Real two-phone Firestore sync not proven.
+| Area | Result | Notes |
+|---|---|---|
+| BUG-037 walletsync suite | PASS | two phones don't fork, offline pushed later, clamp at 0, fresh device adopts server, token recorded once |
+| code review (money) | FAIL | BUG-038: purchase made before the first successful sync on a fresh device is wiped by "server wins" |
+| rules (emulator) | PASS | other user's wallet, version skip, wrong delta, reused token, creditsPurchased w/o p_ row, ledger update/delete all refused; credits/earningsBase still client-trusted (known interim, task 30) |
+| linked: payment, paymentReview, earnings, gifts, video/audio/webrtc, founding, admin, dailyfree | PASS | both runs |
+| full e2e (26 suites) | PASS | 26/26 |
+| e2e:backend | PASS | 26/26 |
+| test:rules | PASS | 42/42 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 19, BUG-036 re-check + wallet sync audit)
+Browser + emulator only; nothing installed on the phone.
+| Area | Result | Notes |
+|---|---|---|
+| BUG-036 | PASS | creditsGranted set in same transaction as grant; 2nd claim returns grantCredits false; rules: owner only, false/missing -> true once, never back, no other keys |
+| linked: founding, payment, paymentReview, earnings, admin | PASS | all pass in both runs |
+| wallet sync audit | FAIL | BUG-037: wallet/earnings live only in localStorage, lost on clear data / reinstall / new phone |
+| full e2e (25 suites) | PASS | 25/25 |
+| e2e:backend | PASS | 25/25 |
+| test:rules | PASS | exit 0 |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-04 (run 18, Task 50: demo profile labels/free-only + Founding member)
+Browser + emulator only; nothing installed on the phone. Real Firestore counter under concurrency on production not proven.
+| Area | Result | Notes |
+|---|---|---|
+| demo suite | PASS | labels, never online, gifts/calls/gift tokens refused "demo", no spend/earnings rows, /call/<demo> blocked, auto-hide |
+| founding suite | PASS | 20 credits once, welcome card once, chip, admins/banned skipped |
+| break-it (code review) | PASS | recordFounding returns early on 2nd call + wallet.foundingBonusGranted; rules: counter +1 only with own new row, <=500, foundingMember true needs foundingMembers/{uid} |
+| full e2e (25 suites) | PASS | 25/25 |
+| e2e:backend | PASS | 25/25 |
+| test:rules | PASS | all pass |
+| typecheck | PASS | tsc clean |
+
+## Previous run: 2026-12-03 (run 15, task 47 Forgot password)
+Browser only, Firebase reset endpoint mocked (no real emails sent).
+| Area | Result | Notes |
+|---|---|---|
+| forgotPassword suite | PASS | 4/4 runs; unknown email gets same neutral message as known; cooldown, invalid email, offline covered |
+| no email-exists leak | PASS | code review: auth/user-not-found mapped to the neutral success message; no other message names the account |
+| linked: auth, login/sign-up, verify email, setup, admin | PASS | auth/profile/admin suites pass in all runs |
+| full e2e x3 (23 suites) | PASS | 23/23 each time; radius flake ("Worldwide should need Silver") did not recur |
+| e2e:backend | PASS | 23/23 |
+| test:rules | PASS | exit 0 |
+| typecheck (tsc --noEmit) | PASS | |
+
+## Previous run: 2026-12-03 (run 14, BUG-034 re-check, Redmi cipzvgfa49g6wgoj, fixed debug APK + full e2e)
+Driven over WebView DevTools (adb forward). No device screenshots (user on the phone).
+| Area | Result | Notes |
+|---|---|---|
+| location ask card | PASS | reset consent; needed an unlisted area (Koramangala is a known city, so the card stays hidden) |
+| Android location permission prompt | PASS | BUG-034 fixed: tapped Allow location, user granted within ~5 s; FINE+COARSE granted=true (USER_SET), consent "granted", card gone |
+| stored profile after GPS | PASS | geohash "ttqwbd" (6 chars), lat/lng null, country IN |
+| no decimal coords in storage | PASS | localStorage/sessionStorage regex scan clean; IndexedDB only firebase-heartbeat-database, firebaseLocalStorageDb |
+| Discover distances | PASS | "About 40 km away" (rounded). Only sample cards nearby; their km is synthetic per id, so real member-to-member distance not proven on device |
+| full e2e (22 suites) | PASS | all pass incl. webrtc (1031 ms); fixer's flake did not recur |
+
+## Previous run: 2026-12-03 (run 13, task 37 Radius search, Redmi phone cipzvgfa49g6wgoj, debug APK)
+Driven over WebView DevTools (adb forward). MIUI blocks adb taps and permission grants. No device screenshots taken because the user was using the phone.
+| Area | Result | Notes |
+|---|---|---|
+| build: cap:build + assembleDebug + install | PASS | |
+| Discover radius picker (2..100 km, My country) | PASS | header text and aria-pressed update |
+| Worldwide locked for non-Silver | PASS | "(Silver)" label, msg "Worldwide unlocks at the Silver badge.", radius unchanged |
+| location ask card | PASS | shown only when there is no geohash (a known typed city hides it); "Not now" saves declined |
+| Android location permission prompt | FAIL | BUG-034: no prompt, "Timeout expired", falls back to city |
+| "X km away" / city on cards | PASS | sample cards show "About 30 km away" / "Under 2 km away" + city |
+| woman hide options (/me) | PASS | hide distance saved; man then sees her city with no distance; travel mode select disabled for Bronze |
+| no exact lat/lng in storage | PASS | localStorage/sessionStorage: no decimal coords, profiles lat/lng null; cookies empty; IndexedDB only firebase dbs. GPS path never ran (BUG-034) |
+| smoke: chat send, profile, wallet | PASS | |
+| logcat | WARN | React #418 hydration error at start; Firestore permission-denied (expected after a local session switch, not a bug) |
+
+## Open bugs (newest first)
+
+
+
+- [ ] **BUG-042** (LOW, found 2026-12-04, run 25) Setup "Search radius" picker is now a dead control. `src/routes/setup.tsx:37,379` still lets the user pick 2-100 km (saved as `searchRadiusKm`), but `listDiscover` (`src/lib/local-api.ts` ~line 1048) now uses `readRadiusChoice() ?? firstSearchRadius()` and no longer falls back to `snapRadius(me.searchRadiusKm)`, so a new user who picks 5 km in setup opens Discover on "My country". Fix: either remove/hide the setup picker while START_WIDE_WHILE_FEW_USERS is on, or seed the Discover radius from the setup choice (decision for the user).
+
+
+
+
+
+
+
+## Fixed
+- [x] **BUG-044** (HIGH privacy, fixed 2026-12-04) email/phone moved to owner-only `profiles/{uid}/private/info` (rules: owner + admin read/write, only email/phone/updatedAt); `firestore.rules` profile owner writes refuse `email`/`phone` keys; `firebase.ts` saveFirebaseProfile strips them and writes the private doc in the same batch; every public profile write (setup, presence, status, area, founding, share link) sends deleteField for isAdmin/email/phone so old docs are cleaned; heartbeat copies contact details to the private doc once per session; functions read phone from the private doc (fallback to old inline value). Rules tests + e2e `privacy` suite. Rules not deployed.
+- [x] **BUG-043** (HIGH, fixed 2026-12-04) The client never writes `isAdmin`; with a Firebase user, admin comes only from the ID token claim (`getAdminClaim` in getMe), legacy email admin only for local-only accounts (e2e still works); the deleteField cleanup removes the stored `isAdmin: true` on the next profile/presence write. Rules tests (removal allowed, true refused without claim). `functions/scripts/set-admin.mjs` takes `--key <path>` (read only, never stored).
+- [x] **BUG-041** (LOW, fixed 2026-12-04) `firestore.rules` walletOk new-purchase branch requires the lastPurchase row credits == creditsPurchased - oldPurchased; `wallet-sync.ts` commits one pending purchase per version (later ones held back from creditsPurchased locally and committed next round; legacy create covers only the first); mirrored in the e2e mock; rules test (inflated refused / exact accepted on create and update) and walletsync case with two pending purchases. Rules not deployed.
+- [x] **BUG-040** (LOW, fixed 2026-12-04) `firestore.rules` walletOk: a wallet create with `p_legacy_<uid>` needs legacy row credits == creditsPurchased minus the lastPurchase p_ row credits (the plain new-purchase branch no longer applies to such creates); `wallet-sync.ts` legacy amount now covers earlier pending purchases in the same create; mirrored in the e2e mock; rules tests for mismatched (refused) and matching (accepted) creates. Rules not deployed.
+- [x] **BUG-039** (HIGH, fixed 2026-12-04, needs phone check) `src/lib/wallet-sync.ts` first create with no server copy writes a one-off `p_legacy_<uid>` purchase row for creditsPurchased not covered by pending p_ rows; `firestore.rules` accepts creditsPurchased on wallet create only with that row, the row only as version 1 before the wallet exists and only for the own uid, and an update may never point lastPurchase at a p_legacy_ id. Rules not deployed to the live project.
+- [x] **BUG-038** (HIGH, fixed 2026-12-04) `src/lib/wallet-sync.ts` syncOnce: with no base but pending purchases, the purchases are added on top of the server copy (credits/creditsPurchased += credits, hasPlan) in the same transaction with their p_ rows; sync reports success only when every pending purchase has its p_ row. Play purchases tracked by wallet sync are consumed by a committed-listener only after their p_ row lands (`local-api.ts` purchaseCredits; untracked ones still consume after grant). New e2e case in `walletsync` (fresh device, remote offline, buy, back online).
+- [x] **BUG-037** (HIGH, fixed 2026-12-04, client-trusted interim until task 30) Wallet mirrored to Firestore when signed in to Firebase (Functions backend off): new `src/lib/wallet-sync.ts` writes `wallets/{uid}` (credits, freeTexts, earningsBase, spent, purchased, hasPlan, woman/founding flags, daily day+streak, earnings claims, earnings/withdrawable info, version) + append-only `wallets/{uid}/ledger` (`v{n}` delta row per change, `p_<purchaseToken>` per purchase) on every store write (debounced), as a delta on top of the server copy in a transaction (two phones don't fork, credits clamp at 0); fresh device / cleared data adopts the server copy (getMe pulls it before founding/daily); offline changes are pushed on retry/online. Earnings from other phones stay in the Firestore spendLedger (not double counted). `local-store.ts`: write listener, `getWalletSyncSnapshot`/`applyWalletSync`; `purchaseCredits` records the token before granting and syncs before consume. Rules: owner only, version+1 with matching ledger delta, creditsPurchased up only with a new purchase row (token once), ledger create-only, admin reads; 3 rules tests. New e2e `walletsync`. Purchases consumed before this fix can't be restored automatically.
+- [x] **BUG-036** (LOW, fixed 2026-12-04) Founding member 20 credits could be granted again after clearing app data / reinstalling while signed in (only the device wallet flag `foundingBonusGranted` remembered it; wallets do not sync from the server). Now `foundingMembers/{uid}.creditsGranted` is set in the same transaction as the grant (`firebase.ts` claimFirebaseFoundingPlace returns `{ n, grantCredits }`; older rows without the flag get it set once); `recordFounding` (`local-store.ts`) only adds credits when `grantCredits`. Rules: created with creditsGranted true or absent; owner may update only that key, missing/false to true, never back. New rules test. Local mode stays per device.
+- [x] **BUG-035** (HIGH, blocks Play upload, fixed 2026-12-03) Play Console rejected vc11: Play Billing Library 7.1.1 < required 8.0.0. `android/app/build.gradle` now uses billing 8.3.0 (versionCode 12); `BillingBridge.java` reads `QueryProductDetailsResult.getProductDetailsList()` and enables `enableAutoServiceReconnection()` (already used queryPurchasesAsync + PendingPurchasesParams). Manifest adds optional uses-feature for camera.autofocus/camera.any/location.gps/location.network/screen.portrait (portrait lock implied a required portrait screen). Signed `release/RadiusMeet-2.0.0-vc12.aab`.
+- [x] **BUG-034** (HIGH, fixed 2026-12-03, needs phone check) `android/app/src/main/AndroidManifest.xml` declares ACCESS_COARSE_LOCATION + ACCESS_FINE_LOCATION (foreground only, location feature optional); Capacitor's BridgeWebChromeClient.onGeolocationPermissionsShowPrompt asks for both at runtime (user can pick "Approximate" on Android 12+) and grants the WebView. Rebuilt and installed on the phone.
+- [x] **BUG-033** (LOW, test-only, fixed 2026-12-03) `scripts/e2e/run-e2e.mjs`: `startOwnServer` polls `/login` and needs 3 good checks in a row (or a 200 after a good check) before use; the pre-suite reachability check retries for ~15 s.
+- [x] **BUG-032** (LOW, test-only, fixed 2026-12-03) `src/lib/local-api.ts` re-exports `__setRemoteChatImpl`/`conversationIdFor`; `chatsync` uses them via `api` (same module instance as the app). `scripts/e2e/run-e2e.mjs` without `E2E_BASE_URL` starts its own fresh dev server on a free port and stops only that one; `ui` suite waits up to 15 s for a route to paint.
+- [x] **BUG-031** (LOW, fixed 2026-12-03) `VerifyEmailScreen` (`src/components/app-gate.tsx`) has a Sign out button (`signOutAll` -> /login, testid `verify-email-signout`).
+- [x] **BUG-030** (MEDIUM, fixed 2026-12-03) `src/routes/wallet.tsx`: purchase errors show inside the confirm sheet; raw Play errors become "This pack isn't available right now, try again later."; cancelled stays quiet; pending/unavailable keep our own wording. Video terms now say the connect fee is refunded if nobody answers or the video never connects.
+- [x] **BUG-029** (LOW, fixed 2026-12-03) `android:screenOrientation="portrait"` on MainActivity (`android/app/src/main/AndroidManifest.xml`).
+- [x] **BUG-028** (MEDIUM, fixed 2026-12-03) `src/routes/chats.$id.tsx` `send.onSuccess`: the sample auto-reply (wait, typing, deliver) runs in a detached async task, so `send.isPending` ends once the message is saved and Send unlocks right away.
+- [x] **BUG-027** (CRITICAL, fixed 2026-12-03, needs phone check) Manifest adds CAMERA, RECORD_AUDIO, MODIFY_AUDIO_SETTINGS (+ optional camera/mic features); Capacitor's BridgeWebChromeClient.onPermissionRequest then asks at runtime and grants the WebView. In the app, selfie/call errors say "Allow ... in app settings (Settings → Apps → RadiusMeet → Permissions)" (`isNativeApp()`). If the call screen gets no media stream, the call ends with new outcome `no_media`, which refunds the connect fee (`endVideoCall`, `src/lib/local-api.ts`; `src/routes/call.$id.tsx`). Also: "I verified my email" now refreshes the ID token and re-uploads the profile + selfie to Firestore (`resyncAfterEmailVerified`).
+- [x] **BUG-026** (CRITICAL, fixed 2026-12-03, needs phone check) Play Billing wired: `android/app/src/main/java/app/radiusmeet/android/BillingBridge.java` (Java port of the .kt, Capacitor plugin registered in MainActivity before the WebView loads, exposes `RadiusMeetBillingNative`), `com.android.billingclient:billing:7.1.1` in `android/app/build.gradle`; `src/lib/billing.ts` builds the Promise wrapper `window.RadiusMeetBilling` from it. In a native (Capacitor) build without the bridge, `purchasePack` returns `unavailable` "Purchases unavailable" and the wallet disables the buy button; no sandbox grant. `assembleDebug` builds.
+- [x] **BUG-025** (LOW, test-only, fixed 2026-12-03) `payment` suite (`scripts/e2e/run-e2e.mjs`) now branches the native Play part: backend on + signed out expects `pending` and no consume; local mode keeps the `source === "play"` checks. New `npm run e2e:backend` (`scripts/e2e/backend-on.mjs`) runs the full suite on a backend-on server on :8083 and stops it after.
+- [x] **BUG-024** (HIGH, 2026-12-03) `retryPendingPurchases` (`src/lib/local-api.ts`, core in `retryPendingPurchasesWith`) no longer drops purchases the server refuses (permission-denied / invalid-argument / other errors): they stay queued as `needsReview` (error + time, `src/lib/backend.ts`), retry at most once per day, are consumed only when granted, and show in Admin "Payments needing review" (device queue + Firestore `purchases` not yet granted). New e2e `paymentReview` (mocked Play bridge + server).
+- [x] **BUG-023** (2026-12-03) Login intro text follows the mode: Firebase configured = "account saved online", local = "stays on this phone only" (`src/routes/login.tsx`). e2e `paymentSignedOut` checks it.
+- [x] **BUG-022** (2026-12-03) `purchaseCredits` (`src/lib/local-api.ts`) with the backend on but signed out of Firebase no longer grants locally: the Play purchase is queued, left unconsumed, returns pending "Payment received; sign in to add your credits.", and is verified by `retryPendingPurchases` after sign-in. New e2e `paymentSignedOut` (mocked Play bridge, runs fully on a backend-on server).
+- [x] **BUG-021** (2026-12-03) `audio` suite waits for the chat page to settle and runs `getMe` (daily reward) before reading `before`. Test-only.
+- [x] **BUG-020** (2026-12-03) `earnings`/`admin` suites pass a payout method; new checks: under-$20 refused, no/invalid payout refused, 7-day auto-approve (not before, approves matching records, leaves unmatched for admin), admin sees payout + per-spender breakdown. Test-only.
+- [x] **BUG-019** (2026-12-03) Wallet daily-reward line and the Gold/Diamond pack-bonus text (wallet + profile badge help) hidden when the backend is on; reward text uses `BATCH3.dailyRewardMen/dailyStreakBonus/dailyStreakDays`. Grant already local-only.
+- [x] **BUG-018** (2026-12-03) Gift tokens: `can_gift_tokens` false when the backend is on or the receiver isn't on this device (buttons hidden); `sendGiftTokens` refuses with the backend on, and `transferGiftTokens` refuses (`not_deliverable`) before any debit if the receiver can't be credited. No "N tokens" message without delivery.
+- [x] **BUG-017** (2026-12-02, code done, needs rules deploy + 2-phone test) Member chat/gifts sync through Firestore: `conversations/{sortedUidPair}` (members, lastBody, lastAt, lastSender, unread.{uid}) + `messages` subcollection; new `src/lib/chat-remote.ts`, live inbox (`ChatSync` in app shell) and open-chat (`watchRemoteChat`) listeners merge into the local cache; gifts show unlocked for the receiver; unread badge; member "Online" no longer faked. Rules: members only, senderUid == auth.uid, blocked either way refused, 2000-char cap, kinds text/gift, no edits/deletes. Samples stay local; coin spend unchanged; earnings untouched (Q8). New e2e `chatsync` (mock Firestore layer + static rules check).
+- [x] **BUG-016 (a)** (2026-12-02) New `npm run cap:build` (`scripts/cap-build.mjs`): `npm run build` -> copies `dist/client/_shell.html` to `index.html` -> `npx cap sync android` (verified: sync finishes). Part (b) (JDK 21 for `gradlew assembleDebug`) is a machine setup task for the user, not code.
+- [x] **BUG-015** (2026-12-02) Accepting an incoming call opens the chat with `openChat({ incomingCall: true })` -> `openLocalChat(..., { bypassLimit: true })`, so the free-chat limit doesn't apply (the caller started it); if opening still fails the call is declined instead of ringing on. e2e `isolation`.
+- [x] **BUG-014** (2026-12-02) `unlockMessage` (`local-store.ts`) now adds the cost to `creditsSpent`. e2e `isolation`.
+- [x] **BUG-013** (2026-12-02) `LocalConversation.ownerId`; `listConversations`, `openLocalChat`, `getConversation` and `canOpenNewChat` only see the signed-in account's chats; old ownerless chats are given to the account signed in when the store is first read after the fix. e2e `isolation`.
+- [x] **BUG-003** (2026-12-02, needs 2-phone test) Real video + voice calls: `src/lib/webrtc.ts` (WebRTC, Firestore signaling in `calls/{id}` + caller/callee candidate subcollections, STUN + optional TURN from `VITE_TURN_URLS/USERNAME/CREDENTIAL`). Call screen places a real call to member peers when signed in to Firebase (practice ringing otherwise), shows remote video/audio, talk timer, per-minute charge after the free seconds; `IncomingCallBanner` (Accept/Decline) in the app shell. Rules for `calls` in `firestore.rules`. New `webrtc` e2e suite (ICE config + local loopback).
+- [x] **BUG-004** (2026-12-02, code done, needs deploy) New `functions/` (Cloud Functions v2): `verifyPlayPurchase` checks the token with the Play Developer API and grants credits in a Firestore transaction keyed by sha256(token) (idempotent, replay by another uid rejected); server-held `wallets/{uid}` + `ledger`; client wallet is synced from it (`src/lib/backend.ts`, `local-api.ts` syncFromBackend) and every local spend is mirrored via `spendCredits`. Active only with `VITE_RADIUSMEET_BACKEND=on`; local/sandbox mode unchanged.
+- [x] **BUG-011** (2026-12-02, code done, needs deploy) Withdraw requests (`requestWithdraw`/`adminSetWithdraw`) and support tickets (`sendSupportMessage`/`adminReplySupport`/`adminSetSupportStatus`) live in Firestore; /admin reads them from any device (`adminReadShared`, `adminListUsers`). Local mode unchanged.
+- [x] **BUG-006** (2026-12-02, code done, needs deploy) Admin = Firebase custom claim `admin` (`setAdminRole` callable, `functions/scripts/set-admin.mjs`); with the backend on, email lists are ignored. Personal emails removed from `src/lib/admin.ts` (dev builds: local test admin only; prod legacy mode: optional `VITE_ADMIN_EMAILS`). `firestore.rules` stop users writing `isAdmin: true`.
+- [x] **BUG-007** (2026-12-02) `BillingBridge.kt` no longer consumes in `onPurchasesUpdated`; adds `consume()` and `listUnconsumed()`. App consumes only after credits are granted (local) / after the server granted + acknowledged (backend). Tokens queue on the device until granted; `retryMyPurchases` + scheduled `reconcilePurchases` re-check with Google. Payment suite checks consume happens after the grant. Needs a device test.
+- [x] **BUG-005** (2026-12-02) Passwords now stored as SHA-256(salt+password) with a per-user random salt (`local-store.ts` localSignUp/localSignIn, now async); legacy plain-text accounts are migrated on next successful sign-in. Auth suite extended to check hash storage + legacy migration.
+- [x] **BUG-010** (2026-12-02) Removed stale `VIDEO_COST`/`VIDEO_COST_CREDITS` (local-api.ts, billing.ts) and the unused import in wallet.tsx; `ECONOMY` is the only client price source.
+- [x] **BUG-009** (2026-12-02) e2e: video suite waits for `video.srcObject` tracks (15s) instead of a fixed 1.5s; runner waits for networkidle after first goto and `inApp` retries once on "Execution context was destroyed".
+- [x] **BUG-008 (b only)** (2026-12-02) `call.$id.tsx` ends the call (`endVideoCall`, chat summary) on unmount via Back/nav; deferred check so StrictMode remount doesn't end it.
+- [x] **BUG-008 (a)** (2026-12-02) `endVideoCall` takes `outcome` (`no_answer`/`cancelled`/`ended`); Cancel and Back/nav post "Cancelled · rang Ns · N credits". Q7 rule: no answer refunds the connect fee once (fee tracked per call in `radiusmeet.pendingCallFee`), cancel keeps it. Video suite checks refund, no double refund, and the UI Cancel message.
+- [x] **BUG-012** (2026-12-02) `npm run typecheck` works again: tsconfig `ignoreDeprecations` "6.0" -> "5.0"; dropped stale `app.config.ts` from `include`; typed `ADMIN_PHONES`; added `scripts/sign-out-plan.mjs` + `.d.mts` decls for it and `migration-plan.mjs`; fixed null narrowing in `local-api.ts` listDiscover and `radiusmeet.ts` discover typing; removed stale `VIDEO_COST = 25` (server fn now uses `ECONOMY.videoCallStartCredits`).
+- [x] **BUG-001** (2026-12-02) Voice (audio-only) calls: "Voice" button in chat -> `/call/$id?mode=audio` (mic only, no camera). Paid: `audioCallStartCredits` 3, `audioCreditsPerMinute` 10 in `economy.ts`; same flow as video (`startAudio`/`tickAudioMinute`, summary, no-answer refund, admin free). New `audio` e2e suite (API + UI) passes.
+- [x] **BUG-002** (2026-12-02) Text-chat paywall is behind ONE switch `CHAT_PAYWALL_ENABLED` in `economy.ts` (default false; `isChatPaywallEnabled()`; a localStorage override can only turn it ON, for tests). Restored free sends, per-message charge, locked peer replies after free reads, chat limit, inbox teaser and chat banners under the switch. New `paywall` e2e suite; full suite passes with the switch off and on.
+_(none yet)_

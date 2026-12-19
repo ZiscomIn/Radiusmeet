@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "501170180915",
+    "project_id": "radiusmeet",
+    "storage_bucket": "radiusmeet.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:501170180915:android:83be945b77c0412e65a446",
+        "android_client_info": {
+          "package_name": "app.radiusmeet.android"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAVkHtBqt_Hh_OlLpeA532TulNhY8kaCrA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

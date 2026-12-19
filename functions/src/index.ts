@@ -591,3 +591,48 @@ export const setAdminRole = onCall(async (req) => {
 
 /** Exported for tests / scripts. */
 export const _internal = { PACKS, tokenId };
+
+
+// Data only. Android checks the current account and local preference before displaying.
+import { onDocumentCreated, onDocumentWritten } from "firebase-functions/v2/firestore";
+import { getMessaging } from "firebase-admin/messaging";
+import { contactRecipient, messageRecipient } from "./alert-routing";
+
+async function alertDevices(uid: string, sender: string, kind: "request" | "accepted" | "message", event: string) {
+  const store = getFirestore();
+  if (!uid || !sender || sender === uid) return;
+  const devices = await store.collection("pushDevices").doc(uid).collection("tokens")
+    .orderBy("updated", "desc").limit(10).get();
+  if (devices.empty) return;
+  const [a,b,profile] = await store.getAll(
+    store.doc("blocks/"+uid+"/blocked/"+sender),
+    store.doc("blocks/"+sender+"/blocked/"+uid),
+    store.doc("profiles/"+sender));
+  if (a.exists || b.exists || profile.get("banned")) return;
+  const response = await getMessaging().sendEachForMulticast({
+    tokens: devices.docs.map(d => d.get("token")),
+    android: {priority:"high", ttl:3600000},
+    data: {uid,kind,event}
+  });
+  await Promise.all(response.responses.map(async (r,i) => {
+    if (r.error?.code === "messaging/registration-token-not-registered") {
+      await devices.docs[i].ref.delete({lastUpdateTime:devices.docs[i].updateTime});
+    } else if (r.error) logger.warn("Push delivery failed", r.error.code);
+  }));
+}
+
+export const contactAlert = onDocumentWritten("contactLinks/{pair}", async event => {
+  const link = event.data?.after.data();
+  if (!link) return;
+  const target = contactRecipient({
+    from: link.from, to: link.to, status: link.status, via: link.via
+  }, event.data?.before.get("status"));
+  if (target) await alertDevices(target.uid, target.sender, target.kind, event.id);
+});
+
+export const messageAlert = onDocumentCreated("conversations/{pair}/messages/{id}", async event => {
+  const sender = event.data?.get("senderUid");
+  const link = await getFirestore().collection("contactLinks").doc(event.params.pair).get();
+  const receiver = messageRecipient(link.get("members"), link.get("status"), sender);
+  if (receiver) await alertDevices(receiver,sender,"message",event.id);
+});

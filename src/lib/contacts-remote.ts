@@ -1,3 +1,4 @@
+import { notifyContact } from "@/lib/notify";
 /**
  * Task 58 step 1: contacts on Firestore (free Spark plan, no server).
  *
@@ -82,6 +83,7 @@ const firestoreImpl: RemoteContactsImpl = {
       updatedAt: now,
     });
     await b.commit();
+    notifyContact(contactPairId(me, to));
   },
   async respond(_me, linkId, accept, myName) {
     const db = getFirebaseDb()!;
@@ -90,6 +92,7 @@ const firestoreImpl: RemoteContactsImpl = {
       ...(accept ? { toName: myName.slice(0, 60) } : {}),
       updatedAt: Date.now(),
     });
+    if (accept) notifyContact(linkId);
   },
   async remove(linkId) {
     const db = getFirebaseDb()!;
@@ -109,7 +112,7 @@ const firestoreImpl: RemoteContactsImpl = {
         from: x.from,
         to: x.to,
         fromName: String(x.fromName ?? "Member"),
-        ...(x.toName ? { toName: String(x.toName) } : {}),
+        ...(x.toName ? { toName: String(x.toName) } : d.get("via") === "welcome" ? {toName:"Indrjeet"} : {}),
         status: x.status === "accepted" || x.status === "declined" ? x.status : "pending",
         createdAt: Number(x.createdAt ?? 0),
         remote: true,

@@ -1,3 +1,4 @@
+import { ContactAlerts } from "@/components/alerts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -47,6 +48,7 @@ function Root() {
         <PreviewHostBridge />
         <QueryClientProvider client={client}>
           <AuthProvider>
+            <ContactAlerts />
             <Outlet />
           </AuthProvider>
         </QueryClientProvider>

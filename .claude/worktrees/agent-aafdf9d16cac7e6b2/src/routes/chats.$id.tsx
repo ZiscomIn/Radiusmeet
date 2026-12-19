@@ -1,0 +1,437 @@
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { AppGate } from "@/components/app-gate";
+import { statusLabel } from "@/lib/presence";
+import { Portrait } from "@/components/portrait";
+import { SafetyMenu } from "@/components/safety-menu";
+import { ECONOMY, GIFT_PRESETS } from "@/lib/economy";
+import { ABUSE_WARN_AT, hasBadWords, noteAbusiveSend, useWordFilter } from "@/lib/word-filter";
+import {
+  deliverSampleReply,
+  getChat,
+  getSafetyState,
+  getSampleReplyTiming,
+  sendGift,
+  sendGiftTokens,
+  badgeChip,
+  sendMessage,
+  startAudio,
+  startVideo,
+  unlockChatMessage,
+  watchRemoteChat,
+} from "@/lib/local-api";
+
+export const Route = createFileRoute("/chats/$id")({
+  component: () => (
+    <AppGate>
+      <Thread />
+    </AppGate>
+  ),
+});
+
+function Thread() {
+  const { id } = Route.useParams();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [text, setText] = useState("");
+  const [showGifts, setShowGifts] = useState(false);
+  const [isPeerTyping, setIsPeerTyping] = useState(false);
+  // Task 44: words are hidden on display only; the receiver can reveal them per message.
+  const { mask, maskName } = useWordFilter();
+  const [revealed, setRevealed] = useState<Set<number | string>>(() => new Set());
+  const [badWordWarn, setBadWordWarn] = useState(false);
+  const [abuseWarn, setAbuseWarn] = useState(false);
+  const q = useQuery({
+    queryKey: ["chat", id],
+    queryFn: () => getChat({ data: { conversationId: id } }),
+  });
+  const safetyQ = useQuery({
+    queryKey: ["safety", id],
+    queryFn: () => getSafetyState({ data: { conversationId: id } }),
+  });
+  const isBlocked = Boolean(safetyQ.data?.blocked);
+  const isMemberChat = q.data?.peerKind === "user";
+  // Real members: live Firestore listener for this chat (BUG-017).
+  useEffect(() => {
+    if (!isMemberChat) return;
+    return watchRemoteChat(id, () => {
+      void qc.invalidateQueries({ queryKey: ["chat", id] });
+      void qc.invalidateQueries({ queryKey: ["inbox"] });
+    });
+  }, [id, isMemberChat, qc]);
+  const [blockedNote, setBlockedNote] = useState(false);
+  /** Blocked people can't message, call or gift: show a note instead of the wallet. */
+  const onFail = (res: { reason?: string }) => {
+    if (res.reason === "blocked") {
+      setBlockedNote(true);
+      void qc.invalidateQueries({ queryKey: ["safety", id] });
+      return;
+    }
+    if (res.reason === "demo") return; // task 50: never send anyone to the wallet over a demo profile
+    void navigate({ to: "/wallet" });
+  };
+
+  const refresh = async () => {
+    await qc.invalidateQueries({ queryKey: ["chat", id] });
+    await qc.invalidateQueries({ queryKey: ["me"] });
+    await qc.invalidateQueries({ queryKey: ["inbox"] });
+  };
+
+  const send = useMutation({
+    mutationFn: () => sendMessage({ data: { conversationId: id, body: text } }),
+    onSuccess: async (res) => {
+      if (res.ok === false) {
+        onFail(res);
+        return;
+      }
+      if (hasBadWords(text) && noteAbusiveSend() >= ABUSE_WARN_AT) setAbuseWarn(true);
+      setText("");
+      setBadWordWarn(false);
+      await refresh(); // show user's message immediately
+
+      // Realistic typing delay for sample peers (online = fast, offline = few minutes)
+      // Scheduled outside the mutation so Send unlocks once the message is saved (BUG-028).
+      if (res.willReply) {
+        const peerId = q.data?.peerId ?? "";
+        void (async () => {
+          const timing = peerId
+            ? await getSampleReplyTiming(peerId)
+            : { waitBeforeTypingMs: 1000, typingMs: 2000, online: false };
+          await new Promise((r) => setTimeout(r, timing.waitBeforeTypingMs));
+          setIsPeerTyping(true);
+          await new Promise((r) => setTimeout(r, timing.typingMs));
+          await deliverSampleReply({ data: { conversationId: id } });
+          setIsPeerTyping(false);
+          await refresh();
+        })();
+      }
+    },
+  });
+
+  const gift = useMutation({
+    mutationFn: (giftId: string) => sendGift({ data: { conversationId: id, giftId } }),
+    onSuccess: async (res) => {
+      if (!res.ok) {
+        onFail(res);
+        return;
+      }
+      setShowGifts(false);
+      await refresh();
+    },
+  });
+
+  const [tokenNote, setTokenNote] = useState<string | null>(null);
+  const giftTokens = useMutation({
+    mutationFn: (tokens: number) => sendGiftTokens({ data: { conversationId: id, tokens } }),
+    onSuccess: async (res) => {
+      if (!res.ok) {
+        if (res.reason === "blocked") onFail(res);
+        else setTokenNote(res.message ?? "Could not send tokens");
+        return;
+      }
+      setTokenNote(null);
+      setShowGifts(false);
+      await refresh();
+    },
+  });
+
+  const unlock = useMutation({
+    mutationFn: (messageId: number) => unlockChatMessage({ data: { messageId } }),
+    onSuccess: async (res) => {
+      if (!res.ok) {
+        if (res.reason === "need_plan" || res.reason === "paywall") {
+          void navigate({ to: "/wallet" });
+        }
+        return;
+      }
+      await refresh();
+    },
+  });
+
+  const video = useMutation({
+    mutationFn: () => startVideo({ data: { conversationId: id } }),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        onFail(res);
+        return;
+      }
+      void navigate({ to: "/call/$id", params: { id } });
+    },
+  });
+
+  const voice = useMutation({
+    mutationFn: () => startAudio({ data: { conversationId: id } }),
+    onSuccess: (res) => {
+      if (!res.ok) {
+        onFail(res);
+        return;
+      }
+      void navigate({ to: "/call/$id", params: { id }, search: { mode: "audio" } });
+    },
+  });
+
+  const data = q.data;
+  if (q.isPending) return <p className="px-5 text-muted">Opening…</p>;
+  if (!data) return <p className="px-5 text-muted">This chat is gone.</p>;
+
+  const costs = data.costs;
+
+  return (
+    <div className="flex h-[calc(100dvh-8rem)] flex-col px-5">
+      <div className="flex items-center gap-3">
+        <div className="size-12 overflow-hidden rounded-full">
+          <Portrait name={data.peer.name} photo={data.peer.photo} hue={data.peer.hue} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">
+            {maskName(data.peer.name)}, {data.peer.age}
+            {data.peer.sample ? (
+              <span
+                data-testid="chat-demo-label"
+                className="ml-2 rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold tracking-wide text-fg uppercase"
+              >
+                Demo profile
+              </span>
+            ) : null}
+          </p>
+          <p className="text-xs text-muted" data-testid="peer-presence">
+            {data.peer.sample
+              ? "Not a real person · scripted replies · free chat"
+              : data.peer.online
+                ? "Online"
+                : "Offline"}
+            {statusLabel(data.peer.status) ? ` · ${statusLabel(data.peer.status)}` : ""}
+            {badgeChip(data.peer.badge, data.peer.star) ? (
+              <span data-testid="chat-badge"> · {badgeChip(data.peer.badge, data.peer.star)}</span>
+            ) : null}
+          </p>
+        </div>
+        <SafetyMenu conversationId={id} peerName={data.peer.name} context="chat" />
+        {data.wallet.demo ? null : (
+        <>
+        <button
+          className="rounded-full border border-border px-3 py-1.5 text-xs"
+          disabled={voice.isPending || isBlocked}
+          onClick={() => voice.mutate()}
+          aria-label="Voice call"
+        >
+          Voice
+        </button>
+        <button
+          className="rounded-full border border-border px-3 py-1.5 text-xs"
+          disabled={video.isPending || isBlocked}
+          onClick={() => video.mutate()}
+        >
+          Video
+        </button>
+        </>
+        )}
+      </div>
+
+      {isBlocked || blockedNote ? (
+        <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="blocked-banner">
+          {safetyQ.data?.blockedByMe
+            ? `You blocked ${data.peer.name}. Unblock from the ⚑ menu to message, call or send gifts.`
+            : "You can't message, call or send gifts to this person."}
+        </p>
+      ) : null}
+
+      {/* Free-sends / paywall banners only when the chat paywall switch is on (economy.ts). */}
+      {!data.wallet.chat_paywall || data.wallet.has_plan ? null : data.wallet.free_sends_left <= 0 ? (
+        <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
+          Today's free messages are used up ({data.wallet.free_sends_per_day} a day, back at midnight). Buy{" "}
+          <Link to="/wallet" className="text-gold underline">
+            Starter
+          </Link>{" "}
+          or use credits to keep chatting.
+        </p>
+      ) : data.wallet.free_sends_left < 100 ? (
+        <p className="mt-3 rounded-2xl border border-border bg-surface/60 px-3 py-2 text-xs text-muted">
+          {data.wallet.free_sends_left} free message{data.wallet.free_sends_left === 1 ? "" : "s"} left today · first{" "}
+          {data.wallet.free_reads_per_chat} replies free to read
+        </p>
+      ) : null}
+
+      <div className="mt-4 min-h-0 flex-1 space-y-2 overflow-y-auto">
+        {data.messages.map((m) =>
+          m.kind === "system" ? (
+            <div key={m.id} className="mx-auto max-w-[95%] rounded-2xl border border-border bg-surface/80 px-3 py-2 text-center text-xs text-muted">
+              {m.body}
+            </div>
+          ) : (
+          <div
+            key={m.id}
+            className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${
+              m.sender === "me" ? "ml-auto bg-primary text-primary-fg" : "bg-surface text-fg"
+            }`}
+          >
+            {m.locked ? (
+              <div>
+                <p className="text-muted">{m.body}</p>
+                <button
+                  type="button"
+                  className="mt-2 rounded-full bg-gold/20 px-3 py-1 text-xs text-gold"
+                  disabled={unlock.isPending}
+                  onClick={() => unlock.mutate(m.id)}
+                >
+                  Unlock ·{" "}
+                  {m.kind === "gift"
+                    ? costs.unlockGift
+                    : m.kind === "photo"
+                      ? costs.unlockPhoto
+                      : costs.unlockMessage}{" "}
+                  credits
+                </button>
+              </div>
+            ) : m.kind === "gift" ? (
+              <p className="text-2xl">{m.body}</p>
+            ) : m.sender !== "me" && mask(m.body).hidden > 0 && !revealed.has(m.id) ? (
+              <div data-testid="masked-message">
+                <p>{mask(m.body).text}</p>
+                <button
+                  type="button"
+                  className="mt-1 text-[11px] text-muted underline"
+                  onClick={() => setRevealed((r) => new Set(r).add(m.id))}
+                >
+                  Show hidden words
+                </button>
+              </div>
+            ) : (
+              <p>{m.body}</p>
+            )}
+          </div>
+          )
+        )}
+        {isPeerTyping ? (
+          <div className="max-w-[85%] rounded-2xl bg-surface px-4 py-3 text-sm text-muted">
+            <span className="inline-flex gap-1">
+              <span className="animate-bounce" style={{ animationDelay: "0ms" }}>.</span>
+              <span className="animate-bounce" style={{ animationDelay: "150ms" }}>.</span>
+              <span className="animate-bounce" style={{ animationDelay: "300ms" }}>.</span>
+            </span>
+            <span className="ml-2 text-xs">typing…</span>
+          </div>
+        ) : null}
+      </div>
+
+      {showGifts ? (
+        <div className="mt-2 flex flex-wrap gap-2 border-t border-border pt-2">
+          {GIFT_PRESETS.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              className="rounded-2xl border border-border bg-surface px-3 py-2 text-sm"
+              disabled={gift.isPending}
+              onClick={() => gift.mutate(g.id)}
+            >
+              {g.emoji} {g.label} · {data.wallet.free_gifts_left > 0 ? "free" : `${costs.sendGift} cr`}
+            </button>
+          ))}
+          {data.wallet.can_gift_tokens ? (
+            <div className="flex w-full flex-wrap items-center gap-2" data-testid="gift-tokens">
+              <span className="text-xs text-muted">Gift tokens:</span>
+              {costs.giftTokenAmounts.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  data-tokens={n}
+                  className="rounded-2xl border border-gold/50 bg-surface px-3 py-1.5 text-xs"
+                  disabled={giftTokens.isPending}
+                  onClick={() => giftTokens.mutate(n)}
+                >
+                  🪙 {n}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {tokenNote ? <p className="w-full text-xs text-gold">{tokenNote}</p> : null}
+          <button type="button" className="text-xs text-muted" onClick={() => setShowGifts(false)}>
+            Cancel
+          </button>
+        </div>
+      ) : null}
+      {data.wallet.woman_reply_free && data.wallet.chat_paywall ? (
+        <p className="mt-1 text-[11px] text-muted" data-testid="reply-free">Replying to him is free for you.</p>
+      ) : null}
+
+      {abuseWarn ? (
+        <p data-testid="abuse-warning" className="mt-2 rounded-2xl border border-gold/50 bg-surface px-3 py-2 text-xs text-gold">
+          You have sent several messages with abusive words. People can report you, and repeated abuse can get your
+          account suspended after a review. Please keep it respectful.{" "}
+          <button type="button" className="underline" onClick={() => setAbuseWarn(false)}>
+            OK
+          </button>
+        </p>
+      ) : null}
+      {badWordWarn ? (
+        <div data-testid="bad-word-warning" className="mt-2 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted">
+          Your message has words that will be hidden as #### for the other person. Send it anyway?
+          <div className="mt-2 flex gap-2">
+            <button type="button" className="rounded-full bg-primary px-3 py-1 text-primary-fg" disabled={send.isPending} onClick={() => send.mutate()}>
+              Send anyway
+            </button>
+            <button type="button" className="rounded-full border border-border px-3 py-1" onClick={() => setBadWordWarn(false)}>
+              Edit message
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <form
+        className="mt-2 flex gap-2 border-t border-border pt-3 pb-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!text.trim()) return;
+          if (hasBadWords(text) && !badWordWarn) {
+            setBadWordWarn(true);
+            return;
+          }
+          send.mutate();
+        }}
+      >
+        {data.wallet.demo ? null : (
+          <button
+            type="button"
+            className="rounded-full border border-border px-3 text-sm"
+            disabled={isBlocked}
+            onClick={() => setShowGifts(true)}
+          >
+            🎁
+          </button>
+        )}
+        <input
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setBadWordWarn(false);
+          }}
+          placeholder={
+            !data.wallet.chat_paywall || data.wallet.has_plan || data.wallet.free_sends_left >= 100
+              ? "Message"
+              : data.wallet.free_sends_left > 0
+                ? `Message (${data.wallet.free_sends_left} free left today)`
+                : `Message (${costs.sendMessage} credit)`
+          }
+          className="min-w-0 flex-1 rounded-full border border-border bg-surface px-4 py-2 text-sm"
+        />
+        <button
+          type="submit"
+          disabled={send.isPending || !text.trim() || isBlocked}
+          className="rounded-full bg-primary px-4 py-2 text-sm text-primary-fg"
+        >
+          Send
+        </button>
+      </form>
+      {data.wallet.demo ? (
+        <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
+          Demo profile: chatting is free. Calls and gifts are only for real members.
+        </p>
+      ) : (
+      <p className="pb-2 text-[10px] text-muted">
+        Voice: {ECONOMY.audioCallStartCredits} credits to call, {ECONOMY.audioCreditsPerMinute}/min · Video: {ECONOMY.videoCallStartCredits} credits to place a call · per-minute rates when both sides are live.
+        See Wallet for terms.
+      </p>
+      )}
+    </div>
+  );
+}

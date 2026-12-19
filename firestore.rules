@@ -725,6 +725,29 @@ service cloud.firestore {
     // with the lookup id that found the other person (so only findable people get requests) and a
     // daily-quota bump in the same batch; only the invited person accepts or declines; either
     // person may delete it (remove contact / cancel).
+    match /settings/welcome {
+      allow get: if signedIn();
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['enabled', 'audience', 'target'])
+        && request.resource.data.enabled is bool
+        && request.resource.data.audience in ['all', 'woman', 'man']
+        && request.resource.data.target == request.auth.uid
+        && exists(/databases/$(database)/documents/profiles/$(request.resource.data.target));
+    }
+    match /pushDevices/{uid}/tokens/{id} {
+      allow create, update: if isMe(uid)
+        && request.resource.data.keys().hasOnly(['token', 'updated'])
+        && request.resource.data.token is string && request.resource.data.token.size() < 4096
+        && request.resource.data.updated == request.time;
+      allow delete: if isMe(uid);
+    }
+    function welcomeContact(d) {
+      let w = get(/databases/$(database)/documents/settings/welcome).data;
+      return d.via == 'welcome' && w.enabled && d.to == w.target
+        && (w.audience == 'all' || w.audience == genderOf(request.auth.uid))
+        && !get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.get('banned', false)
+        && !get(/databases/$(database)/documents/profiles/$(d.to)).data.get('banned', false);
+    }
     match /contactLinks/{linkId} {
       function quotaBumped() {
         let q = /databases/$(database)/documents/contactQuota/$(request.auth.uid);
@@ -740,13 +763,13 @@ service cloud.firestore {
         && request.resource.data.to != request.auth.uid
         && request.auth.uid in request.resource.data.members
         && request.resource.data.to in request.resource.data.members
-        && request.resource.data.status == 'pending'
         && request.resource.data.fromName is string && request.resource.data.fromName.size() <= 60
         && request.resource.data.createdAt is int && request.resource.data.updatedAt is int
         && request.resource.data.via is string
-        && get(/databases/$(database)/documents/contactLookup/$(request.resource.data.via)).data.uid == request.resource.data.to
         && notBlockedPair(request.resource.data.members)
-        && quotaBumped();
+        && ((request.resource.data.status == 'pending' && quotaBumped()
+          && get(/databases/$(database)/documents/contactLookup/$(request.resource.data.via)).data.uid == request.resource.data.to)
+          || (request.resource.data.status == 'accepted' && welcomeContact(request.resource.data)));
       allow update: if signedIn() && resource.data.status == 'pending'
         && request.auth.uid == resource.data.to
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'toName', 'updatedAt'])

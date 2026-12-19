@@ -1,0 +1,2137 @@
+#!/usr/bin/env node
+/**
+ * RadiusMeet end-to-end tester.
+ *
+ * Without E2E_BASE_URL it starts its own fresh dev server on a free port (stopped after) in a real
+ * Chromium with a FAKE camera + microphone, so video/audio calls can be exercised.
+ *
+ *   node scripts/e2e/run-e2e.mjs                 # all suites
+ *   node scripts/e2e/run-e2e.mjs --only chat,payment
+ *   E2E_BASE_URL=http://127.0.0.1:8080 E2E_HEADED=1 node scripts/e2e/run-e2e.mjs
+ *
+ * Suites: presence, privacy, dailyfree, walletsync, chatsync, auth, profile, discover, radius, chat, paywall, gifts, demo, founding, share, video, audio, webrtc, payment, paymentSignedOut, paymentReview, earnings, admin, legal, wordfilter, ui
+ * Output: console summary + screenshots/e2e/report.json + screenshots on failure.
+ *
+ * Safety: tests only touch this browser profile's localStorage (fresh per run). Profiles are
+ * created with saveLocalProfile directly, so nothing is pushed to Firebase even if configured.
+ */
+import { chromium } from "playwright";
+import fs from "node:fs";
+import path from "node:path";
+import net from "node:net";
+import { spawn, spawnSync } from "node:child_process";
+
+// No E2E_BASE_URL: start our own fresh dev server on a free port and stop only that one (BUG-032).
+let ownServer = null;
+function stopOwnServer() {
+  if (!ownServer || ownServer.exitCode !== null) return;
+  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(ownServer.pid), "/T", "/F"], { stdio: "ignore" });
+  else ownServer.kill("SIGTERM");
+}
+async function startOwnServer() {
+  const port = await new Promise((res, rej) => {
+    const s = net.createServer();
+    s.once("error", rej);
+    s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); });
+  });
+  const root = path.resolve(import.meta.dirname, "../..");
+  const bin = path.join(root, "node_modules", ".bin");
+  const url = `http://127.0.0.1:${port}`;
+  ownServer = spawn(process.execPath, [path.join(root, "scripts/with-app-env.mjs"), "vite", "dev", "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    { cwd: root, env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH }, stdio: ["ignore", "pipe", "inherit"] });
+  ownServer.stdout.on("data", (d) => { if (process.env.E2E_SERVER_LOG) process.stdout.write(d); });
+  process.on("exit", stopOwnServer);
+  process.on("SIGINT", () => { stopOwnServer(); process.exit(130); });
+  // BUG-033: Vite can answer once then restart (dep optimizing); need 3 good checks in a row or a 200 on /login.
+  let good = 0;
+  for (let i = 0; i < 120 && ownServer.exitCode === null; i++) {
+    let ok = false, ready = false;
+    try {
+      const r = await fetch(url + "/login");
+      ok = r.status < 500; ready = r.status === 200 && good >= 1;
+    } catch {}
+    good = ok ? good + 1 : 0;
+    if (ready || good >= 3) { console.log(`e2e: own dev server on ${url}`); return url; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  stopOwnServer();
+  console.error("e2e: dev server did not start on " + url);
+  process.exit(1);
+}
+const BASE = (process.env.E2E_BASE_URL || (await startOwnServer())).replace(/\/$/, "");
+const OUT = path.resolve("screenshots/e2e");
+fs.mkdirSync(OUT, { recursive: true });
+const onlyArg = process.argv.find((a) => a.startsWith("--only"));
+const ONLY = onlyArg
+  ? (onlyArg.includes("=") ? onlyArg.split("=")[1] : process.argv[process.argv.indexOf(onlyArg) + 1])
+      .split(",")
+      .map((s) => s.trim())
+  : null;
+
+const results = [];
+const PIXEL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+// ---------- helpers that run inside the page (Vite serves /src modules) ----------
+async function inApp(page, fn, arg) {
+  try {
+    return await inAppOnce(page, fn, arg);
+  } catch (e) {
+    if (!/Execution context was destroyed/.test(String(e?.message))) throw e;
+    await page.waitForLoadState("networkidle").catch(() => {});
+    return inAppOnce(page, fn, arg);
+  }
+}
+
+async function inAppOnce(page, fn, arg) {
+  return page.evaluate(
+    async ({ src, arg }) => {
+      const api = await import("/src/lib/local-api.ts");
+      const store = await import("/src/lib/local-store.ts");
+      const economy = await import("/src/lib/economy.ts");
+      const billing = await import("/src/lib/billing.ts");
+      // eslint-disable-next-line no-new-func
+      const f = new Function("ctx", `return (${src})(ctx);`);
+      return f({ api, store, economy, billing, arg });
+    },
+    { src: fn.toString(), arg },
+  );
+}
+
+async function freshUser(page, { email, gender = "man", seeking = "everyone", admin = false } = {}) {
+  return inApp(
+    page,
+    async ({ store, arg }) => {
+      const r = await store.localSignUp(arg.email, "test1234");
+      if (!r.ok) await store.localSignIn(arg.email, "test1234");
+      store.saveLocalProfile({
+        displayName: arg.email.split("@")[0],
+        age: 27,
+        gender: arg.gender,
+        seeking: arg.seeking,
+        bio: "E2E test user",
+        photoData: arg.pixel,
+        photos: [arg.pixel, arg.pixel, arg.pixel],
+        email: arg.email,
+        phone: "+10000000000",
+        hobbies: [],
+        smoke: "no",
+        drink: "no",
+        area: "Testville",
+        lat: null,
+        lng: null,
+        searchRadiusKm: 50,
+        isAdmin: arg.admin,
+      });
+      return store.getSessionUserId();
+    },
+    { email, gender, seeking, admin, pixel: PIXEL },
+  );
+}
+
+// Demo (sample) profiles disappear from Discover once real people are around (task 50), so take
+// one straight from the list, of the opposite gender.
+async function openSampleChat(page) {
+  return inApp(page, async ({ api, store }) => {
+    const want = store.getProfile()?.gender === "woman" ? "man" : "woman";
+    const peer = api.DUMMY_PROFILES.find((p) => p.gender === want);
+    const r = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+    return { conversationId: r.conversationId, peer };
+  });
+}
+
+// A chat with a real member (unknown to this device, so it stays local without Firebase).
+// Paid features (paid texts, unlocks, gifts, calls) are tested here: demo profiles are free only.
+async function openMemberChat(page, tag = "m") {
+  return inApp(page, async ({ api, arg }) => {
+    const peerId = `${arg}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const r = await api.openChat({ data: { peerId, peerKind: "user" } });
+    return { conversationId: r.conversationId, peerId };
+  }, tag);
+}
+
+// ---------- suites ----------
+const suites = {
+
+  // Task 7d + 13: real online status from lastActiveAt, and the user status picker.
+  async presence(page) {
+    const A = await freshUser(page, { email: "presA@t.io", gender: "woman" });
+    const B = await freshUser(page, { email: "presB@t.io" });
+    const r = await inApp(page, async ({ api, store, arg }) => {
+      const pres = await import("/src/lib/presence.ts");
+      const out = {};
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      raw.profiles[arg.A].lastActiveAt = Date.now() - pres.PRESENCE.onlineWindowMs - 1000;
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      const d1 = await api.listDiscover();
+      out.staleA = d1.people.find((p) => p.id === arg.A);
+      // A's heartbeat 1 min ago -> online
+      raw.profiles[arg.A].lastActiveAt = Date.now() - 60_000;
+      raw.profiles[arg.A].status = "looking";
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      const d2 = await api.listDiscover();
+      out.freshA = d2.people.find((p) => p.id === arg.A);
+      out.firstIsOnline = d2.people[0]?.online;
+      const { conversationId } = await api.openChat({ data: { peerId: arg.A, peerKind: "user" } });
+      out.chatPeer = (await api.getChat({ data: { conversationId } })).peer;
+      out.inbox = (await api.listInbox()).conversations.find((c) => c.id === conversationId);
+      // My own heartbeat + status
+      await api.heartbeatPresence();
+      out.myLast = store.getProfile().lastActiveAt;
+      out.bad = await api.setMyStatus({ data: { status: "nope" } });
+      out.set = await api.setMyStatus({ data: { status: "busy" } });
+      out.me = (await api.getMe()).profile.status;
+      // A profile edit must keep status + lastActiveAt
+      const p = store.getProfile();
+      store.saveLocalProfile({ ...p, bio: "edited" });
+      out.afterEdit = store.getProfile().status;
+      out.helpers = [
+        pres.isOnlineAt(Date.now() - 1000),
+        pres.isOnlineAt(Date.now() - pres.PRESENCE.onlineWindowMs - 1),
+        pres.isOnlineAt(undefined),
+      ];
+      return out;
+    }, { A, B });
+    assert(r.staleA && r.staleA.online === false, "member with an old lastActiveAt should be offline");
+    assert(r.freshA && r.freshA.online === true, "member active 1 min ago should be online");
+    assert(r.freshA.status === "looking", "Discover should carry the member's status");
+    assert(r.firstIsOnline === true, "online people should come first in Discover");
+    assert(r.chatPeer.online === true && r.chatPeer.status === "looking", "chat header should show member online + status");
+    assert(r.inbox && r.inbox.peer_online === true, "inbox should show member online");
+    assert(Math.abs(Date.now() - r.myLast) < 60_000, "heartbeat should set my lastActiveAt");
+    assert(!r.bad.ok && r.set.ok && r.me === "busy", "setMyStatus validation / save failed");
+    assert(r.afterEdit === "busy", "editing the profile dropped the status");
+    assert(r.helpers.join() === "true,false,false", "isOnlineAt window wrong");
+
+    // UI: status picker on the profile page, status chip in Discover
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("status-picker").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Looking to chat" }).click();
+    await page.locator('[data-status="looking"][aria-pressed="true"]').waitFor({ timeout: 10000 });
+    assert((await inApp(page, async ({ store }) => store.getProfile().status)) === "looking", "picker did not save status");
+    await freshUser(page, { email: "presA@t.io", gender: "woman" });
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("discover-status").first().waitFor({ timeout: 15000 });
+    const chip = await page.getByTestId("discover-status").first().innerText();
+    assert(/looking to chat|available|busy|away/i.test(chip), `Discover status chip wrong (got "${chip}")`);
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("request.resource.data.lastActiveAt is int"), "rules: lastActiveAt must be an int");
+    assert(rules.includes("['available', 'looking', 'busy', 'away']"), "rules: status must be one of the 4 values");
+  },
+
+  // Task 16: free messages reset daily (women 50 / men 10, all chats together) with the paywall ON;
+  // unlimited with it OFF. Gifts: men always pay; women get womanFreeGiftsPerDay free ones a day.
+  async dailyfree(page) {
+    const run = async (email, gender) => {
+      await freshUser(page, { email, gender });
+      return inApp(page, async ({ api, store, economy }) => {
+        const E = economy.ECONOMY;
+        const limit = economy.freeMessagesPerDayFor(store.getProfile().gender);
+        const convs = [];
+        for (let i = 0; i < 3; i++) {
+          const peerId = `df-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 7)}`;
+          convs.push((await api.openChat({ data: { peerId, peerKind: "user" } })).conversationId);
+        }
+        const out = { limit, paywall: economy.isChatPaywallEnabled() };
+        let ok = 0;
+        for (let i = 0; i < limit; i++) {
+          if ((await api.sendMessage({ data: { conversationId: convs[i % convs.length], body: "d" + i } })).ok) ok++;
+        }
+        out.ok = ok;
+        out.leftAfter = store.freeSendsLeft();
+        out.over = await api.sendMessage({ data: { conversationId: convs[0], body: "over" } });
+        out.chatWallet = (await api.getChat({ data: { conversationId: convs[1] } })).wallet;
+        // Next day: move today's messages to yesterday -> the free count is back.
+        const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+        const y = new Date(Date.now() - 86_400_000).toISOString();
+        for (const m of raw.messages) if (convs.includes(m.conversationId)) m.createdAt = y;
+        localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+        out.leftNextDay = store.freeSendsLeft();
+        out.nextDay = await api.sendMessage({ data: { conversationId: convs[0], body: "new day" } });
+        // Gifts
+        const gid = economy.GIFT_PRESETS[0].id;
+        const credits0 = store.getWallet().credits;
+        out.gifts = [];
+        for (let i = 0; i < E.womanFreeGiftsPerDay + 1; i++) {
+          out.gifts.push(await api.sendGift({ data: { conversationId: convs[2], giftId: gid } }));
+        }
+        out.giftSpent = credits0 - store.getWallet().credits;
+        out.freeGiftsLeft = store.freeGiftsLeftToday();
+        return out;
+      });
+    };
+    const E = await inApp(page, async ({ economy }) => ({ ...economy.ECONOMY, flag: economy.CHAT_PAYWALL_ENABLED }));
+    // Paywall OFF (default): no daily cap.
+    const offMan = await run("dfOffM@t.io", "man");
+    if (!E.flag) assert(!offMan.paywall && offMan.over.ok && offMan.leftAfter >= 9999, "paywall off: messages must stay unlimited");
+    assert(offMan.gifts.every((g) => !g.ok && g.reason === "paywall"), "men with 0 credits must pay for every gift");
+    const offWoman = await run("dfOffW@t.io", "woman");
+    const fg = E.womanFreeGiftsPerDay;
+    assert(offWoman.gifts.slice(0, fg).every((g) => g.ok && g.free), `women: first ${fg} gifts a day should be free`);
+    assert(offWoman.gifts[fg].ok && !offWoman.gifts[fg].free, "women: gifts past the free count should be paid");
+    assert(offWoman.giftSpent === E.sendGiftCredits, `women: only the extra gift should cost (spent ${offWoman.giftSpent})`);
+    assert(offWoman.freeGiftsLeft === 0, "women: free gifts left should be 0");
+
+    // Paywall ON
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    try {
+      for (const [email, gender, want] of [
+        ["dfOnM@t.io", "man", E.freeMessagesPerDayMen],
+        ["dfOnW@t.io", "woman", E.freeMessagesPerDayWomen],
+      ]) {
+        const r = await run(email, gender);
+        assert(r.paywall, "override should turn the paywall on");
+        assert(r.limit === want, `${gender}: ${want} free messages a day expected, got ${r.limit}`);
+        assert(r.ok === want, `${gender}: all ${want} free messages should send (sent ${r.ok})`);
+        assert(r.leftAfter === 0, `${gender}: free messages left should be 0 after the daily quota`);
+        assert(r.chatWallet.free_sends_left === 0 && r.chatWallet.free_sends_per_day === want, `${gender}: other chats should share the same daily count`);
+        if (gender === "man") assert(!r.over.ok && r.over.reason === "paywall", "man with 0 credits should hit the paywall after the daily quota");
+        assert(r.leftNextDay === want && r.nextDay.ok, `${gender}: free messages should reset the next day (left ${r.leftNextDay})`);
+      }
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("radiusmeet.chatPaywall"));
+    }
+  },
+
+  // BUG-037: the wallet is mirrored to Firestore (here an in-memory server in the test process,
+  // shared by two browser contexts = two phones). Buy -> clear storage -> sign in -> balance back;
+  // two phones spending at once don't fork; offline changes are pushed later; never below 0.
+  async walletsync(page) {
+    const server = { docs: {}, rows: {}, puts: 0 };
+    const browser = page.context().browser();
+    const ctx2 = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page2 = await ctx2.newPage();
+    for (const c of [page.context(), ctx2]) {
+      await c.exposeFunction("__wsGet", (uid) => server.docs[uid] ?? null);
+      await c.exposeFunction("__wsPut", (uid, expect, d, rows) => {
+        const cur = server.docs[uid];
+        if ((cur?.version ?? 0) !== expect || d.version !== expect + 1) return false;
+        const r = (server.rows[uid] ??= {});
+        if (rows.some((x) => r[x.id])) return "row-exists";
+        const v = rows.find((x) => x.id === `v${d.version}`);
+        if (!v || v.data.credits !== d.credits - (cur?.credits ?? 0) || d.credits < 0) return "bad";
+        // Like firestore.rules: more creditsPurchased needs a new p_ row (BUG-039: p_legacy_ only on create).
+        if (d.creditsPurchased > (cur?.creditsPurchased ?? 0)) {
+          const legacy = rows.some((x) => x.id.startsWith("p_legacy_"));
+          if (legacy && cur) return "legacy-on-update";
+          if (legacy) {
+            const lp = !d.lastPurchase?.startsWith("p_legacy_") && rows.find((x) => x.id === d.lastPurchase);
+            const lr = rows.find((x) => x.id.startsWith("p_legacy_"));
+            if (lr.data.credits !== d.creditsPurchased - (lp ? lp.data.credits : 0)) return "legacy-mismatch";
+          }
+          if (!legacy && !(d.lastPurchase?.startsWith("p_") && rows.some((x) => x.id === d.lastPurchase))) return "no-purchase-row";
+          // BUG-041: the rise equals the lastPurchase row's credits.
+          const lpRow = !legacy && rows.find((x) => x.id === d.lastPurchase);
+          if (lpRow && lpRow.data.credits !== d.creditsPurchased - (cur?.creditsPurchased ?? 0)) return "purchase-mismatch";
+        }
+        for (const x of rows) r[x.id] = x.data;
+        server.docs[uid] = d;
+        server.puts++;
+        return true;
+      });
+    }
+    await page2.goto(`${BASE}/login`);
+    await page2.waitForLoadState("networkidle").catch(() => {});
+    const install = async (p) => inApp(p, async ({ api }) => {
+      window.__wsUid = "uidW";
+      api.__setWalletRemoteImpl({
+        myUid: async () => window.__wsUid,
+        async commit(uid, plan) {
+          if (window.__wsOffline) throw new Error("offline");
+          for (let i = 0; i < 8; i++) {
+            const cur = await window.__wsGet(uid);
+            const { write, rows } = plan(cur);
+            if (!write) return cur;
+            const ok = await window.__wsPut(uid, cur?.version ?? 0, write, rows);
+            if (ok === true) return write;
+            if (ok !== false) throw new Error("server refused: " + ok);
+          }
+          throw new Error("conflict");
+        },
+      });
+    });
+    const W = (p) => inApp(p, async ({ store }) => store.getWallet().credits);
+    const sync = (p, pull = true) => inApp(p, async ({ api, arg }) => api.syncWalletNow({ pull: arg }), pull);
+    try {
+      await install(page);
+      await freshUser(page, { email: "ws@t.io" });
+      const bought = await inApp(page, async ({ api, store }) => {
+        await api.noteWalletPurchase({ token: "tok/ws1", productId: "starter", credits: 100 });
+        store.addCredits(100);
+        await api.syncWalletNow();
+        return { credits: store.getWallet().credits, row: api.purchaseRowId("tok/ws1") };
+      });
+      assert(bought.credits === 100, `bought ${bought.credits}`);
+      assert(server.docs.uidW?.credits === 100 && server.docs.uidW.creditsPurchased === 100, `server ${JSON.stringify(server.docs.uidW)}`);
+      assert(server.rows.uidW[bought.row]?.type === "purchase", "purchase ledger row keyed by the token");
+      const rowsAfterBuy = Object.keys(server.rows.uidW).length;
+
+      // Clear all app data, sign in again (new local account slot): the server copy comes back.
+      const back = await inApp(page, async ({ store }) => { localStorage.clear(); return store.getWallet().credits; });
+      assert(back === 0, "storage cleared");
+      await install(page);
+      await freshUser(page, { email: "ws@t.io" });
+      assert(await sync(page), "sync after sign-in");
+      assert((await W(page)) === 100, `balance after clear + sign in: ${await W(page)}`);
+      assert(Object.keys(server.rows.uidW).length === rowsAfterBuy, "fresh device must not re-record the purchase");
+
+      // BUG-038: fresh device (cleared data), remote offline so the pull fails, buy, back online:
+      // the purchase is added on top of the server copy, one p_ row, consumed only after commit.
+      await inApp(page, async () => { localStorage.clear(); });
+      await install(page);
+      await inApp(page, async () => { window.__wsOffline = true; });
+      await freshUser(page, { email: "ws@t.io" });
+      const fb = await inApp(page, async ({ api, store }) => {
+        window.__consumed = [];
+        window.RadiusMeetBilling = { ...(window.RadiusMeetBilling ?? {}), consume: async (t) => { window.__consumed.push(t); } };
+        const pulled = await api.syncWalletNow({ pull: true });
+        await api.noteWalletPurchase({ token: "tok/ws2", productId: "starter", credits: 50 });
+        store.addCredits(50);
+        const offlineOk = await api.syncWalletNow();
+        const consumedOffline = window.__consumed.length;
+        window.__wsOffline = false;
+        const onlineOk = await api.syncWalletNow();
+        await new Promise((r) => setTimeout(r, 50));
+        return { pulled, offlineOk, consumedOffline, onlineOk, consumed: window.__consumed, credits: store.getWallet().credits, row: api.purchaseRowId("tok/ws2") };
+      });
+      assert(!fb.pulled && !fb.offlineOk, `offline sync must not report success ${JSON.stringify(fb)}`);
+      assert(fb.consumedOffline === 0, "must not consume before the p_ row is committed");
+      assert(fb.onlineOk && fb.credits === 150, `fresh-device purchase kept: ${JSON.stringify(fb)}`);
+      assert(server.docs.uidW.credits === 150 && server.docs.uidW.creditsPurchased === 150, `server ${JSON.stringify(server.docs.uidW)}`);
+      assert(Object.keys(server.rows.uidW).filter((k) => k === fb.row).length === 1 && server.rows.uidW[fb.row].credits === 50, "one p_ row");
+      assert(fb.consumed.length === 1 && fb.consumed[0] === "tok/ws2", `consumed once after commit: ${fb.consumed}`);
+      await inApp(page, async ({ store }) => store.spendCredits(50));
+      assert(await sync(page), "sync back to 100");
+      assert(server.docs.uidW.credits === 100, `server back to 100: ${server.docs.uidW.credits}`);
+
+      // BUG-041: two purchases pending at once land one per version, each rise == its row.
+      const two = await inApp(page, async ({ api, store }) => {
+        window.__wsOffline = true;
+        window.__consumed = [];
+        await api.noteWalletPurchase({ token: "tok/ws3", productId: "starter", credits: 30 });
+        store.addCredits(30);
+        await api.noteWalletPurchase({ token: "tok/ws4", productId: "starter", credits: 20 });
+        store.addCredits(20);
+        await api.syncWalletNow();
+        window.__wsOffline = false;
+        const ok = await api.syncWalletNow();
+        await new Promise((r) => setTimeout(r, 50));
+        const s = store.getWalletSyncSnapshot().vals;
+        return { ok, credits: s.credits, purchased: s.creditsPurchased, consumed: window.__consumed, r3: api.purchaseRowId("tok/ws3"), r4: api.purchaseRowId("tok/ws4") };
+      });
+      assert(two.ok && two.credits === 150 && two.purchased === 200, `two pending purchases ${JSON.stringify(two)}`);
+      assert(server.docs.uidW.credits === 150 && server.docs.uidW.creditsPurchased === 200, `server after two ${JSON.stringify(server.docs.uidW)}`);
+      const r3 = server.rows.uidW[two.r3], r4 = server.rows.uidW[two.r4];
+      assert(r3?.credits === 30 && r4?.credits === 20 && r3.version !== r4.version, `one purchase per version ${JSON.stringify({ r3, r4 })}`);
+      assert(two.consumed.length === 2, `both consumed after commit: ${two.consumed}`);
+      await inApp(page, async ({ store }) => store.spendCredits(50));
+      assert(await sync(page), "sync back to 100 after two");
+      assert(server.docs.uidW.credits === 100, `server back to 100: ${server.docs.uidW.credits}`);
+
+      // Phone 2 signs in to the same account.
+      await install(page2);
+      await freshUser(page2, { email: "ws@t.io" });
+      assert(await sync(page2), "phone 2 sync");
+      assert((await W(page2)) === 100, `phone 2 balance ${await W(page2)}`);
+
+      // Both spend before either syncs: 10 on phone 1, 20 on phone 2 -> 70 everywhere.
+      const spend = (p, n) => inApp(p, async ({ store, arg }) => store.spendCredits(arg).ok, n);
+      await inApp(page, async () => { window.__wsOffline = true; });
+      await inApp(page2, async () => { window.__wsOffline = true; });
+      assert((await spend(page, 10)) && (await spend(page2, 20)), "spends");
+      await inApp(page, async () => { window.__wsOffline = false; });
+      await inApp(page2, async () => { window.__wsOffline = false; });
+      assert((await sync(page)) && (await sync(page2)) && (await sync(page)), "sync after offline");
+      assert(server.docs.uidW.credits === 70, `server after two phones: ${server.docs.uidW.credits}`);
+      assert((await W(page)) === 70 && (await W(page2)) === 70, `phones ${await W(page)} / ${await W(page2)}`);
+
+      // Both spend everything offline: the server stays at 0, never negative.
+      await inApp(page, async () => { window.__wsOffline = true; });
+      await inApp(page2, async () => { window.__wsOffline = true; });
+      assert((await spend(page, 70)) && (await spend(page2, 70)), "spend all");
+      await inApp(page, async () => { window.__wsOffline = false; });
+      await inApp(page2, async () => { window.__wsOffline = false; });
+      await sync(page); await sync(page2); await sync(page);
+      assert(server.docs.uidW.credits === 0 && (await W(page)) === 0 && (await W(page2)) === 0, `never negative: ${server.docs.uidW.credits}`);
+      for (const [id, row] of Object.entries(server.rows.uidW)) {
+        if (id.startsWith("v")) assert(row.type === "delta" && `v${row.version}` === id, `ledger row ${id}`);
+      }
+
+      // Earnings from another phone's spend (Firestore spendLedger) are not counted twice.
+      const earn = await inApp(page, async ({ store }) => {
+        const before = store.getWalletSyncSnapshot().vals.earningsBase;
+        store.applyRemoteEarning({ id: "sp-x", spenderUid: "uidM", kind: "gift", tokens: 50, share: 5, createdAt: Date.now() });
+        const s = store.getWalletSyncSnapshot();
+        return { before, base: s.vals.earningsBase, earnings: s.earnings };
+      });
+      assert(earn.base === earn.before && earn.earnings === earn.before + 5, `earnings split ${JSON.stringify(earn)}`);
+
+      // BUG-039: account with credits bought before the mirror existed (no p_ rows here): first
+      // sync creates the wallet with one p_legacy_<uid> row, and it is never written again.
+      await inApp(page, async () => { localStorage.clear(); window.__wsUid = "uidL"; });
+      await install(page);
+      await inApp(page, async () => { window.__wsUid = "uidL"; });
+      await freshUser(page, { email: "legacy@t.io" });
+      const lg = await inApp(page, async ({ api, store }) => {
+        store.addCredits(40);
+        const first = await api.syncWalletNow();
+        store.spendCredits(5);
+        const second = await api.syncWalletNow();
+        return { first, second, credits: store.getWallet().credits };
+      });
+      assert(lg.first && lg.second, `pre-mirror account first sync ${JSON.stringify(lg)}`);
+      assert(server.docs.uidL?.creditsPurchased === 40 && server.docs.uidL.credits === lg.credits, `legacy server ${JSON.stringify(server.docs.uidL)}`);
+      assert(server.rows.uidL.p_legacy_uidL?.credits === 40 && server.rows.uidL.p_legacy_uidL.version === 1, `legacy row ${JSON.stringify(server.rows.uidL)}`);
+      assert(Object.keys(server.rows.uidL).filter((k) => k.startsWith("p_")).length === 1, "one legacy row only");
+      await inApp(page, async () => { window.__wsUid = "uidW"; });
+
+      // Not signed in to Firebase: nothing is sent.
+      const puts = server.puts;
+      await inApp(page, async ({ store }) => { window.__wsUid = null; store.addCredits(5); });
+      assert(!(await sync(page)), "no sync when signed out of Firebase");
+      assert(server.puts === puts, "signed-out change must stay local");
+    } finally {
+      for (const p of [page, page2]) await inApp(p, async ({ api }) => api.__setWalletRemoteImpl(null)).catch(() => {});
+      await ctx2.close();
+    }
+  },
+
+  // BUG-017: real-member chat goes through the Firestore layer (here an in-memory mock with the
+  // same interface), reaches the other account, shows gifts to the receiver, tracks unread.
+  // Firestore rules can't run without the emulator (not installed), so they are checked statically.
+  async chatsync(page) {
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    const conv = rules.slice(rules.indexOf("Real chat between members (BUG-017)"));
+    for (const [needle, why] of [
+      ["request.auth.uid in resource.data.members", "read must be members only"],
+      ["request.resource.data.senderUid == request.auth.uid", "sender must be the signed-in user"],
+      ["blocks/$(m[0])/blocked/$(m[1])", "must refuse when blocked (one way)"],
+      ["blocks/$(m[1])/blocked/$(m[0])", "must refuse when blocked (other way)"],
+      ["request.resource.data.body.size() <= 2000", "message size cap"],
+      ["allow update, delete: if false;", "messages must not be editable"],
+      ["convId == d.members[0] + '_' + d.members[1]", "conversation id must be the sorted pair"],
+    ]) assert(conv.includes(needle), `firestore.rules: ${why}`);
+
+    const A = await freshUser(page, { email: "sa@t.io" });
+    const B = await freshUser(page, { email: "sb@t.io", gender: "woman" });
+    const r = await inApp(
+      page,
+      async ({ store, api, arg }) => {
+        // Same module instance local-api uses (a direct import can be a 2nd copy after HMR).
+        const rc = api;
+        // In-memory "Firestore" shared by both accounts; `who` = uid of the signed-in device.
+        const fsm = { convs: {}, msgs: {}, inboxW: [], msgW: [], sends: 0, who: null };
+        const uidOf = { [arg.A]: "uidA", [arg.B]: "uidB" };
+        const fire = () => {
+          for (const w of fsm.inboxW) {
+            w.cb(Object.values(fsm.convs).filter((c) => c.members.includes(w.me)).map((c) => ({
+              peerUid: c.members.find((m) => m !== w.me), lastBody: c.lastBody,
+              lastAt: new Date(c.lastAt).toISOString(), unread: c.unread[w.me] ?? 0,
+            })));
+          }
+          for (const w of fsm.msgW) w.cb((fsm.msgs[w.id] ?? []).slice());
+        };
+        let seq = 0;
+        rc.__setRemoteChatImpl({
+          myUid: async () => fsm.who,
+          newMessageId: () => `m${++seq}`,
+          async send(me, peer, m) {
+            fsm.sends++;
+            const id = rc.conversationIdFor(me, peer);
+            const c = (fsm.convs[id] ??= { members: [me, peer].sort(), unread: {} });
+            c.lastBody = m.kind === "gift" ? "🎁 Gift" : m.body; c.lastAt = Date.now();
+            c.unread[peer] = (c.unread[peer] ?? 0) + 1; c.unread[me] = 0;
+            (fsm.msgs[id] ??= []).push({ remoteId: m.id, senderUid: me, body: m.body, kind: m.kind, payload: m.payload, createdAt: new Date().toISOString() });
+            fire();
+          },
+          async markRead(me, peer) { const c = fsm.convs[rc.conversationIdFor(me, peer)]; if (c) c.unread[me] = 0; },
+          watchInbox(me, cb) { const w = { me, cb }; fsm.inboxW.push(w); fire(); return () => fsm.inboxW.splice(fsm.inboxW.indexOf(w), 1); },
+          watchMessages(me, peer, cb) { const w = { id: rc.conversationIdFor(me, peer), cb }; fsm.msgW.push(w); fire(); return () => fsm.msgW.splice(fsm.msgW.indexOf(w), 1); },
+        });
+        const out = {};
+        try {
+          // Phone 1: A (uidA) writes to member uidB and sends a gift.
+          await store.localSignIn("sa@t.io", "test1234"); fsm.who = uidOf[arg.A];
+          store.addCredits(50);
+          const open = await api.openChat({ data: { peerId: "uidB", peerKind: "user" } });
+          out.send = await api.sendMessage({ data: { conversationId: open.conversationId, body: "hi from A" } });
+          out.gift = await api.sendGift({ data: { conversationId: open.conversationId, giftId: arg.giftId } });
+          out.aMsgs = store.getMessages(open.conversationId);
+          out.remoteSends = fsm.sends;
+          // Sample peers never touch Firestore.
+          const sp = api.DUMMY_PROFILES.find((p) => p.gender === "woman");
+          const so = await api.openChat({ data: { peerId: sp.id, peerKind: "sample" } });
+          await api.sendMessage({ data: { conversationId: so.conversationId, body: "sample hi" } });
+          out.sendsAfterSample = fsm.sends;
+
+          // Phone 2: B (uidB) gets it through the inbox + chat listeners.
+          store.localSignOut();
+          await store.localSignIn("sb@t.io", "test1234"); fsm.who = uidOf[arg.B];
+          let changed = 0;
+          const stopInbox = api.watchRemoteInbox(() => changed++);
+          await new Promise((res) => setTimeout(res, 50));
+          const inbox = await api.listInbox();
+          out.bInbox = inbox.conversations.map((c) => ({ peer: c.peer_id, unread: c.unread, last: c.last_body, online: c.peer_online }));
+          const bConv = inbox.conversations.find((c) => c.peer_id === "uidA");
+          const stopChat = api.watchRemoteChat(bConv.id, () => changed++);
+          await new Promise((res) => setTimeout(res, 50));
+          const chat = await api.getChat({ data: { conversationId: bConv.id } });
+          out.bMsgs = chat.messages.map((m) => ({ sender: m.sender, kind: m.kind, body: m.body, locked: m.locked }));
+          out.bUnreadAfter = (await api.listInbox()).conversations.find((c) => c.id === bConv.id).unread;
+          out.remoteUnreadB = fsm.convs["uidA_uidB"].unread.uidB;
+          // Echo of own message is not duplicated.
+          await api.sendMessage({ data: { conversationId: bConv.id, body: "hi back" } });
+          out.bMineCount = store.getMessages(bConv.id).filter((m) => m.body === "hi back").length;
+          out.changed = changed;
+          stopChat(); stopInbox();
+        } finally {
+          rc.__setRemoteChatImpl(null);
+        }
+        return out;
+      },
+      { A, B, giftId: (await inApp(page, async ({ economy }) => economy.GIFT_PRESETS[0].id)) },
+    );
+    assert(r.send.ok && r.gift.ok, `send/gift failed ${JSON.stringify([r.send, r.gift])}`);
+    assert(r.remoteSends === 2, `member message + gift should go to Firestore (got ${r.remoteSends})`);
+    assert(r.aMsgs.every((m) => m.remoteId), "sent messages should carry the Firestore id");
+    assert(r.sendsAfterSample === 2, "sample chat must stay local");
+    const row = r.bInbox.find((c) => c.peer === "uidA");
+    assert(row && row.unread === 2 && row.last === "🎁 Gift", `receiver inbox wrong ${JSON.stringify(r.bInbox)}`);
+    assert(row.online === false, "member with no recent lastActiveAt must show offline (task 7d), not faked online");
+    assert(r.bMsgs.length === 2 && r.bMsgs.every((m) => m.sender === "peer"), `receiver messages wrong ${JSON.stringify(r.bMsgs)}`);
+    assert(r.bMsgs.some((m) => m.kind === "gift" && !m.locked), "gift must show for the receiver");
+    assert(r.bUnreadAfter === 0 && r.remoteUnreadB === 0, "opening the chat should mark it read");
+    assert(r.bMineCount === 1, "own message duplicated by listener echo");
+  },
+  async auth(page) {
+    const r = await inApp(page, async ({ store }) => {
+      const out = {};
+      out.badPw = await store.localSignUp("x@t.io", "12");
+      out.signup = await store.localSignUp("auth@t.io", "test1234");
+      out.dup = await store.localSignUp("auth@t.io", "test1234");
+      store.localSignOut();
+      out.afterOut = store.getSessionUserId();
+      out.wrong = await store.localSignIn("auth@t.io", "nope");
+      out.right = await store.localSignIn("auth@t.io", "test1234");
+      out.session = store.getSessionUserId();
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      out.stored = raw.accounts["auth@t.io"];
+      // Legacy plain-text account must still sign in and be migrated.
+      raw.accounts["legacy@t.io"] = { userId: "legacy-uid", email: "legacy@t.io", password: "oldpass1" };
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+      store.localSignOut();
+      out.legacyWrong = await store.localSignIn("legacy@t.io", "nope");
+      out.legacy = await store.localSignIn("legacy@t.io", "oldpass1");
+      out.legacyStored = JSON.parse(localStorage.getItem("radiusmeet.local.v2")).accounts["legacy@t.io"];
+      store.localSignOut();
+      out.legacyAgain = await store.localSignIn("legacy@t.io", "oldpass1");
+      return out;
+    });
+    assert(!r.badPw.ok, "short password should be rejected");
+    assert(r.signup.ok, "sign up failed");
+    assert(!r.dup.ok, "duplicate sign up should fail");
+    assert(r.afterOut === null, "sign out did not clear session");
+    assert(!r.wrong.ok, "wrong password accepted");
+    assert(r.right.ok && r.session, "sign in failed");
+    assert(!("password" in r.stored) && /^[0-9a-f]{64}$/.test(r.stored.passwordHash) && r.stored.salt, "password not stored as salted hash");
+    assert(!r.legacyWrong.ok, "legacy account accepted wrong password");
+    assert(r.legacy.ok, "legacy plain-text account could not sign in");
+    assert(!("password" in r.legacyStored) && r.legacyStored.passwordHash, "legacy account not migrated to hash");
+    assert(r.legacyAgain.ok, "migrated legacy account could not sign in again");
+  },
+
+  async profile(page) {
+    await inApp(page, async ({ store }) => await store.localSignUp("prof@t.io", "test1234"));
+    const r = await inApp(
+      page,
+      async ({ api, arg }) => {
+        const base = {
+          displayName: "Prof", age: 25, gender: "man", seeking: "women", bio: "", photoData: null,
+          email: "prof@t.io", phone: "+1", hobbies: [], smoke: "no", drink: "no",
+          area: "Testville", lat: null, lng: null, searchRadiusKm: 30,
+        };
+        let tooFew = null;
+        try { await api.saveProfile({ data: { ...base, photos: [arg] } }); } catch (e) { tooFew = e.message; }
+        let noPhone = null;
+        try { await api.saveProfile({ data: { ...base, phone: "", photos: [arg, arg, arg] } }); } catch (e) { noPhone = e.message; }
+        return { tooFew, noPhone };
+      },
+      PIXEL,
+    );
+    assert(/3 photos/.test(r.tooFew || ""), "profile with <3 photos should be rejected");
+    assert(/phone/i.test(r.noPhone || ""), "profile without phone should be rejected");
+    await freshUser(page, { email: "prof@t.io", gender: "man", seeking: "women" });
+    const me = await inApp(page, async ({ api }) => api.getMe());
+    assert(me.profile && me.profile.photos.length === 3, "profile not saved");
+  },
+
+  // BUG-043/044: isAdmin never written to Firestore; email/phone only in profiles/{uid}/private/info.
+  async privacy(page) {
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    const prof = rules.slice(rules.indexOf("match /profiles/{userId}"), rules.indexOf("match /wallets/{userId}"));
+    for (const [needle, why] of [
+      ["!request.resource.data.keys().hasAny(['email', 'phone'])", "public profile must refuse email/phone"],
+      ["request.resource.data.isAdmin == false || isAdmin()", "isAdmin true only with the claim"],
+      ["match /private/{docId}", "owner-only private subdoc"],
+      ["allow read: if isMe(userId) || isAdmin();", "private info readable by owner/admin only"],
+    ]) assert(prof.includes(needle), `firestore.rules: ${why}`);
+    const fbSrc = fs.readFileSync(path.resolve("src/lib/firebase.ts"), "utf8");
+    assert(fbSrc.includes("isAdmin: deleteField(), email: deleteField(), phone: deleteField()"), "public cleanup fields missing");
+    const apiSrc = fs.readFileSync(path.resolve("src/lib/local-api.ts"), "utf8");
+    const up = apiSrc.slice(apiSrc.indexOf("async function uploadProfileToFirebase"), apiSrc.indexOf("export async function resyncAfterEmailVerified"));
+    const body = up.split("} as any")[0];
+    assert(!body.includes("isAdmin:") && !body.includes("email: local") && !body.includes("phone: local"), "profile upload still writes isAdmin/email/phone publicly");
+    const r = await inApp(page, async () => {
+      const fb = await import("/src/lib/firebase.ts");
+      return Object.keys(fb.publicCleanup()).sort();
+    });
+    assert(JSON.stringify(r) === '["email","isAdmin","phone"]', "cleanup keys: " + JSON.stringify(r));
+    // Local-mode admin (no Firebase user) still works.
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const adm = await inApp(page, async ({ api }) => (await api.getMe()).profile?.is_admin);
+    assert(adm === true, "local-mode admin lost admin");
+  },
+
+  async discover(page) {
+    await freshUser(page, { email: "disc@t.io", seeking: "women" });
+    const d = await inApp(page, async ({ api }) => api.listDiscover());
+    assert(d.people.length > 0, "discover feed empty");
+    assert(d.people.every((p) => p.gender === "woman"), "seeking=women filter leaks other genders");
+    const firstOffline = d.people.findIndex((p) => !p.online);
+    if (firstOffline >= 0) assert(d.people.slice(firstOffline).every((p) => !p.online), "online people not sorted first");
+  },
+
+  // Task 37: radius search. Rounded ~1 km areas only, rounded distances, women's privacy options,
+  // Worldwide + travel mode from Silver up, "Widen to 50 km?", men <-> women only.
+  // Task 49: 20 km choice, first search starts wide (My country), old 25 km snaps to 20,
+  // "Search around" home area (typed city) vs current location, location card for everyone.
+  async radius(page) {
+    const place = async (email, gender, lat, lng, prefs = {}) => {
+      await freshUser(page, { email, gender, seeking: gender === "man" ? "women" : "men" });
+      return inApp(page, async ({ store, arg }) => {
+        const geo = await import("/src/lib/geo.ts");
+        store.setLocalLocationPrefs({ geohash: geo.encodeGeohash(arg.lat, arg.lng), country: arg.country, area: arg.area, ...arg.prefs });
+        return store.getSessionUserId();
+      }, { lat, lng, prefs, country: lat > 40 ? "GB" : "IN", area: lat > 40 ? "London" : lat < 20 ? "Mumbai" : "Delhi" });
+    };
+    const ids = {
+      w1: await place("rw1@t.io", "woman", 28.615, 77.21, { hideNearby: true }), // ~0.5 km, hides from <2 km
+      w2: await place("rw2@t.io", "woman", 28.68, 77.21, { hideDistance: true }), // ~8 km, city only
+      w5: await place("rw5@t.io", "woman", 28.655, 77.21), // ~5 km
+      w3: await place("rw3@t.io", "woman", 19.08, 72.88), // Mumbai
+      w4: await place("rw4@t.io", "woman", 51.51, -0.13), // London
+      m1: await place("rm1@t.io", "man", 28.611, 77.211), // a man next door: never shown to a man
+    };
+    await place("rme@t.io", "man", 28.61, 77.21);
+    const r = await inApp(page, async ({ api, store, arg }) => {
+      const ids = arg;
+      const at = async (radius) => {
+        const d = await api.listDiscover({ data: { radius } });
+        return { radius: d.radius, ids: d.people.map((p) => p.id), people: d.people, suggestWiden: d.suggestWiden, n: d.people.length };
+      };
+      localStorage.removeItem("radiusmeet.discoverRadius.v1");
+      const first = await at(undefined);
+      localStorage.setItem("radiusmeet.discoverRadius.v1", "25");
+      const old25 = await at(undefined);
+      const r20 = await at(20);
+      const r10 = await at(10), r2 = await at(2), country = await at("country");
+      // Search around: home area (typed city from the 50-city list), then back to current.
+      const homeEmpty = await api.setSearchAround({ data: { from: "home", homeArea: "  " } });
+      const home = await api.setSearchAround({ data: { from: "home", homeArea: "mumbai" } });
+      const home10 = await at(10);
+      const homeSettings = api.getLocationSettings();
+      const back = await api.setSearchAround({ data: { from: "current" } });
+      const back10 = await at(10);
+      const backHash = store.getProfile().geohash;
+      const worldLocked = api.setDiscoverRadius({ data: { radius: "world" } });
+      const worldAsFree = await at("world");
+      const travelLocked = await api.setLocationSettings({ data: { travelCity: "London" } });
+      const menHide = await api.setLocationSettings({ data: { hideDistance: true, hideNearby: true } });
+      const meP = store.getProfile();
+      store.setLocalAdminFlag?.(true);
+      const p = store.getProfile();
+      if (!p.isAdmin) store.saveLocalProfile({ ...p, isAdmin: true });
+      const world = await at("world");
+      const travel = await api.setLocationSettings({ data: { travelCity: "London" } });
+      const travel10 = await at(10);
+      await api.setLocationSettings({ data: { travelCity: null } });
+      // Exact coordinates are dropped on save.
+      store.saveLocalProfile({ ...store.getProfile(), lat: 28.613912, lng: 77.209023 });
+      const saved = store.getProfile();
+      const raw = localStorage.getItem(Object.keys(localStorage).find((k) => localStorage.getItem(k)?.includes(saved.userId) && localStorage.getItem(k)?.includes("geohash")) ?? "") ?? "";
+      return {
+        first, old25, r20, homeEmpty, home, home10, homeSettings, back, back10, backHash,
+        r10, r2, country, worldLocked, worldAsFree, travelLocked, menHide, menStored: [meP.hideDistance, meP.hideNearby],
+        world, travel, travel10, savedLat: saved.lat, savedHash: saved.geohash, rawHasExact: raw.includes("28.613912"), ids,
+      };
+    }, ids);
+    const lbl = (res, id) => res.people.find((p) => p.id === id);
+    assert(r.first.radius === "country" && r.first.ids.includes(r.ids.w3), `first search should start wide (My country): ${r.first.radius}`);
+    assert(r.old25.radius === 20, `old saved 25 km should snap to 20: ${r.old25.radius}`);
+    assert(r.r20.radius === 20 && r.r20.ids.includes(r.ids.w5) && !r.r20.ids.includes(r.ids.w3), "20 km choice wrong");
+    assert(!r.homeEmpty.ok, "empty home area should be refused");
+    assert(r.home.ok && r.home.homeArea === "Mumbai", `home area lookup failed: ${JSON.stringify(r.home)}`);
+    assert(r.home10.ids.includes(r.ids.w3) && !r.home10.ids.includes(r.ids.w5), "home area search should be around Mumbai");
+    assert(r.homeSettings.searchFrom === "home" && r.homeSettings.homeArea === "Mumbai", "home area not saved");
+    assert(r.back.ok && r.back10.ids.includes(r.ids.w5) && !r.back10.ids.includes(r.ids.w3) && /^ttnf/.test(r.backHash || ""), `switching back to current location wrong: ${r.backHash}`);
+    assert(!r.r10.ids.includes(r.ids.w1), "a woman hiding from people within 2 km was shown");
+    assert(r.r10.ids.includes(r.ids.w2) && lbl(r.r10, r.ids.w2).distanceLabel == null, "hide distance: should show city only");
+    assert(lbl(r.r10, r.ids.w2).area === "Delhi", "city should still be shown when distance is hidden");
+    assert(r.r10.ids.includes(r.ids.w5) && /^About [4-6] km away$/.test(lbl(r.r10, r.ids.w5).distanceLabel), `rounded distance wrong: ${lbl(r.r10, r.ids.w5)?.distanceLabel}`);
+    assert(!r.r10.ids.includes(r.ids.w3) && !r.r10.ids.includes(r.ids.w4), "10 km should not include other cities");
+    assert(!r.r10.ids.includes(r.ids.m1) && r.r10.people.every((p) => p.gender === "woman"), "men <-> women only broken");
+    assert(r.r10.people.every((p) => p.distanceLabel == null || /^(Under 2 km away|About \d+ km away)$/.test(p.distanceLabel)), "distance label not rounded");
+    assert(r.r10.people.every((p) => p.distanceKm == null || p.distanceKm <= 10), "someone beyond 10 km in a 10 km search");
+    assert(!r.r2.ids.includes(r.ids.w5), "2 km search includes someone ~5 km away");
+    assert(r.r2.suggestWiden === r.r2.n < 5, "Widen to 50 km offer wrong");
+    assert(r.country.ids.includes(r.ids.w3) && !r.country.ids.includes(r.ids.w4), "My country scope wrong");
+    assert(!r.worldLocked.ok && r.worldAsFree.radius === "country", "Worldwide should need Silver");
+    assert(!r.travelLocked.ok, "travel mode should need Silver");
+    assert(r.menStored.join() === "false,false", "hide options should be women only");
+    assert(r.world.radius === "world" && r.world.ids.includes(r.ids.w4), "Worldwide (Silver+) should include London");
+    assert(r.travel.ok && r.travel10.ids.includes(r.ids.w4) && !r.travel10.ids.includes(r.ids.w5), "travel mode should search around London");
+    assert(r.savedLat === null && /^[0-9b-hjkmnp-z]{6}$/.test(r.savedHash) && !r.rawHasExact, "exact coordinates were stored");
+
+    // UI: radius picker + widen offer
+    await page.evaluate(() => localStorage.removeItem("radiusmeet.locationConsent.v1"));
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("radius-picker").waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    // Task 49: the "Allow location" card is shown once to everyone, even with a known area.
+    await page.getByTestId("location-ask").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Not now" }).click();
+    await page.getByTestId("location-ask").waitFor({ state: "detached", timeout: 10000 });
+    await page.reload();
+    await page.getByTestId("radius-picker").waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    assert(!(await page.getByTestId("location-ask").isVisible().catch(() => false)), "location card shown twice");
+    assert((await page.locator('[data-radius="20"]').count()) === 1 && (await page.locator('[data-radius="25"]').count()) === 0, "radius choices should have 20 km, not 25");
+    // The first click can land before hydration: retry until the choice is shown as picked.
+    for (let k = 0; k < 10; k++) {
+      await page.locator('[data-radius="2"]').click();
+      if (await page.locator('[data-radius="2"][aria-pressed="true"]').waitFor({ timeout: 1500 }).then(() => true, () => false)) break;
+    }
+    await page.locator('[data-radius="2"][aria-pressed="true"]').waitFor({ timeout: 10000 });
+    if (await page.getByTestId("widen-offer").isVisible().catch(() => false)) {
+      await page.getByRole("button", { name: /Widen to 50 km/ }).click();
+      await page.locator('[data-radius="50"][aria-pressed="true"]').waitFor({ timeout: 10000 });
+    }
+    const dist = await page.getByTestId("discover-distance").allInnerTexts();
+    assert(dist.every((t) => !/\d\.\d/.test(t)), "UI shows an exact distance");
+
+    // UI: ask once, with a reason; Allow stores only the rounded area.
+    await page.context().grantPermissions(["geolocation"]);
+    await page.context().setGeolocation({ latitude: 12.9716, longitude: 77.5946 });
+    await freshUser(page, { email: "rask@t.io", gender: "woman", seeking: "men" });
+    await page.evaluate(() => localStorage.removeItem("radiusmeet.locationConsent.v1"));
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("location-ask").waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    assert(/rounded ~1 km/.test(await page.getByTestId("location-ask").innerText()), "location ask has no reason");
+    await page.getByRole("button", { name: "Allow location" }).click();
+    await page.getByTestId("location-ask").waitFor({ state: "detached", timeout: 15000 });
+    const after = await inApp(page, async ({ store }) => {
+      const p = store.getProfile();
+      return { lat: p.lat, hash: p.geohash, country: p.country, consent: localStorage.getItem("radiusmeet.locationConsent.v1") };
+    });
+    assert(after.lat === null && /^tdr1/.test(after.hash || "") && after.country === "IN" && after.consent === "granted", `allow location wrong: ${JSON.stringify(after)}`);
+    // Women's privacy toggles on the profile page.
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("hide-distance").check();
+    await page.waitForFunction(async () => {
+      const s = await import("/src/lib/local-store.ts");
+      return s.getProfile()?.hideDistance === true;
+    }, null, { timeout: 10000 });
+    // Task 49: "Search around" my home area from the profile page.
+    await page.getByTestId("home-area").fill("Pune");
+    await page.getByTestId("home-area-save").click();
+    await page.waitForFunction(async () => {
+      const s = await import("/src/lib/local-store.ts");
+      const p = s.getProfile();
+      return p?.searchFrom === "home" && p?.homeArea === "Pune";
+    }, null, { timeout: 10000 });
+    await page.locator('[data-testid="search-around-home"]:checked').waitFor({ timeout: 10000 });
+    await page.getByTestId("search-around-current").click();
+    await page.waitForFunction(async () => {
+      const s = await import("/src/lib/local-store.ts");
+      return s.getProfile()?.searchFrom === "current";
+    }, null, { timeout: 10000 });
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("locationOk()"), "rules: profile location check missing");
+  },
+
+  async chat(page) {
+    await freshUser(page, { email: "chat@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(
+      page,
+      async ({ api, arg }) => {
+        const again = await api.openChat({ data: { peerId: (await api.getChat({ data: { conversationId: arg } })).peerId, peerKind: "sample" } });
+        const sent = await api.sendMessage({ data: { conversationId: arg, body: "  hello e2e  " } });
+        const reply = await api.deliverSampleReply({ data: { conversationId: arg } });
+        const chat = await api.getChat({ data: { conversationId: arg } });
+        const inbox = await api.listInbox();
+        return { sameConv: again.conversationId === arg, sent, reply, chat, inbox };
+      },
+      conversationId,
+    );
+    assert(r.sameConv, "re-opening chat created a duplicate conversation");
+    assert(r.sent.ok && r.sent.willReply, "sendMessage failed");
+    assert(r.reply.ok, "sample reply not delivered");
+    const bodies = r.chat.messages.map((m) => m.body);
+    assert(bodies.includes("hello e2e"), "sent message missing / not trimmed");
+    assert(r.chat.messages.some((m) => m.sender === "peer" && !m.locked), "peer reply missing or locked");
+    assert(r.inbox.conversations.some((c) => c.id === conversationId), "conversation not in inbox");
+
+    // UI: type + send in the real chat screen
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    const input = page.getByPlaceholder("Message");
+    await input.waitFor({ timeout: 15000 });
+    await input.fill("ui message e2e");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("ui message e2e").waitFor({ timeout: 10000 });
+  },
+
+  async paywall(page) {
+    // Default mode: switch is OFF, text chat is free and unlimited.
+    await freshUser(page, { email: "pwoff@t.io" });
+    const off = await inApp(page, async ({ api, store, economy }) => {
+      const peer = api.DUMMY_PROFILES.find((p) => p.gender === "woman");
+      const { conversationId: c } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+      const before = store.getWallet().credits;
+      let allOk = true;
+      for (let i = 0; i < economy.ECONOMY.freeMessagesPerDayMen + 3; i++) {
+        const r = await api.sendMessage({ data: { conversationId: c, body: "m" + i } });
+        allOk = allOk && r.ok;
+      }
+      for (let i = 0; i < economy.ECONOMY.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: c } });
+      const chat = await api.getChat({ data: { conversationId: c } });
+      return {
+        flag: economy.CHAT_PAYWALL_ENABLED, enabled: economy.isChatPaywallEnabled(), allOk,
+        spent: before - store.getWallet().credits, locked: chat.messages.filter((m) => m.locked).length,
+        canOpen: store.canOpenNewChat().ok, sendsLeft: store.freeSendsLeft(c),
+      };
+    });
+    if (!off.flag) {
+      assert(!off.enabled, "paywall should be off by default");
+      assert(off.allOk && off.spent === 0, "texts should be free with paywall off");
+      assert(off.locked === 0, "peer replies should not be locked with paywall off");
+      assert(off.canOpen && off.sendsLeft >= 9999, "chat limits should be off with paywall off");
+    }
+
+    // Paywall ON (runtime override, same code path as CHAT_PAYWALL_ENABLED = true).
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    await freshUser(page, { email: "pwon@t.io" });
+    const on = await inApp(page, async ({ api, store, economy }) => {
+      const E = economy.ECONOMY;
+      const out = { E, enabled: economy.isChatPaywallEnabled() };
+      // Real members (paid features never apply to demo profiles, task 50).
+      const tag = `pw-${Date.now()}`;
+      const { conversationId: c } = await api.openChat({ data: { peerId: tag + "-a", peerKind: "user" } });
+      // free sends: daily, counted across ALL chats (task 16) -> split them over two chats
+      const { conversationId: c2 } = await api.openChat({ data: { peerId: tag + "-b", peerKind: "user" } });
+      // The member's replies arrive like Firestore messages: locked once the free reads are used.
+      const peerSays = (conv, body) => store.appendMessage(conv, { sender: "peer", body, kind: "text", locked: !store.nextPeerReplyShouldBeFree(conv) });
+      out.freeResults = [];
+      for (let i = 0; i < E.freeMessagesPerDayMen; i++) {
+        const r = await api.sendMessage({ data: { conversationId: i % 2 ? c2 : c, body: "f" + i } });
+        out.freeResults.push(r.ok);
+      }
+      out.sendsLeftAfterFree = store.freeSendsLeft(c);
+      // over quota with 0 credits -> paywall
+      out.broke = await api.sendMessage({ data: { conversationId: c, body: "nope" } });
+      // peer replies: first freeReadsPerChat free, then locked
+      for (let i = 0; i < E.freeReadsPerChat + 2; i++) peerSays(c, "reply " + i);
+      const chat = await api.getChat({ data: { conversationId: c } });
+      const peerTexts = chat.messages.filter((m) => m.sender === "peer" && m.kind === "text");
+      out.freePeer = peerTexts.filter((m) => !m.locked).length;
+      out.lockedPeer = peerTexts.filter((m) => m.locked).length;
+      out.chatPaywallFlag = chat.wallet.chat_paywall;
+      // locked text without a plan cannot be read for free
+      const lockedMsg = peerTexts.find((m) => m.locked);
+      out.unlockNoPlan = lockedMsg ? await api.unlockChatMessage({ data: { messageId: lockedMsg.id } }) : null;
+      // inbox teaser (no plan yet)
+      const inbox = await api.listInbox();
+      out.teaser = inbox.conversations.find((x) => x.id === c);
+      // max free chats without a plan
+      out.convCountBefore = store.listConversations().length;
+      for (let i = 0; i < E.freeChatsOnSignup + 5 && store.canOpenNewChat().ok; i++) {
+        await api.openChat({ data: { peerId: "d-limit-" + i, peerKind: "user" } });
+      }
+      out.convCount = store.listConversations().length;
+      out.canOpen = store.canOpenNewChat();
+      out.overLimit = await api.openChat({ data: { peerId: "d-limit-test", peerKind: "user" } });
+      // Demo profiles are always free: no chat limit, free texts, nothing locked (task 50).
+      const demo = api.DUMMY_PROFILES.find((p) => p.gender === "woman" && !store.listConversations().some((x) => x.peerId === p.id));
+      out.demoOpen = await api.openChat({ data: { peerId: demo.id, peerKind: "sample" } });
+      if (out.demoOpen.ok) {
+        const dc = out.demoOpen.conversationId;
+        out.demoSend = await api.sendMessage({ data: { conversationId: dc, body: "demo hi" } });
+        for (let i = 0; i < E.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: dc } });
+        out.demoLocked = (await api.getChat({ data: { conversationId: dc } })).messages.filter((m) => m.locked).length;
+      }
+      // with credits -> charged per message (any purchase also gives a plan, so do this last)
+      store.addCredits(10);
+      const b = store.getWallet().credits;
+      out.paid = await api.sendMessage({ data: { conversationId: c, body: "paid1" } });
+      out.paidCost = b - store.getWallet().credits;
+      out.canOpenWithPlan = store.canOpenNewChat().ok;
+      localStorage.removeItem("radiusmeet.chatPaywall");
+      out.offAgain = economy.isChatPaywallEnabled();
+      return out;
+    });
+    assert(on.enabled, "paywall override did not turn it on");
+    assert(on.freeResults.length === on.E.freeMessagesPerDayMen && on.freeResults.every(Boolean), "free sends should succeed");
+    assert(on.sendsLeftAfterFree === 0, "free sends left should be 0 after the free quota");
+    assert(!on.broke.ok && on.broke.reason === "paywall", "send past free quota with 0 credits should hit paywall");
+    assert(on.paid.ok && on.paidCost === on.E.sendMessageCredits, `paid send should cost ${on.E.sendMessageCredits}, cost ${on.paidCost}`);
+    assert(on.freePeer === on.E.freeReadsPerChat && on.lockedPeer === 2, `first ${on.E.freeReadsPerChat} peer replies free, rest locked (free ${on.freePeer}, locked ${on.lockedPeer})`);
+    assert(on.chatPaywallFlag === true, "getChat should report chat_paywall");
+    assert(on.unlockNoPlan && !on.unlockNoPlan.ok, "locked text should not unlock for free without a plan");
+    assert(on.teaser && on.teaser.locked_preview, "inbox should show locked teaser with paywall on");
+    assert(on.convCount === Math.max(on.convCountBefore, on.E.freeChatsOnSignup), `chat limit should stop at ${on.E.freeChatsOnSignup} chats, got ${on.convCount}`);
+    assert(!on.canOpen.ok && on.canOpen.reason === "chat_limit", "canOpenNewChat should block past free chat limit");
+    assert(!on.overLimit.ok && on.overLimit.reason === "chat_limit", "openChat should hit chat_limit");
+    assert(on.canOpenWithPlan, "a plan should lift the chat limit");
+    assert(on.demoOpen.ok, "demo profiles must not count toward / be blocked by the chat limit");
+    assert(on.demoSend.ok, "texting a demo profile must be free even after the daily free messages");
+    assert(on.demoLocked === 0, "demo profile replies must never be locked");
+    if (!off.flag) assert(!on.offAgain, "removing override should turn paywall off again");
+  },
+
+  async gifts(page) {
+    await freshUser(page, { email: "gift@t.io" });
+    const { conversationId } = await openMemberChat(page, "gift");
+    const r = await inApp(
+      page,
+      async ({ api, store, economy, arg }) => {
+        const gid = economy.GIFT_PRESETS[0].id;
+        const broke = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
+        store.addCredits(20);
+        const before = store.getWallet().credits;
+        const ok = await api.sendGift({ data: { conversationId: arg, giftId: gid } });
+        const after = store.getWallet().credits;
+        const unknown = await api.sendGift({ data: { conversationId: arg, giftId: "nope" } });
+        return { broke, ok, spent: before - after, cost: economy.ECONOMY.sendGiftCredits, unknown };
+      },
+      conversationId,
+    );
+    assert(!r.broke.ok && r.broke.reason === "paywall", "gift with 0 credits should hit paywall");
+    assert(r.ok.ok && r.spent === r.cost, `gift should cost ${r.cost}, spent ${r.spent}`);
+    assert(!r.unknown.ok, "unknown gift accepted");
+  },
+
+  async video(page) {
+    await freshUser(page, { email: "video@t.io" });
+    const { conversationId } = await openMemberChat(page, "video");
+    const r = await inApp(
+      page,
+      async ({ api, store, economy, arg }) => {
+        const broke = await api.startVideo({ data: { conversationId: arg } });
+        store.addCredits(40);
+        const b = store.getWallet().credits;
+        const start = await api.startVideo({ data: { conversationId: arg } });
+        const afterStart = store.getWallet().credits;
+        const tick = await api.tickVideoMinute();
+        const afterTick = store.getWallet().credits;
+        const end = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 75, creditsUsed: 20, peerName: "X", practice: false } });
+        // Q7: no answer refunds the connect fee (once); caller cancel keeps it.
+        const w0 = store.getWallet().credits;
+        await api.startVideo({ data: { conversationId: arg } });
+        const noAns = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 30, creditsUsed: 5, outcome: "no_answer" } });
+        const w1 = store.getWallet().credits;
+        const noAnsAgain = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 30, creditsUsed: 5, outcome: "no_answer" } });
+        const w2 = store.getWallet().credits;
+        await api.startVideo({ data: { conversationId: arg } });
+        const cancel = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 4, creditsUsed: 5, outcome: "cancelled" } });
+        const w3 = store.getWallet().credits;
+        return { broke, start, startCost: b - afterStart, tick, tickCost: afterStart - afterTick, end, E: economy.ECONOMY,
+          noAns, noAnsNet: w0 - w1, doubleRefund: w2 - w1, cancel, cancelNet: w2 - w3 };
+      },
+      conversationId,
+    );
+    assert(!r.broke.ok && r.broke.reason === "paywall", "video with 0 credits should hit paywall");
+    assert(r.start.ok && r.startCost === r.E.videoCallStartCredits, "video connect fee wrong");
+    assert(r.tick.ok && r.tickCost === r.E.videoCreditsPerMinute, "per-minute video charge wrong");
+    assert(/1 min 15 sec/.test(r.end.body), "call summary message wrong: " + r.end.body);
+    assert(r.noAnsNet === 0 && /No answer/.test(r.noAns.body) && /refunded/.test(r.noAns.body), "no-answer call should refund connect fee: " + r.noAns.body);
+    assert(r.doubleRefund === 0, "connect fee refunded twice");
+    assert(r.cancelNet === r.E.videoCallStartCredits && /^📹 Cancelled/.test(r.cancel.body), "cancelled call should keep fee and say Cancelled: " + r.cancel.body);
+
+    // UI: call screen opens camera (fake device) and Cancel returns to chat
+    await page.goto(`${BASE}/call/${conversationId}`);
+    await page.getByText(/Calling|Ringing/).first().waitFor({ timeout: 15000 });
+    await page
+      .waitForFunction(() => {
+        const v = document.querySelector("video");
+        return !!(v && v.srcObject && v.srcObject.getVideoTracks().length);
+      }, null, { timeout: 15000 })
+      .catch(() => {});
+    const media = await page.evaluate(() => {
+      const v = document.querySelector("video");
+      const s = v && v.srcObject;
+      return {
+        hasVideo: !!v,
+        videoTracks: s ? s.getVideoTracks().length : 0,
+        audioTracks: s ? s.getAudioTracks().length : 0,
+        cameraError: document.body.innerText.includes("Camera needs") ,
+      };
+    });
+    assert(media.hasVideo && media.videoTracks > 0, "local camera preview not attached");
+    assert(media.audioTracks > 0, "microphone track missing from call stream");
+    await inApp(page, async ({ api, arg }) => api.startVideo({ data: { conversationId: arg } }), conversationId);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForURL(/\/chats\//, { timeout: 15000 });
+    await page.getByText(/Cancelled/).first().waitFor({ timeout: 10000 });
+    const last = await inApp(page, async ({ api, arg }) => {
+      const c = await api.getChat({ data: { conversationId: arg } });
+      return c.messages.filter((m) => /Cancelled|No answer/.test(m.body)).map((m) => m.body);
+    }, conversationId);
+    assert(last.length === 4 && /^📹 Cancelled with /.test(last[3]), "UI Cancel should post 'Cancelled': " + last.join(" | "));
+  },
+
+  async audio(page) {
+    await freshUser(page, { email: "audio@t.io" });
+    const { conversationId } = await openMemberChat(page, "audio");
+    const r = await inApp(
+      page,
+      async ({ api, store, economy, arg }) => {
+        const broke = await api.startAudio({ data: { conversationId: arg } });
+        store.addCredits(40);
+        const b = store.getWallet().credits;
+        const start = await api.startAudio({ data: { conversationId: arg } });
+        const afterStart = store.getWallet().credits;
+        const tick = await api.tickAudioMinute();
+        const afterTick = store.getWallet().credits;
+        const end = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 65, creditsUsed: 13, outcome: "ended", kind: "audio" } });
+        const w0 = store.getWallet().credits;
+        await api.startAudio({ data: { conversationId: arg } });
+        const noAns = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 30, creditsUsed: 3, outcome: "no_answer", kind: "audio" } });
+        const w1 = store.getWallet().credits;
+        await api.startAudio({ data: { conversationId: arg } });
+        const cancel = await api.endVideoCall({ data: { conversationId: arg, durationSeconds: 3, creditsUsed: 3, outcome: "cancelled", kind: "audio" } });
+        const w2 = store.getWallet().credits;
+        return { broke, start, startCost: b - afterStart, tick, tickCost: afterStart - afterTick, end,
+          noAns, noAnsNet: w0 - w1, cancel, cancelNet: w1 - w2, E: economy.ECONOMY };
+      },
+      conversationId,
+    );
+    assert(r.E.audioCallStartCredits > 0 && r.E.audioCreditsPerMinute > 0, "voice calls must be paid");
+    assert(!r.broke.ok && r.broke.reason === "paywall", "voice call with 0 credits should hit paywall");
+    assert(r.start.ok && r.start.kind === "audio" && r.startCost === r.E.audioCallStartCredits, "voice connect fee wrong");
+    assert(r.tick.ok && r.tickCost === r.E.audioCreditsPerMinute, "per-minute voice charge wrong");
+    assert(/^📞 Voice call ended/.test(r.end.body) && /1 min 05 sec/.test(r.end.body), "voice summary wrong: " + r.end.body);
+    assert(r.noAnsNet === 0 && /refunded/.test(r.noAns.body), "voice no-answer should refund: " + r.noAns.body);
+    assert(r.cancelNet === r.E.audioCallStartCredits && /^📞 Cancelled/.test(r.cancel.body), "voice cancel should keep fee: " + r.cancel.body);
+
+    // UI: Voice button in chat charges the fee and opens a mic-only call screen.
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    // BUG-021: the daily login reward lands with the first getMe after load; wait for it first.
+    await page.getByRole("button", { name: "Voice call" }).waitFor({ timeout: 15000 });
+    await page.waitForLoadState("networkidle").catch(() => {});
+    await inApp(page, async ({ api }) => api.getMe());
+    const before = await inApp(page, async ({ store }) => store.getWallet().credits);
+    await page.getByRole("button", { name: "Voice call" }).click();
+    await page.waitForURL(/\/call\/.*mode=audio/, { timeout: 15000 });
+    await page.getByText(/Voice calling/).first().waitFor({ timeout: 15000 });
+    await page.getByText(/mic on/).waitFor({ timeout: 15000 });
+    const ui = await page.evaluate(() => ({ videos: document.querySelectorAll("video").length }));
+    const after = await inApp(page, async ({ store }) => store.getWallet().credits);
+    assert(ui.videos === 0, "voice call should not show a camera preview");
+    assert(before - after === r.E.audioCallStartCredits, "Voice button did not charge the connect fee");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForURL(/\/chats\//, { timeout: 15000 });
+    await page.getByText(/📞 Cancelled/).first().waitFor({ timeout: 10000 });
+  },
+
+  async webrtc(page) {
+    // Real calls use WebRTC with Firestore signaling. Without two signed-in Firebase users we
+    // check the ICE config and run a local offer/answer loopback with the fake camera + mic.
+    await page.goto(`${BASE}/login`);
+    const r = await page.evaluate(async () => {
+      const rtc = await import("/src/lib/webrtc.ts");
+      const ice = rtc.iceServers();
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+      const a = new RTCPeerConnection({ iceServers: [] });
+      const b = new RTCPeerConnection({ iceServers: [] });
+      a.onicecandidate = (e) => e.candidate && b.addIceCandidate(e.candidate);
+      b.onicecandidate = (e) => e.candidate && a.addIceCandidate(e.candidate);
+      const got = new Promise((res) => {
+        const kinds = new Set();
+        b.ontrack = (e) => { kinds.add(e.track.kind); if (kinds.size === 2) res([...kinds].sort()); };
+        setTimeout(() => res([...kinds].sort()), 8000);
+      });
+      stream.getTracks().forEach((t) => a.addTrack(t, stream));
+      const offer = await a.createOffer();
+      await a.setLocalDescription(offer);
+      await b.setRemoteDescription(offer);
+      const answer = await b.createAnswer();
+      await b.setLocalDescription(answer);
+      await a.setRemoteDescription(answer);
+      const kinds = await got;
+      const connected = await new Promise((res) => {
+        const ok = () => ["connected", "completed"].includes(b.iceConnectionState);
+        if (ok()) return res(true);
+        b.oniceconnectionstatechange = () => ok() && res(true);
+        setTimeout(() => res(ok()), 8000);
+      });
+      a.close(); b.close(); stream.getTracks().forEach((t) => t.stop());
+      return { hasStun: ice.some((s) => [].concat(s.urls).some((u) => u.startsWith("stun:"))), kinds, connected };
+    });
+    assert(r.hasStun, "ICE servers must include STUN");
+    assert(r.kinds.join(",") === "audio,video", "remote side did not receive audio + video tracks: " + r.kinds);
+    assert(r.connected, "WebRTC loopback did not connect");
+  },
+
+  async payment(page) {
+    await freshUser(page, { email: "pay@t.io" });
+    const r = await inApp(page, async ({ api, store, billing }) => {
+      const out = { packs: [] };
+      for (const p of billing.CREDIT_PACKS) {
+        const before = store.getWallet().credits;
+        const res = await api.purchaseCredits({ data: { packId: p.id } });
+        out.packs.push({ id: p.id, ok: res.ok, source: res.source, granted: store.getWallet().credits - before, expected: p.credits });
+      }
+      out.unknown = await api.purchaseCredits({ data: { packId: "bogus" } });
+      out.wallet = store.getWallet();
+      // native Play bridge: success + cancel paths
+      const backend = await import("/src/lib/backend.ts");
+      out.backend = backend.isBackendConfigured() && !(await backend.isBackendActive());
+      window.RadiusMeetBilling = { purchase: async (pid) => ({ purchaseToken: "tok-" + pid, productId: pid }) };
+      out.native = await api.purchaseCredits({ data: { packId: "starter" } });
+      // BUG-007: the app consumes the token only AFTER the credits were granted.
+      const consumed = [];
+      window.RadiusMeetBilling = {
+        purchase: async (pid) => ({ purchaseToken: "tok2-" + pid, productId: pid }),
+        consume: async (tok) => { consumed.push({ tok, credits: store.getWallet().credits }); },
+      };
+      const bc = store.getWallet().credits;
+      out.native2 = await api.purchaseCredits({ data: { packId: "plus" } });
+      out.consumed = consumed;
+      out.consumeBefore = bc;
+      window.RadiusMeetBilling = { purchase: async () => { throw new Error("User cancelled"); } };
+      const b = store.getWallet().credits;
+      out.cancel = await api.purchaseCredits({ data: { packId: "starter" } });
+      out.cancelDelta = store.getWallet().credits - b;
+      delete window.RadiusMeetBilling;
+      return out;
+    });
+    for (const p of r.packs) assert(p.ok && p.granted === p.expected, `pack ${p.id} granted ${p.granted}, expected ${p.expected}`);
+    assert(!r.unknown.ok, "unknown pack accepted");
+    assert(r.wallet.hasPlan, "buying credits should set hasPlan");
+    assert(!r.cancel.ok && r.cancel.reason === "cancelled" && r.cancelDelta === 0, "cancelled Play purchase must not grant credits");
+    if (r.backend) {
+      // BUG-025: backend on, no Firebase session -> native purchases stay pending, unconsumed (BUG-022).
+      assert(!r.native.ok && r.native.reason === "pending", "signed-out native purchase must be pending");
+      assert(!r.native2.ok && r.native2.reason === "pending" && r.consumed.length === 0, "signed-out Play purchase must not be consumed");
+    } else {
+    assert(r.native.ok && r.native.source === "play" && r.native.purchaseToken, "native Play purchase path failed");
+    assert(r.native2.ok && r.consumed.length === 1 && r.consumed[0].tok === "tok2-radiusmeet_credits_plus", "Play purchase was not consumed");
+    assert(r.consumed[0].credits === r.consumeBefore + 120, "purchase consumed before credits were granted");
+    }
+
+    // UI: wallet sandbox checkout
+    await page.goto(`${BASE}/wallet`);
+    const before = await inApp(page, async ({ store }) => store.getWallet().credits);
+    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    if (await page.getByTestId("purchase-agree-box").count()) await page.getByTestId("purchase-agree-box").check(); // task 38
+    await page.getByRole("button", { name: /Add credits \(sandbox\)/ }).click();
+    await page.waitForTimeout(1000);
+    const after = await inApp(page, async ({ store }) => store.getWallet().credits);
+    assert(after > before, "wallet UI purchase did not add credits");
+  },
+
+  async paymentSignedOut(page) {
+    // BUG-022: backend on + not signed in to Firebase -> never grant locally; keep the purchase
+    // queued and unconsumed. BUG-023: login wording matches the mode. (Mocked Play bridge.)
+    await freshUser(page, { email: "payout@t.io" });
+    const r = await inApp(page, async ({ api, store }) => {
+      const backend = await import("/src/lib/backend.ts");
+      const fb = await import("/src/lib/firebase.ts");
+      const out = { configured: backend.isBackendConfigured(), firebase: fb.isFirebaseConfigured() };
+      if (!out.configured) return out;
+      await fb.getFirebaseAuth()?.signOut?.();
+      out.active = await backend.isBackendActive();
+      const consumed = [];
+      window.RadiusMeetBilling = {
+        purchase: async (pid) => ({ purchaseToken: "tok-out-" + pid, productId: pid }),
+        consume: async (tok) => { consumed.push(tok); },
+      };
+      const before = store.getWallet().credits;
+      out.res = await api.purchaseCredits({ data: { packId: "starter" } });
+      out.delta = store.getWallet().credits - before;
+      out.consumed = consumed;
+      out.pending = backend.readPendingPurchases().map((p) => p.purchaseToken);
+      delete window.RadiusMeetBilling;
+      return out;
+    });
+    await inApp(page, async ({ store }) => store.localSignOut());
+    await page.goto(`${BASE}/login`);
+    await page.getByText("RadiusMeet").first().waitFor();
+    const body = await page.locator("body").innerText();
+    if (r.firebase) assert(!/stays on this phone only/i.test(body), "login says 'phone only' while Firebase is configured");
+    else assert(!/Firebase is configured/i.test(body), "login says Firebase is configured in local mode");
+    if (!r.configured) return; // backend-off server: purchase part only runs on a backend-on server
+    assert(!r.active, "test expects a signed-out Firebase session");
+    assert(!r.res.ok && r.res.reason === "pending" && /sign in/i.test(r.res.message), "signed-out purchase must be pending + ask to sign in");
+    assert(r.delta === 0, `signed-out purchase granted ${r.delta} credits locally`);
+    assert(r.consumed.length === 0, "signed-out purchase was consumed");
+    assert(r.pending.includes("tok-out-radiusmeet_credits_starter"), "signed-out purchase not kept in the pending queue");
+  },
+
+  async forgotPassword(page) {
+    // Task 47: "Forgot password?" on login. Firebase calls are mocked (no real email is sent).
+    await page.goto(`${BASE}/login`);
+    await page.getByText("RadiusMeet").first().waitFor();
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByTestId("forgot-open").click();
+    await page.getByTestId("forgot-panel").waitFor();
+    if (await page.getByTestId("forgot-local-note").count()) {
+      assert(/online account/i.test(await page.getByTestId("forgot-local-note").innerText()), "local note wrong");
+      return;
+    }
+    let calls = 0;
+    let reply = { status: 400, body: { error: { code: 400, message: "EMAIL_NOT_FOUND" } } };
+    await page.route(/identitytoolkit\.googleapis\.com\/.*sendOobCode/, async (route) => {
+      calls++;
+      if (reply === "offline") return route.abort("internetdisconnected");
+      await route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) });
+    });
+    const send = page.getByTestId("forgot-send");
+    const msg = async () => { await page.getByTestId("forgot-msg").waitFor(); return page.getByTestId("forgot-msg").innerText(); };
+    const NEUTRAL = /If an account exists for this email, we've sent a reset link/;
+    // invalid email: caught before any network call
+    await page.getByTestId("forgot-email").fill("not-an-email");
+    await send.click();
+    assert(/valid email/i.test(await msg()) && calls === 0, "invalid email not caught");
+    // offline
+    reply = "offline";
+    await page.getByTestId("forgot-email").fill("someone@t.io");
+    await send.click();
+    await page.waitForFunction(() => /offline/i.test(document.querySelector('[data-testid="forgot-msg"]')?.textContent || ""), null, { timeout: 10000 });
+    // too many requests
+    reply = { status: 400, body: { error: { code: 400, message: "TOO_MANY_ATTEMPTS_TRY_LATER" } } };
+    await send.click();
+    await page.waitForFunction(() => /too many/i.test(document.querySelector('[data-testid="forgot-msg"]')?.textContent || ""), null, { timeout: 10000 });
+    assert(await send.isDisabled(), "cooldown not applied after too-many-requests");
+    // unknown email -> neutral message (no hint) + cooldown
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    reply = { status: 400, body: { error: { code: 400, message: "EMAIL_NOT_FOUND" } } };
+    const r1 = await inApp(page, async () => {
+      const api = await import("/src/lib/local-api.ts");
+      return api.requestPasswordReset("nobody@t.io");
+    });
+    assert(r1.ok && NEUTRAL.test(r1.message), "unknown email should get the neutral message: " + JSON.stringify(r1));
+    // known email -> exactly the same message
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    reply = { status: 200, body: { email: "someone@t.io" } };
+    const r2 = await inApp(page, async () => (await import("/src/lib/local-api.ts")).requestPasswordReset("someone@t.io"));
+    assert(r2.ok && r2.message === r1.message, "known and unknown emails must get the same message");
+    const r3 = await inApp(page, async () => (await import("/src/lib/local-api.ts")).requestPasswordReset("someone@t.io"));
+    assert(!r3.ok && /wait \d+ s/.test(r3.error), "cooldown should block a second request: " + JSON.stringify(r3));
+    // UI path: success message + countdown button
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+    await page.reload();
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.getByTestId("forgot-open").click();
+    await page.getByTestId("forgot-email").fill("someone@t.io");
+    await page.getByTestId("forgot-send").click();
+    assert(NEUTRAL.test(await msg()), "UI did not show the neutral message");
+    assert(/Send again in \d+ s/.test(await page.getByTestId("forgot-send").innerText()), "UI cooldown countdown missing");
+    await page.unroute(/identitytoolkit/);
+    await page.evaluate(() => { localStorage.removeItem("radiusmeet.pwReset.lastAt"); });
+  },
+
+  async paymentReview(page) {
+    // BUG-024: a refused purchase is never dropped: kept as needsReview, retried <= once/day,
+    // never consumed unless granted, shown to the admin. (Mocked Play bridge + mocked server.)
+    await freshUser(page, { email: "payrev@t.io", admin: true });
+    const r = await inApp(page, async ({ api, store }) => {
+      const backend = await import("/src/lib/backend.ts");
+      localStorage.removeItem("radiusmeet.pendingPurchases.v1");
+      const consumed = [];
+      window.RadiusMeetBilling = {
+        purchase: async () => { throw new Error("x"); },
+        consume: async (tok) => { consumed.push(tok); },
+        listUnconsumed: async () => [{ productId: "radiusmeet_credits_plus", purchaseToken: "tok-native-bad" }],
+      };
+      backend.addPendingPurchase({ productId: "radiusmeet_credits_starter", purchaseToken: "tok-denied" });
+      backend.addPendingPurchase({ productId: "radiusmeet_credits_starter", purchaseToken: "tok-ok" });
+      const sent = [];
+      const send = async (q) => {
+        sent.push(q.map((x) => x.purchaseToken));
+        return { wallet: store.getWallet(), results: q.map((x) => ({ productId: x.productId, status: x.purchaseToken === "tok-ok" ? "granted" : x.purchaseToken === "tok-denied" ? "permission-denied" : "invalid-argument" })) };
+      };
+      const t0 = Date.now();
+      await api.retryPendingPurchasesWith(send, t0);
+      const after1 = backend.readPendingPurchases();
+      await api.retryPendingPurchasesWith(send, t0 + 60_000); // same day: no retry
+      await api.retryPendingPurchasesWith(send, t0 + 25 * 3600_000); // next day: retried once
+      const after3 = backend.readPendingPurchases();
+      // Task 48: foreground reconcile is throttled (30 s)
+      let fg = 0;
+      const f1 = api.onAppForegroundWith(() => { fg++; }, t0 + 1e9);
+      const f2 = api.onAppForegroundWith(() => { fg++; }, t0 + 1e9 + 5_000);
+      const f3 = api.onAppForegroundWith(() => { fg++; }, t0 + 1e9 + 31_000);
+      await new Promise((res) => setTimeout(res, 20));
+      window.__fg = { f1, f2, f3, fg };
+      const dash = await api.getAdminDashboard();
+      delete window.RadiusMeetBilling;
+      return { sent, consumed, after1, after3, fg: window.__fg, review: dash.ok ? dash.paymentsNeedingReview : null };
+    });
+    assert(r.fg.f1 && !r.fg.f2 && r.fg.f3 && r.fg.fg === 2, "foreground purchase reconcile not throttled correctly: " + JSON.stringify(r.fg));
+    assert(r.consumed.length === 1 && r.consumed[0] === "tok-ok", "only granted purchases may be consumed: " + r.consumed);
+    const toks = r.after1.map((p) => p.purchaseToken).sort().join(",");
+    assert(toks === "tok-denied,tok-native-bad", "refused purchases must stay queued: " + toks);
+    assert(r.after1.every((p) => p.needsReview && p.reviewError && p.reviewAt), "refused purchases not marked needsReview");
+    assert(r.sent.length === 2, `needsReview purchases retried ${r.sent.length - 1} times in a day window (expected 1 retry next day)`);
+    assert(r.after3.length === 2 && r.after3.every((p) => p.needsReview), "needsReview purchases lost after retry");
+    assert(r.review && r.review.some((p) => p.id === "tok-denied" && /permission-denied/.test(p.error)), "admin does not see payments needing review");
+    await page.goto(`${BASE}/admin`);
+    await page.getByText(/Payments needing review \(2\)/).waitFor({ timeout: 15000 });
+  },
+
+  async earnings(page) {
+    // BUG-020: task 25 = payout method required, $20 minimum, 7-day auto-approve, per-spender breakdown.
+    await freshUser(page, { email: "woman@t.io", gender: "woman" });
+    const r = await inApp(page, async ({ api, store, economy }) => {
+      const B = economy.BATCH3;
+      const upi = { method: "upi", upiId: "e2e@upi" };
+      const welcome = store.getWallet().credits;
+      const early = await api.requestWithdraw(upi);
+      // Just under $20 must still be refused.
+      const minTokens = Math.ceil(B.withdrawMinUsd / B.tokenUsd);
+      store.addEarnings(minTokens - 2);
+      const under = await api.requestWithdraw(upi);
+      // Earnings that come from real spends (so the 7-day auto-check can match the records).
+      const me = store.getProfile().userId;
+      const KEY = "radiusmeet.local.v2";
+      const raw = JSON.parse(localStorage.getItem(KEY));
+      raw.earningsLedger[me] = [];
+      raw.spendLedger = raw.spendLedger || [];
+      const now = Date.now();
+      const spends = [
+        { id: "sp-a", spenderId: "man-a", tokens: 2000, share: 200, kind: "gift_tokens" },
+        { id: "sp-b", spenderId: "man-b", tokens: 1010, share: 101, kind: "video" },
+      ];
+      for (const sp of spends) {
+        raw.spendLedger.push({ ...sp, receiverId: me, receiverKind: "user", conversationId: "c-" + sp.id, at: now });
+        raw.earningsLedger[me].push({ amount: sp.share, at: now, reason: sp.kind, spendId: sp.id, fromId: sp.spenderId });
+      }
+      localStorage.setItem(KEY, JSON.stringify(raw));
+      const noMethod = await api.requestWithdraw();
+      const badUpi = await api.requestWithdraw({ method: "upi", upiId: "nope" });
+      const ok = await api.requestWithdraw(upi);
+      const dup = await api.requestWithdraw(upi);
+      const req = JSON.parse(localStorage.getItem(KEY)).withdrawRequests[0];
+      const tooSoon = store.autoCheckWithdraws(now + B.withdrawAutoApproveMs - 60000);
+      const moved = store.autoCheckWithdraws(now + B.withdrawAutoApproveMs + 60000);
+      const after = JSON.parse(localStorage.getItem(KEY)).withdrawRequests[0];
+      return { welcome, early, under, noMethod, badUpi, ok, dup, req, tooSoon, moved, after, E: economy.ECONOMY, B };
+    });
+    assert(r.welcome === r.E.womanWelcomeCredits, "woman welcome credits not granted");
+    assert(!r.early.ok, "withdraw with no earnings should fail");
+    assert(!r.under.ok && /Minimum withdraw is \$20/.test(r.under.message), "withdraw under $20 should fail: " + r.under.message);
+    assert(!r.noMethod.ok && /Choose how you want to be paid/.test(r.noMethod.message), "withdraw without payout method should fail");
+    assert(!r.badUpi.ok, "invalid UPI ID accepted");
+    assert(r.ok.ok, "withdraw at threshold failed: " + r.ok.message);
+    assert(!r.dup.ok, "duplicate pending withdraw allowed");
+    assert(r.req.payout?.method === "upi" && r.req.amountUsd >= r.B.withdrawMinUsd, "withdraw request missing payout/amount");
+    assert(r.tooSoon === 0, "auto-approve fired before 7 days");
+    assert(r.moved === 1 && r.after.status === "approved" && r.after.autoApproved, "7-day auto-approve did not approve matching records");
+  },
+
+  async admin(page) {
+    await freshUser(page, { email: "woman2@t.io", gender: "woman" });
+    await inApp(page, async ({ api, store, economy }) => {
+      // Earnings without matching spend records: the 7-day auto-check must leave it for the admin.
+      store.addEarnings(Math.ceil(economy.BATCH3.withdrawMinUsd / economy.BATCH3.tokenUsd) + 1);
+      const w = await api.requestWithdraw({ method: "paypal", email: "woman2@t.io" });
+      if (!w.ok) throw new Error("admin suite: withdraw request failed: " + w.message);
+      await api.contactSupport({ data: { body: "help e2e" } });
+    });
+    const denied = await inApp(page, async ({ api }) => api.getAdminDashboard());
+    assert(!denied.ok, "non-admin can open admin dashboard!");
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const r = await inApp(page, async ({ api, store, economy }) => {
+      const dash = await api.getAdminDashboard();
+      const req = dash.withdrawRequests[0];
+      const breakdown = req?.breakdown;
+      const autoMoved = store.autoCheckWithdraws(Date.now() + economy.BATCH3.withdrawAutoApproveMs + 60000);
+      const checked = (await api.getAdminDashboard()).withdrawRequests[0];
+      const before = store.getWallet(req.userId).credits;
+      const fulfil = await api.adminSetWithdraw({ data: { requestId: req.id, status: "credits_rewarded" } });
+      const again = await api.adminSetWithdraw({ data: { requestId: req.id, status: "paid" } });
+      const after = store.getWallet(req.userId).credits;
+      const grant = await api.adminGrantCredits({ data: { email: "woman2@t.io", amount: 10 } });
+      const neg = await api.adminGrantCredits({ data: { email: "woman2@t.io", amount: -999999 } });
+      const reply = await api.adminReplySupport({ data: { body: "hi", toEmail: "woman2@t.io" } });
+      const freeVideo = await api.startVideo({ data: { conversationId: "x" } });
+      const freeVoice = await api.startAudio({ data: { conversationId: "x" } });
+      return { dash, req, breakdown, autoMoved, checked, fulfil, again, reward: after - before, grant, neg, reply, freeVideo, freeVoice };
+    });
+    assert(r.dash.ok && r.dash.supportMessages.length > 0, "admin dashboard missing support messages");
+    assert(r.req && r.req.payout?.method === "paypal", "admin should see the payout method");
+    assert(Array.isArray(r.breakdown) && r.breakdown.length === 1 && r.breakdown[0].share > 0, "admin breakdown missing: " + JSON.stringify(r.breakdown));
+    assert(r.autoMoved === 0 && r.checked.status === "pending" && /don't match/.test(r.checked.fulfillNote || ""), "auto-check should leave unmatched records for the admin");
+    assert(r.fulfil.ok && r.reward > 0, "credit reward not granted");
+    assert(!r.again.ok, "withdraw request handled twice");
+    assert(r.grant.ok && !r.neg.ok, "admin grant credits checks failed");
+    assert(r.reply.ok, "admin support reply failed");
+    assert(r.freeVideo.ok && r.freeVideo.creditsCharged === 0, "admin video should be free");
+    assert(r.freeVoice.ok && r.freeVoice.creditsCharged === 0, "admin voice call should be free");
+  },
+
+  async isolation(page) {
+    // BUG-013: chats belong to one account; BUG-014: unlock counts as spent; BUG-015: incoming call skips the chat limit.
+    await page.evaluate(() => {
+      // An old ownerless chat from before the fix must be adopted by whoever is signed in.
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2") || "{}");
+      raw.conversations = [{ id: "legacy-conv", peerId: "legacy-peer", peerKind: "sample", lastBody: "", lastAt: new Date().toISOString() }];
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+    });
+    await freshUser(page, { email: "isoA@t.io" });
+    const a = await inApp(page, async ({ api, store }) => {
+      const legacy = store.listConversations().map((c) => c.id);
+      const peer = api.DUMMY_PROFILES.find((p) => p.gender === "woman");
+      const { conversationId } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+      return { legacy, conversationId, peerId: peer.id };
+    });
+    assert(a.legacy.includes("legacy-conv"), "ownerless chat was not adopted by the signed-in account");
+    await freshUser(page, { email: "isoB@t.io" });
+    const b = await inApp(page, async ({ api, store, arg }) => {
+      const list = store.listConversations().map((c) => c.id);
+      const { conversationId } = await api.openChat({ data: { peerId: arg.peerId, peerKind: "sample" } });
+      return { list, conversationId, other: store.getConversation(arg.conversationId) };
+    }, a);
+    assert(b.list.length === 0, "account B sees account A's chats");
+    assert(b.conversationId !== a.conversationId, "account B reused account A's chat with the same peer");
+    assert(b.other === null, "account B can open account A's conversation");
+
+    await page.evaluate(() => localStorage.setItem("radiusmeet.chatPaywall", "1"));
+    await freshUser(page, { email: "isoC@t.io" });
+    const c = await inApp(page, async ({ api, store, economy }) => {
+      const E = economy.ECONOMY;
+      const out = {};
+      const { conversationId: conv } = await api.openChat({ data: { peerId: "iso-member-" + Date.now(), peerKind: "user" } });
+      for (let i = 0; i < E.freeReadsPerChat + 1; i++) {
+        store.appendMessage(conv, { sender: "peer", body: "r" + i, kind: "text", locked: !store.nextPeerReplyShouldBeFree(conv) });
+      }
+      const locked = (await api.getChat({ data: { conversationId: conv } })).messages.find((m) => m.locked);
+      store.addCredits(100);
+      const before = store.getWallet().creditsSpent;
+      out.unlock = await api.unlockChatMessage({ data: { messageId: locked.id } });
+      out.spentDelta = store.getWallet().creditsSpent - before;
+      out.cost = E.unlockMessageCredits;
+      return out;
+    });
+    assert(c.unlock.ok, "unlock with plan + credits failed");
+    assert(c.spentDelta === c.cost, `unlock should add ${c.cost} to creditsSpent, added ${c.spentDelta}`);
+    await freshUser(page, { email: "isoD@t.io" });
+    const dd = await inApp(page, async ({ api, store, economy }) => {
+      for (let i = 0; i < economy.ECONOMY.freeChatsOnSignup + 2 && store.canOpenNewChat().ok; i++) {
+        await api.openChat({ data: { peerId: "iso-limit-" + i, peerKind: "user" } });
+      }
+      const blocked = await api.openChat({ data: { peerId: "caller-uid", peerKind: "user" } });
+      const accepted = await api.openChat({ data: { peerId: "caller-uid", peerKind: "user", incomingCall: true } });
+      localStorage.removeItem("radiusmeet.chatPaywall");
+      return { blocked, accepted };
+    });
+    assert(!dd.blocked.ok, "chat limit should block a normal new chat");
+    assert(dd.accepted.ok, "accepting an incoming call was blocked by the free chat limit");
+  },
+
+  async safety(page) {
+    // Task 6: report / block. Blocked = no messages, calls or gifts (either way); reports reach admin.
+    await freshUser(page, { email: "safeA@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(page, async ({ api, store, economy, arg }) => {
+      store.addCredits(100);
+      const out = {};
+      out.block = await api.blockPeer({ data: { conversationId: arg, blocked: true } });
+      out.state = await api.getSafetyState({ data: { conversationId: arg } });
+      const before = store.getWallet().credits;
+      out.msg = await api.sendMessage({ data: { conversationId: arg, body: "hi" } });
+      out.gift = await api.sendGift({ data: { conversationId: arg, giftId: economy.GIFT_PRESETS[0].id } });
+      out.video = await api.startVideo({ data: { conversationId: arg } });
+      out.voice = await api.startAudio({ data: { conversationId: arg } });
+      out.charged = before - store.getWallet().credits;
+      await api.blockPeer({ data: { conversationId: arg, blocked: false } });
+      out.msgAfter = await api.sendMessage({ data: { conversationId: arg, body: "hi again" } });
+      out.badReason = await api.reportPeer({ data: { conversationId: arg, reason: "nope", context: "chat" } });
+      out.report = await api.reportPeer({ data: { conversationId: arg, reason: "spam", details: "  sells stuff  ", context: "call" } });
+      return out;
+    }, conversationId);
+    assert(r.block.ok && r.state.blocked && r.state.blockedByMe, "block did not stick");
+    for (const k of ["msg", "gift", "video", "voice"]) assert(!r[k].ok && r[k].reason === "blocked", `${k} to a blocked person should fail with reason blocked`);
+    assert(r.charged === 0, "blocked actions must not charge credits");
+    assert(r.msgAfter.ok, "unblock did not restore messaging");
+    assert(!r.badReason.ok && r.report.ok, "report validation failed");
+
+    // Same-device member: B blocks A, so A can't message / call B either.
+    const aId = await inApp(page, async ({ store }) => store.getSessionUserId());
+    const bId = await freshUser(page, { email: "safeB@t.io", gender: "woman" });
+    await inApp(page, async ({ api, arg }) => {
+      const { conversationId } = await api.openChat({ data: { peerId: arg, peerKind: "user" } });
+      await api.blockPeer({ data: { conversationId, blocked: true } });
+    }, aId);
+    await freshUser(page, { email: "safeA@t.io" });
+    const rev = await inApp(page, async ({ api, store, arg }) => {
+      store.addCredits(50);
+      const { conversationId } = await api.openChat({ data: { peerId: arg, peerKind: "user" } });
+      return {
+        conversationId,
+        state: await api.getSafetyState({ data: { conversationId } }),
+        msg: await api.sendMessage({ data: { conversationId, body: "hey" } }),
+        call: await api.startAudio({ data: { conversationId } }),
+      };
+    }, bId);
+    assert(rev.state.blocked && !rev.state.blockedByMe, "blocked-by-peer not detected");
+    assert(!rev.msg.ok && !rev.call.ok, "a blocked person could still message / call");
+
+    // UI: report + block from the chat screen.
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    await page.getByPlaceholder("Message").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Report or block" }).click();
+    await page.getByLabel("Report reason").selectOption("harassment");
+    await page.getByPlaceholder("What happened? (optional)").fill("ui report e2e");
+    await page.getByRole("button", { name: "Send report" }).click();
+    await page.getByTestId("safety-done").waitFor({ timeout: 10000 });
+    await page.getByRole("button", { name: "Close" }).click();
+    await page.getByTestId("blocked-banner").waitFor({ timeout: 10000 });
+    assert(await page.getByRole("button", { name: "Send" }).isDisabled(), "Send should be disabled when blocked");
+    // Call screen has the button too.
+    await page.goto(`${BASE}/call/${rev.conversationId}?mode=audio`);
+    await page.getByRole("button", { name: "Report or block" }).waitFor({ timeout: 15000 });
+
+    // Admin sees the reports and can resolve one.
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const adm = await inApp(page, async ({ api }) => {
+      const d = await api.getAdminDashboard();
+      const ui = d.reports.find((x) => x.details === "ui report e2e");
+      const res = await api.adminSetReportStatus({ data: { reportId: ui.id, status: "resolved" } });
+      const d2 = await api.getAdminDashboard();
+      return { reports: d.reports, res, status: d2.reports.find((x) => x.id === ui.id).status };
+    });
+    assert(adm.reports.some((x) => x.reason === "spam" && x.details === "sells stuff" && x.context === "call"), "API report missing in admin");
+    assert(adm.reports.some((x) => x.reason === "harassment" && x.context === "chat"), "UI report missing in admin");
+    assert(adm.res.ok && adm.status === "resolved", "admin could not resolve a report");
+    await page.goto(`${BASE}/admin`);
+    await page.getByTestId("admin-reports").getByText("ui report e2e").waitFor({ timeout: 15000 });
+  },
+
+  async rating(page) {
+    // Task 7: 1-5 star call rating; admin sees low ratings.
+    await freshUser(page, { email: "rate@t.io" });
+    const { conversationId } = await openSampleChat(page);
+    const r = await inApp(page, async ({ api, arg }) => ({
+      zero: await api.rateCall({ data: { conversationId: arg, stars: 0, kind: "video", durationSeconds: 60 } }),
+      six: await api.rateCall({ data: { conversationId: arg, stars: 6, kind: "video", durationSeconds: 60 } }),
+      low: await api.rateCall({ data: { conversationId: arg, stars: 1, comment: "rude e2e", kind: "audio", durationSeconds: 125 } }),
+      high: await api.rateCall({ data: { conversationId: arg, stars: 5, kind: "video", durationSeconds: 300 } }),
+    }), conversationId);
+    assert(!r.zero.ok && !r.six.ok, "stars outside 1-5 should be rejected");
+    assert(r.low.ok && r.high.ok, "valid ratings rejected");
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const d = await inApp(page, async ({ api }) => api.getAdminDashboard());
+    assert(d.lowRatings.some((x) => x.stars === 1 && x.comment === "rude e2e" && x.kind === "audio"), "1-star rating missing from low ratings");
+    assert(d.lowRatings.every((x) => x.stars <= 2), "low ratings list includes good ratings");
+    assert(d.ratingSummary.count >= 2, "rating summary count wrong");
+    await page.goto(`${BASE}/admin`);
+    await page.getByTestId("admin-low-ratings").getByText("rude e2e").waitFor({ timeout: 15000 });
+  },
+
+  // Task 50: demo profiles are labelled, free only (no paid chat, unlocks, calls or gifts, no
+  // earnings), never shown as online, and hidden once a real person is in the search.
+  async demo(page) {
+    await freshUser(page, { email: "demoM@t.io", seeking: "women" });
+    const r = await inApp(page, async ({ api, store, economy }) => {
+      const out = {};
+      const d = await api.listDiscover();
+      out.allDemo = d.people.length > 0 && d.people.every((p) => p.kind === "sample" && p.demo === true && p.online === false && p.status == null);
+      out.counts = [d.onlineCount, d.offlineCount, d.demoCount];
+      const peer = d.people[0];
+      const { conversationId: c } = await api.openChat({ data: { peerId: peer.id, peerKind: "sample" } });
+      out.c = c;
+      store.addCredits(100);
+      const before = store.getWallet();
+      out.gift = await api.sendGift({ data: { conversationId: c, giftId: economy.GIFT_PRESETS[0].id } });
+      out.video = await api.startVideo({ data: { conversationId: c } });
+      out.voice = await api.startAudio({ data: { conversationId: c } });
+      out.tick = await api.tickVideoMinute(c);
+      out.tokens = await api.sendGiftTokens({ data: { conversationId: c, tokens: 10 } });
+      out.direct = store.spendCredits(5, { reason: "gift", conversationId: c, kind: "gift" });
+      // Paywall ON: texting a demo profile still costs nothing, replies are never locked.
+      localStorage.setItem("radiusmeet.chatPaywall", "1");
+      out.sends = [];
+      for (let i = 0; i < economy.ECONOMY.freeMessagesPerDayMen + 3; i++) out.sends.push((await api.sendMessage({ data: { conversationId: c, body: "x" + i } })).ok);
+      for (let i = 0; i < economy.ECONOMY.freeReadsPerChat + 2; i++) await api.deliverSampleReply({ data: { conversationId: c } });
+      const chat = await api.getChat({ data: { conversationId: c } });
+      out.locked = chat.messages.filter((m) => m.locked).length;
+      out.usedToday = store.countMySendsToday("text");
+      localStorage.removeItem("radiusmeet.chatPaywall");
+      out.chatPeer = chat.peer;
+      out.chatDemo = chat.wallet.demo;
+      const after = store.getWallet();
+      out.spent = before.credits - after.credits;
+      out.spentTotal = (after.creditsSpent ?? 0) - (before.creditsSpent ?? 0);
+      out.ledger = store.listSpendLedger().filter((e) => e.conversationId === c).length;
+      out.inbox = (await api.listInbox()).conversations.find((x) => x.id === c);
+      return out;
+    });
+    assert(r.allDemo, "Discover with nobody around should show only demo profiles, never online");
+    assert(r.counts[0] === 0 && r.counts[1] === 0 && r.counts[2] > 0, `demo profiles must not be counted as people: ${r.counts}`);
+    for (const k of ["gift", "video", "voice", "tick"]) assert(!r[k].ok && r[k].reason === "demo", `${k} with a demo profile must be refused (got ${JSON.stringify(r[k])})`);
+    assert(!r.tokens.ok && !r.direct.ok, "gift tokens / direct spend on a demo profile must be refused");
+    assert(r.sends.every(Boolean), "texting a demo profile should always be free");
+    assert(r.usedToday === 0, "demo chats must not use up the daily free messages");
+    assert(r.locked === 0, "demo replies must never be locked");
+    assert(r.spent === 0 && r.spentTotal === 0 && r.ledger === 0, `no credits may be spent / earned on a demo profile (spent ${r.spent}, ledger ${r.ledger})`);
+    assert(r.chatPeer.sample && r.chatPeer.online === false && r.chatDemo === true, "chat should mark the demo profile and not show it online");
+    assert(r.inbox && r.inbox.peer_demo === true && r.inbox.peer_online === false, "inbox should label the demo profile");
+
+    // UI: labels on the Discover card, chat header and inbox; no call / gift buttons; call screen refuses.
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("demo-label").first().waitFor({ timeout: 15000 });
+    assert(/Demo profile/i.test(await page.getByTestId("demo-label").first().innerText()), "Discover card label wrong");
+    await page.getByTestId("demo-note").waitFor({ timeout: 5000 });
+    await page.getByTestId("demo-only").waitFor({ timeout: 5000 });
+    await page.goto(`${BASE}/chats/${r.c}`);
+    await page.getByTestId("chat-demo-label").waitFor({ timeout: 15000 });
+    assert(await page.getByRole("button", { name: "Voice call" }).count() === 0, "Voice call button shown for a demo profile");
+    assert(await page.getByRole("button", { name: "Video" }).count() === 0, "Video button shown for a demo profile");
+    assert(await page.getByRole("button", { name: "🎁" }).count() === 0, "gift button shown for a demo profile");
+    await page.getByTestId("demo-chat-note").waitFor({ timeout: 5000 });
+    await page.goto(`${BASE}/chats`);
+    await page.getByTestId("inbox-demo-label").first().waitFor({ timeout: 15000 });
+    await page.goto(`${BASE}/call/${r.c}`);
+    await page.getByTestId("call-demo-blocked").waitFor({ timeout: 15000 });
+    assert(await page.locator("video").count() === 0, "call screen started the camera for a demo profile");
+
+    // A real person in the search: demo profiles are hidden.
+    const w = await freshUser(page, { email: "demoW@t.io", gender: "woman", seeking: "men" });
+    await freshUser(page, { email: "demoM@t.io", seeking: "women" });
+    const h = await inApp(page, async ({ api }) => {
+      const d = await api.listDiscover();
+      return { ids: d.people.map((p) => p.id), samples: d.people.filter((p) => p.kind === "sample").length, demoCount: d.demoCount };
+    });
+    assert(h.ids.includes(w), "the real member should be in Discover");
+    assert(h.samples === 0 && h.demoCount === 0, "demo profiles must be hidden when a real person is in the search");
+  },
+
+  // Task 50: one-time welcome, Founding member badge and free credits for the first members
+  // (per device in local mode; the Firestore counter is covered by the rules tests).
+  async founding(page) {
+    const E = await inApp(page, async ({ economy }) => economy.ECONOMY);
+    assert(E.foundingMemberLimit === 500 && E.foundingMemberCredits > 0, "founding settings missing in economy.ts");
+    await freshUser(page, { email: "fA@t.io", gender: "woman", seeking: "men" });
+    const a = await inApp(page, async ({ api, store }) => {
+      const m1 = await api.getMe();
+      const m2 = await api.getMe();
+      const out = { n: m1.profile.founding_member, welcome: m1.founding_welcome, credits: m2.wallet.credits, again: m2.founding_welcome };
+      api.dismissFoundingWelcome();
+      out.afterDismiss = (await api.getMe()).founding_welcome;
+      store.saveLocalProfile({ ...store.getProfile(), bio: "edited" });
+      out.afterEdit = (await api.getMe()).profile.founding_member;
+      out.badge = (await api.getMe()).profile.badge;
+      return out;
+    });
+    assert(a.n === 1, `first member should be #1, got ${a.n}`);
+    assert(a.welcome && a.welcome.city === "Testville" && a.welcome.credits === E.foundingMemberCredits, `welcome wrong: ${JSON.stringify(a.welcome)}`);
+    assert(a.credits === E.womanWelcomeCredits + E.foundingMemberCredits, `founding credits wrong / given twice: ${a.credits}`);
+    assert(a.again, "welcome should stay until it's dismissed");
+    assert(a.afterDismiss === null, "welcome should show only once");
+    assert(a.afterEdit === 1, "profile edit lost the founding place");
+    assert(a.badge, "spender badge should still be there next to Founding member");
+
+    await freshUser(page, { email: "fB@t.io", gender: "man", seeking: "women" });
+    const b = await inApp(page, async ({ api }) => (await api.getMe()).profile.founding_member);
+    assert(b === 2, `second member should be #2, got ${b}`);
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    const adm = await inApp(page, async ({ api }) => (await api.getMe()).profile.founding_member);
+    assert(adm == null, "the admin must not take a founding place");
+
+    // All places taken on this device: no badge, no credits, no welcome.
+    await page.evaluate((limit) => {
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      for (let i = 0; i < limit; i++) raw.founding["filler-" + i] = { n: i + 3, city: "", welcomeSeen: true, source: "device" };
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+    }, E.foundingMemberLimit);
+    await freshUser(page, { email: "fLate@t.io", gender: "woman", seeking: "men" });
+    const late = await inApp(page, async ({ api }) => {
+      const m = await api.getMe();
+      return { n: m.profile.founding_member, welcome: m.founding_welcome, credits: m.wallet.credits };
+    });
+    assert(late.n == null && late.welcome == null && late.credits === E.womanWelcomeCredits, `member past the limit got founding perks: ${JSON.stringify(late)}`);
+
+    // UI: welcome on Discover (once), badge on the profile next to the spender badge.
+    await page.evaluate(() => {
+      const raw = JSON.parse(localStorage.getItem("radiusmeet.local.v2"));
+      for (const k of Object.keys(raw.founding)) if (k.startsWith("filler-")) delete raw.founding[k];
+      localStorage.setItem("radiusmeet.local.v2", JSON.stringify(raw));
+    });
+    await freshUser(page, { email: "fUi@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/discover`);
+    await page.getByTestId("founding-welcome").waitFor({ timeout: 15000 });
+    const txt = await page.getByTestId("founding-welcome").innerText();
+    assert(/You're one of the first members in Testville 🎉/.test(txt), `welcome text wrong: ${txt}`);
+    // The first click can land before hydration: retry until the card goes.
+    for (let k = 0; k < 10; k++) {
+      await page.getByRole("button", { name: "Thanks!" }).click().catch(() => {});
+      if (await page.getByTestId("founding-welcome").waitFor({ state: "detached", timeout: 1500 }).then(() => true, () => false)) break;
+    }
+    await page.getByTestId("founding-welcome").waitFor({ state: "detached", timeout: 5000 });
+    await page.reload();
+    await page.getByTestId("radius-picker").waitFor({ timeout: 15000 });
+    await page.waitForTimeout(1500);
+    assert(await page.getByTestId("founding-welcome").count() === 0, "welcome came back after it was dismissed");
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("founding-badge").waitFor({ timeout: 15000 });
+    await page.getByTestId("my-badge").waitFor({ timeout: 5000 });
+    // Another member sees the badge on the Discover card.
+    await freshUser(page, { email: "fA@t.io", gender: "woman", seeking: "men" });
+    const seen = await inApp(page, async ({ api }) => (await api.listDiscover()).people.filter((p) => p.founding).length);
+    assert(seen >= 1, "founding members should carry the badge in Discover");
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /foundingMembers/{uid}") && rules.includes("match /meta/founding"), "rules: founding counter missing");
+  },
+
+  // Task 46: share profile link + QR (women off by default, reset, scan, open after sign-in / install).
+  async share(page) {
+    page.on("dialog", (d) => d.accept());
+    const parsed = await page.evaluate(async () => {
+      const s = await import("/src/lib/share-link.ts");
+      return [
+        s.parseShareCode("https://radiusmeet.web.app/p/AbCdEf2345"),
+        s.parseShareCode("radiusmeet://p/AbCdEf2345"),
+        s.parseShareCode("utm_source=x&share%3DAbCdEf2345"),
+        s.parseShareCode("https://example.com/p/short"),
+        s.playStoreUrlFor("AbCdEf2345"),
+      ];
+    });
+    assert(parsed[0] === "AbCdEf2345" && parsed[1] === "AbCdEf2345" && parsed[2] === "AbCdEf2345" && parsed[3] === null, `parseShareCode: ${parsed}`);
+    assert(parsed[4].includes("id=app.radiusmeet.android") && parsed[4].includes("referrer=share%3DAbCdEf2345"), `Play URL: ${parsed[4]}`);
+
+    // A woman: sharing is off until she turns it on.
+    await freshUser(page, { email: "shareW@t.io", gender: "woman", seeking: "men" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-profile").waitFor({ timeout: 15000 });
+    assert(!(await page.getByTestId("share-toggle").isChecked()), "women's sharing should be off by default");
+    assert(await page.getByTestId("share-url").count() === 0, "no link while sharing is off");
+
+    // A man: on by default, random 10-char code (not his user id).
+    const manId = await freshUser(page, { email: "shareM@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-url").waitFor({ timeout: 15000 });
+    const url1 = (await page.getByTestId("share-url").innerText()).trim();
+    const code1 = url1.match(/\/p\/([A-Za-z0-9]{10})$/)?.[1];
+    assert(code1 && !url1.includes(manId), `bad share link: ${url1}`);
+
+    // QR: shown, and scanning the saved image opens the profile (own link here).
+    await page.getByRole("button", { name: "QR code", exact: true }).click();
+    await page.getByTestId("share-qr").waitFor({ timeout: 10000 });
+    const qrSrc = await page.getByTestId("share-qr").getAttribute("src");
+    const qrFile = path.join(OUT, "share-qr.png");
+    fs.writeFileSync(qrFile, Buffer.from(qrSrc.split(",")[1], "base64"));
+    await page.getByTestId("scan-file").setInputFiles(qrFile);
+    await page.waitForURL(new RegExp(`/p/${code1}$`), { timeout: 15000 });
+    await page.getByTestId("shared-is-me").waitFor({ timeout: 15000 });
+
+    // The woman opens his link: name/bio only, no age, area, distance or contacts; Say hi opens a chat.
+    await freshUser(page, { email: "shareW@t.io", gender: "woman", seeking: "men" });
+    await page.goto(`${BASE}/p/${code1}`);
+    await page.getByTestId("shared-profile").waitFor({ timeout: 15000 });
+    assert((await page.getByTestId("shared-name").innerText()).trim() === "shareM", "shared profile name");
+    const card = await page.getByTestId("shared-profile").innerText();
+    for (const bad of ["27", "Testville", "+10000000000", "shareM@t.io", "km"]) {
+      assert(!card.includes(bad), `shared profile reveals "${bad}"`);
+    }
+    await page.getByRole("button", { name: "Say hi", exact: true }).click();
+    await page.waitForURL(/\/chats\/[^/]+$/, { timeout: 15000 });
+
+    // Another man can't chat (men <-> women only).
+    await freshUser(page, { email: "shareM2@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/p/${code1}`);
+    await page.getByRole("button", { name: "Say hi", exact: true }).click();
+    await page.getByTestId("shared-error").waitFor({ timeout: 10000 });
+
+    // He resets the link: the old one stops working, the new one works.
+    await freshUser(page, { email: "shareM@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-url").waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "Reset link" }).click();
+    await page.waitForFunction((old) => {
+      const t = document.querySelector('[data-testid="share-url"]')?.textContent ?? "";
+      return t && !t.includes(old);
+    }, code1, { timeout: 10000 });
+    const code2 = (await page.getByTestId("share-url").innerText()).trim().match(/\/p\/([A-Za-z0-9]{10})$/)?.[1];
+    assert(code2 && code2 !== code1, "reset should make a new code");
+    await page.goto(`${BASE}/p/${code1}`);
+    await page.getByTestId("shared-missing").waitFor({ timeout: 15000 });
+
+    // Opened while signed out: kept through sign-in, then the profile opens.
+    await inApp(page, async ({ store }) => store.localSignOut());
+    await page.goto(`${BASE}/p/${code2}`);
+    await page.waitForURL(/\/login/, { timeout: 15000 });
+    await freshUser(page, { email: "shareW@t.io", gender: "woman", seeking: "men" });
+    await page.goto(`${BASE}/discover`);
+    await page.waitForURL(new RegExp(`/p/${code2}$`), { timeout: 15000 }).catch(() => {
+      throw new Error("pending link did not open after sign-in");
+    });
+    await page.getByTestId("shared-profile").waitFor({ timeout: 15000 });
+    // Shown once: Discover stays on Discover afterwards.
+    await page.goto(`${BASE}/discover`);
+    await page.waitForTimeout(1500);
+    assert(page.url().endsWith("/discover"), "pending link opened twice");
+
+    // After a Play install: the Android bridge hands over the install-referrer code once.
+    await page.addInitScript((c) => {
+      if (sessionStorage.getItem("e2eReferrerUsed")) return;
+      window.RadiusMeetShareNative = {
+        takeLaunchCode: () => "",
+        takeReferrerCode: () => { sessionStorage.setItem("e2eReferrerUsed", "1"); return c; },
+      };
+    }, code2);
+    await page.goto(`${BASE}/me`);
+    await page.waitForURL(new RegExp(`/p/${code2}$`), { timeout: 15000 });
+
+    // Sharing off: the link stops working.
+    await freshUser(page, { email: "shareM@t.io", gender: "man", seeking: "women" });
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("share-toggle").waitFor({ timeout: 15000 });
+    await page.getByTestId("share-toggle").uncheck();
+    await page.getByTestId("share-url").waitFor({ state: "detached", timeout: 10000 });
+    await page.goto(`${BASE}/p/${code2}`);
+    await page.getByTestId("shared-missing").waitFor({ timeout: 15000 });
+
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /shareLinks/{code}") && rules.includes("shareCodeOk()"), "rules: shareLinks missing");
+    const manifest = fs.readFileSync(path.resolve("android/app/src/main/AndroidManifest.xml"), "utf8");
+    assert(manifest.includes('android:scheme="radiusmeet"') && manifest.includes('android:pathPrefix="/p/"'), "manifest: share link intent filters missing");
+  },
+
+  async legal(page) {
+    // Task 38: Terms / Privacy / Fair use pages, "I agree" at sign-up and before the first purchase.
+    const CLAUSE = "If you don't agree, don't buy or use the app.";
+    const SUB = "The current month is already paid and is not refunded";
+    await page.goto(`${BASE}/login`);
+    await page.getByTestId("signup-agree").waitFor();
+    const submit = page.getByRole("button", { name: /^Create on this phone$/ });
+    assert(await submit.isDisabled(), "sign-up button enabled without the I agree tick");
+    await page.getByTestId("legal-links").getByRole("link", { name: "Terms of Service" }).click();
+    await page.getByTestId("legal-terms").waitFor({ timeout: 15000 });
+    const terms = await page.getByTestId("legal-terms").innerText();
+    for (const t of [CLAUSE, SUB, "Grievance officer", "within 15 days", "laws of India", "last 3 months", "Arbitration", "forfeited", "OWNER TO FILL"])
+      assert(terms.includes(t), `terms page missing: ${t}`);
+    assert(!/don't take part in legal complaints/i.test(terms), "terms must not claim no legal complaints");
+    await page.goto(`${BASE}/privacy`);
+    const priv = await page.getByTestId("legal-privacy").innerText();
+    for (const t of ["Firestore", "about 1 km", "OpenStreetMap", "Google Play Billing", "mirrored to Firestore", "Chats and calls", "Grievance officer"])
+      assert(priv.includes(t), `privacy page missing: ${t}`);
+    await page.goto(`${BASE}/fair-use`);
+    const fair = await page.getByTestId("legal-fair-use").innerText();
+    for (const t of [SUB, "submission fee", "no refund is paid", "15%", "10% of the platform's share", "forfeited"])
+      assert(fair.includes(t), `fair use page missing: ${t}`);
+
+    // Sign-up through the UI (local mode only: never create a real Firebase account).
+    const firebase = await inApp(page, async ({ api }) => api.isFirebaseConfigured());
+    if (!firebase) {
+      await page.goto(`${BASE}/login`);
+      await page.getByLabel("Email").fill("legal-signup@t.io");
+      await page.getByLabel("Password").fill("test1234");
+      await page.getByTestId("signup-agree-box").check();
+      await submit.click();
+      await page.waitForURL((u) => !/\/login/.test(u.pathname), { timeout: 15000 });
+      const rec = await inApp(page, async ({ store }) => {
+        const all = JSON.parse(localStorage.getItem("radiusmeet.agreements.v1") || "{}");
+        return all[store.getSessionUserId()]?.signup ?? null;
+      });
+      const { TERMS_VERSION } = await page.evaluate(() => import("/src/lib/legal-content.ts"));
+      assert(rec && rec.version === TERMS_VERSION && rec.at > 0, "sign-up agreement not stored with date + version");
+      await inApp(page, async ({ store }) => store.localSignOut());
+    }
+
+    // First purchase: clause + tick required; later purchases show one line.
+    await freshUser(page, { email: "legal-buy@t.io" });
+    await page.goto(`${BASE}/wallet`);
+    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByTestId("purchase-agree").waitFor();
+    assert((await page.getByTestId("purchase-agree").innerText()).includes(CLAUSE), "purchase notice missing the clause");
+    const buyBtn = page.getByRole("button", { name: /Add credits \(sandbox\)|Buy with Play|Purchases unavailable/ });
+    assert(await buyBtn.isDisabled(), "buy enabled before I agree");
+    await page.getByTestId("purchase-agree-box").check();
+    assert(!(await buyBtn.isDisabled()), "buy still disabled after I agree");
+    await buyBtn.click();
+    await page.waitForTimeout(800);
+    const rec2 = await inApp(page, async ({ store }) => JSON.parse(localStorage.getItem("radiusmeet.agreements.v1") || "{}")[store.getSessionUserId()]?.purchase ?? null);
+    assert(rec2 && rec2.at > 0, "purchase agreement not stored");
+    await page.goto(`${BASE}/wallet`);
+    await page.getByRole("button", { name: /^\$\d/ }).first().click();
+    await page.getByTestId("purchase-terms-line").waitFor();
+    assert((await page.getByTestId("purchase-agree").count()) === 0, "agreement asked again on the second purchase");
+
+    // Reachable from the You page; hosting copies in sync; rules have the audit log.
+    await page.goto(`${BASE}/me`);
+    await page.getByTestId("legal-links").getByRole("link", { name: "Fair use & rules" }).click();
+    await page.getByTestId("legal-fair-use").waitFor({ timeout: 15000 });
+    const chk = spawnSync(process.execPath, ["--experimental-strip-types", path.resolve("scripts/legal-pages.mjs"), "--check"], { encoding: "utf8" });
+    assert(chk.status === 0, `hosting legal pages out of date: ${chk.stderr}`);
+    for (const f of ["terms", "privacy", "fair-use"]) assert(fs.readFileSync(path.resolve(`hosting/${f}/index.html`), "utf8").includes("Grievance officer"), `hosting/${f} missing grievance`);
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /agreements/{userId}/events/{eventId}"), "rules: agreements missing");
+  },
+
+
+  // Task 44: bad-word filter. Display-only ####, stored text unchanged, reveal, pre-send warning,
+  // repeat-abuse warning (no ban), names/bios, admin word list, rules.
+  async wordfilter(page) {
+    await freshUser(page, { email: "wf@t.io" });
+    const unit = await inApp(page, async () => {
+      const wf = await import("/src/lib/word-filter/index.ts");
+      const m = (t) => wf.maskText(t).text;
+      return {
+        en: m("you are a fucking idiot"), leet: m("sh1t man, B1TCH!"), repeat: m("fuuuuck"),
+        hi: m("chutiya hai tu"), hi2: m("bhenchod kya kar raha"), deva: m("तू चूतिया है"),
+        clean: m("Hello, I like cocktails and the class at 5 and ganda khana, chhuti kab hai?"),
+        num: m("call me at 5pm, 1 2 3"),
+      };
+    });
+    assert(unit.en === "you are a #### idiot", `english: ${unit.en}`);
+    assert(unit.leet === "#### man, ####!", `leetspeak: ${unit.leet}`);
+    assert(unit.repeat === "####", `repeated letters: ${unit.repeat}`);
+    assert(unit.hi === "#### hai tu" && unit.hi2 === "#### kya kar raha", `hinglish: ${unit.hi} / ${unit.hi2}`);
+    assert(unit.deva === "तू #### है", `devanagari: ${unit.deva}`);
+    assert(!unit.clean.includes("#"), `false positive: ${unit.clean}`);
+    assert(!unit.num.includes("#"), `numbers masked: ${unit.num}`);
+
+    // Receiver: incoming message hidden, original stored, reveal per message.
+    const { conversationId } = await openMemberChat(page, "wf");
+    const stored = await inApp(page, async ({ store, arg }) => {
+      store.appendMessage(arg, { sender: "them", body: "you bitch, hello" });
+      return store.getMessages(arg).at(-1).body;
+    }, conversationId);
+    assert(stored === "you bitch, hello", "stored text changed");
+    await page.goto(`${BASE}/chats/${conversationId}`);
+    await page.getByTestId("masked-message").waitFor({ timeout: 15000 });
+    assert((await page.getByTestId("masked-message").innerText()).includes("you ####, hello"), "incoming word not hidden");
+    await page.getByRole("button", { name: "Show hidden words" }).click();
+    await page.getByText("you bitch, hello").waitFor();
+
+    // Sender: warning before sending, then repeat-abuse warning after 3 (no ban: can still send).
+    const input = page.getByPlaceholder(/^Message/);
+    for (let i = 1; i <= 3; i++) {
+      await input.fill(`shit ${i}`);
+      await page.getByRole("button", { name: "Send" }).click();
+      await page.getByTestId("bad-word-warning").waitFor();
+      if (i === 1) {
+        await page.getByRole("button", { name: "Edit message" }).click();
+        assert((await page.getByTestId("bad-word-warning").count()) === 0, "warning not closed");
+        await page.getByRole("button", { name: "Send" }).click();
+        await page.getByTestId("bad-word-warning").waitFor();
+      }
+      await page.getByRole("button", { name: "Send anyway" }).click();
+      await page.getByText(`shit ${i}`).waitFor();
+    }
+    await page.getByTestId("abuse-warning").waitFor();
+    await input.fill("hello clean");
+    await page.getByRole("button", { name: "Send" }).click();
+    await page.getByText("hello clean").waitFor();
+    const sent = await inApp(page, async ({ store, arg }) => store.getMessages(arg).filter((x) => x.sender === "me").map((x) => x.body), conversationId);
+    assert(sent.includes("shit 3") && sent.includes("hello clean"), `sent text changed or blocked: ${sent}`);
+
+    // Names and bios on a shared profile / discover go through the same mask.
+    const nb = await inApp(page, async () => {
+      const wf = await import("/src/lib/word-filter/index.ts");
+      return [wf.maskName("Gandu Raj"), wf.maskText("I am no randi, just fun").text];
+    });
+    assert(nb[0] === "#### Raj" && nb[1] === "I am no ####, just fun", `names/bios: ${nb}`);
+    const files = ["src/routes/discover.tsx", "src/routes/p.$code.tsx", "src/routes/chats.index.tsx", "src/routes/chats.$id.tsx"];
+    for (const f of files) assert(fs.readFileSync(path.resolve(f), "utf8").includes("maskName("), `${f} does not mask names`);
+
+    // Admin word list: add a word and allow a built-in one (saved on this device without a backend).
+    await freshUser(page, { email: "admin@radiusmeet.app", admin: true });
+    await page.goto(`${BASE}/admin`);
+    await page.getByTestId("admin-word-list").waitFor({ timeout: 15000 });
+    await page.getByTestId("word-add").fill("zorbleflux");
+    await page.getByTestId("word-allow").fill("harami");
+    await page.getByRole("button", { name: "Save word list" }).click();
+    await page.getByTestId("word-list-note").waitFor();
+    const after = await inApp(page, async () => {
+      const wf = await import("/src/lib/word-filter/index.ts");
+      return [wf.maskText("zorbleflux!").text, wf.maskText("harami").text, wf.maskText("fuck").text];
+    });
+    assert(after[0] === "####!" && after[1] === "harami" && after[2] === "####", `admin list: ${after}`);
+    const rules = fs.readFileSync(path.resolve("firestore.rules"), "utf8");
+    assert(rules.includes("match /config/badWords"), "rules: config/badWords missing");
+  },
+
+  async ui(page, ctx) {
+    await freshUser(page, { email: "ui@t.io" });
+    const routes = ["/discover", "/chats", "/wallet", "/me"];
+    for (const r of routes) {
+      ctx.errors.length = 0;
+      await page.goto(`${BASE}${r}`);
+      await page.waitForLoadState("networkidle").catch(() => {});
+      await page.waitForTimeout(800);
+      // A fresh server can still be compiling the route: give it time to paint.
+      await page.waitForFunction(() => document.body.innerText.trim().length > 20, null, { timeout: 15000 }).catch(() => {});
+      const text = (await page.locator("body").innerText()).trim();
+      await page.screenshot({ path: path.join(OUT, `route${r.replace(/\//g, "_")}.png`) });
+      assert(text.length > 20, `${r} rendered blank`);
+      assert(!/Lighting the room/.test(text) || text.length > 60, `${r} stuck on loading screen`);
+      assert(ctx.errors.length === 0, `${r} console errors: ${ctx.errors.join(" | ")}`);
+    }
+    await inApp(page, async ({ store }) => store.localSignOut());
+    await page.goto(`${BASE}/discover`);
+    await page.waitForURL(/\/login/, { timeout: 10000 });
+  },
+};
+
+// ---------- runner ----------
+const browser = await chromium.launch({
+  headless: !process.env.E2E_HEADED,
+  args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+});
+try {
+  let probe = null; // BUG-033: retry for ~15 s
+  for (let i = 0; i < 15 && !probe; i++) {
+    probe = await fetch(BASE).catch(() => null);
+    if (!probe) await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (!probe) throw new Error(`App not reachable at ${BASE}. Start it with: npm run dev`);
+
+  for (const [name, fn] of Object.entries(suites)) {
+    if (ONLY && !ONLY.includes(name)) continue;
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, permissions: ["camera", "microphone"] });
+    const page = await context.newPage();
+    const ctx = { errors: [] };
+    page.on("pageerror", (e) => ctx.errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && ctx.errors.push(m.text()));
+    await page.goto(`${BASE}/login`);
+    await page.waitForLoadState("networkidle").catch(() => {});
+    const t0 = Date.now();
+    try {
+      const extra = await fn(page, ctx);
+      results.push({ suite: name, status: extra?.warning ? "warn" : "pass", ms: Date.now() - t0, note: extra?.warning });
+    } catch (e) {
+      const shot = path.join(OUT, `FAIL_${name}.png`);
+      await page.screenshot({ path: shot }).catch(() => {});
+      results.push({ suite: name, status: "fail", ms: Date.now() - t0, error: e.message, screenshot: shot });
+    }
+    await context.close();
+  }
+} finally {
+  await browser.close();
+}
+
+const icon = { pass: "PASS", fail: "FAIL", warn: "WARN" };
+for (const r of results) console.log(`${icon[r.status]}  ${r.suite.padEnd(9)} ${r.ms}ms ${r.error || r.note || ""}`);
+const failed = results.filter((r) => r.status === "fail").length;
+console.log(`\n${results.length - failed}/${results.length} suites passed`);
+fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify({ base: BASE, at: new Date().toISOString(), results }, null, 2));
+process.exit(failed ? 1 : 0);

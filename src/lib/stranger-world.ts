@@ -6,20 +6,15 @@
  *   Discoverable button (no sound, no pop-ups, no ringing).
  * - Inside the stranger world, new-people notifications are "badge" only (default) or "loud"
  *   (uses the Sound / Vibrate switches).
- * - "Phone notifications" (push while the app is closed) needs FCM sent from the task-30 Worker,
- *   which isn't deployed yet: the switch and client wiring exist but stay behind PUSH_READY.
  * Everything here is saved on this phone only (localStorage).
  */
 
 export type HomeTab = "contacts" | "find";
 export type StrangerNotify = "badge" | "loud";
 
-/** Flip to true once the task-30 Worker sends FCM pushes (then registerPhonePush does the real work). */
-export const PUSH_READY = false;
 
 const TAB_KEY = "rm_home_tab";
 const NOTIFY_KEY = "rm_stranger_notify";
-const PUSH_KEY = "rm_phone_push";
 
 function get(key: string, storage: "local" | "session" = "local"): string | null {
   try {
@@ -52,20 +47,7 @@ export function setStrangerNotify(v: StrangerNotify) {
   set(NOTIFY_KEY, v);
 }
 
-export function getPhoneNotify(): boolean {
-  return get(PUSH_KEY) === "1";
-}
-/** Saves the switch; with PUSH_READY it would ask permission and register the FCM token. */
-export async function setPhoneNotify(on: boolean): Promise<{ ok: boolean; reason?: "not_ready" }> {
-  set(PUSH_KEY, on ? "1" : "0");
-  if (!on) return { ok: true };
-  return registerPhonePush();
-}
-export async function registerPhonePush(): Promise<{ ok: boolean; reason?: "not_ready" }> {
-  // The Worker (task 30) is what sends FCM messages; without it a token would be useless.
-  if (!PUSH_READY) return { ok: false, reason: "not_ready" };
-  return { ok: false, reason: "not_ready" };
-}
+
 
 /** Is the user looking at the stranger world right now (Discover, the Find tab, or a stranger chat)? */
 export function inStrangerWorld(pathname: string, strangerChatOpen = false): boolean {
