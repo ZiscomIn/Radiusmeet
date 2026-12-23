@@ -259,6 +259,19 @@ describe("wallet mirror (BUG-037)", () => {
 });
 
 describe("conversations + messages (BUG-017)", () => {
+  test("only the receiving admin can waive their own chat, and ordinary sends preserve it", async () => {
+    const ref = (uid, admin = false) => doc(db(uid, { admin }), "conversations", CONV);
+    const waiver = { freeChatMessage: "m1" };
+    await assertSucceeds(sendBatch(db(A), A, B));
+    await assertFails(updateDoc(ref(B), waiver));
+    await assertFails(updateDoc(ref(C, true), waiver));
+    await assertFails(updateDoc(ref(A, true), waiver));
+    await assertFails(updateDoc(ref(B, true), { freeChatMessage: "missing" }));
+    await assertFails(updateDoc(ref(B, true), { ...waiver, lastBody: "changed" }));
+    await assertSucceeds(updateDoc(ref(B, true), waiver));
+    await assertSucceeds(sendBatch(db(A), A, B, { id: "m2" }));
+    await assertFails(updateDoc(ref(A), { freeChatMessage: deleteField(), lastSender: A }));
+  });
   test("members can send and read; others can't read", async () => {
     await assertSucceeds(sendBatch(db(A), A, B));
     await assertSucceeds(getDoc(doc(db(B), "conversations", CONV)));
@@ -1104,7 +1117,7 @@ describe("Personal welcome and Android alerts", () => {
     await assertFails(getDoc(doc(db(null),"settings/welcome")));
     await assertSucceeds(getDoc(doc(db(A),"settings/welcome")));
   });
-  test("free contact can chat both ways with Find friends off", async () => {
+  test("free contact can chat both ways with Explore Mode off", async () => {
     await assertSucceeds(setDoc(doc(db(A),"contactLinks",CONV),link));
     await assertSucceeds(sendBatch(db(A),A,B));
     await assertSucceeds(sendBatch(db(B),B,A,{id:"reply"}));

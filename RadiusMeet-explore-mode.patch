@@ -1,0 +1,564 @@
+From 2272493dc507251772e39dc2c36e71b96913f746 Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:31:36 +0530
+Subject: [PATCH] Rename Find friends to Explore Mode and update the switch and
+ documentation
+
+---
+ chatgpt_changes.md                     |  4 ++--
+ docs/welcome-alerts.md                 |  4 ++--
+ hosting/privacy/index.html             |  2 +-
+ hosting/privacy/wordpress.html         |  2 +-
+ ideas.md                               |  4 ++--
+ resume_notes.md                        | 24 +++++++++++------------
+ scripts/e2e/run-e2e.mjs                | 12 ++++++------
+ scripts/rules/firestore-rules.spec.mjs |  2 +-
+ src/components/meet-new-people.tsx     | 22 ++++++++++-----------
+ src/components/shell.tsx               |  2 +-
+ src/lib/legal-content.ts               |  2 +-
+ src/lib/local-api.ts                   | 10 +++++-----
+ src/lib/local-store.ts                 |  6 +++---
+ src/routes/chats.$id.tsx               |  2 +-
+ src/routes/chats.index.tsx             | 27 ++++++++++++++------------
+ src/routes/setup.tsx                   |  9 ++++++---
+ work_done.md                           |  7 ++++---
+ 17 files changed, 74 insertions(+), 67 deletions(-)
+
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+index 6bb2aa5..d2f80b8 100644
+--- a/chatgpt_changes.md
++++ b/chatgpt_changes.md
+@@ -8,7 +8,7 @@ After signing in and completing a profile, eligible members see a card in the Pe
+ 
+ **Add friend & message** accepts the invitation and opens a free chat with Indrjeet. The member decides whether to send a message. **No thanks** dismisses the card for that account on the device. Existing members can also see the invitation on their next visit.
+ 
+-This invitation only authorizes a direct friendship with the account selected by the admin. Other people still use the existing email or phone lookup and request process. Find friends remains separate. The welcome works with Find friends switched off.
++This invitation only authorizes a direct friendship with the account selected by the admin. Other people still use the existing email or phone lookup and request process. Explore Mode remains separate. The welcome works with Explore Mode switched off.
+ 
+ ## Personal welcome on You
+ 
+@@ -26,7 +26,7 @@ New friend requests alert the recipient. Acceptance alerts the requester. When a
+ 
+ ## Follow-up on 17 December 2026
+ 
+-Moved Personal welcome from Admin to You. The You button opens the current profile under the same sign-in. Only the owner sees this setting. Save welcome uses that profile automatically, so no share link or Find friends activation is required. Admin remains the place for support queries.
++Moved Personal welcome from Admin to You. The You button opens the current profile under the same sign-in. Only the owner sees this setting. Save welcome uses that profile automatically, so no share link or Explore Mode activation is required. Admin remains the place for support queries.
+ 
+ The updated Firestore rule requires the admin claim and a target matching the signed-in user. The owner reported publishing the updated rules. The earlier full suite passed 98 tests. After this change, all six welcome and device tests and all five standard contact tests passed in the emulator. TypeScript and the production web build passed.
+ 
+diff --git a/docs/welcome-alerts.md b/docs/welcome-alerts.md
+index 2be6e97..c04226b 100644
+--- a/docs/welcome-alerts.md
++++ b/docs/welcome-alerts.md
+@@ -5,7 +5,7 @@ The personal welcome appears in Personal Chats after sign-in and profile setup.
+ ## Setup
+ 
+ 1. Publish the updated Firestore rules. On You, open Personal welcome and save the signed-in owner profile. No share link is needed. Show welcome and Everyone are the defaults. The card stays hidden until a target is saved.
+-2. Switching off the welcome stops new invitations. It leaves existing friendships intact. Gender filters use the saved profile gender and do not change Find friends.
++2. Switching off the welcome stops new invitations. It leaves existing friendships intact. Gender filters use the saved profile gender and do not change Explore Mode.
+ 3. For Android push, register app.radiusmeet.android in the same Firebase project used by the web client. Supply android/app/google-services.json privately at build time. Build and sync the web assets, then build a new Android release.
+ 4. Deploy notification-worker/worker.js to radiusmeet-notifications on Cloudflare Workers Free with FIREBASE_SA_JSON set as a production secret. Confirm the saved version is active under Deployments. Keep the private key out of the project and leave Firebase on Spark. Do not deploy the duplicate Firebase Functions senders. Run node --test notification-worker/worker.test.mjs for a local simulation. A POST to /notify with a valid pair and no authorization should return 401. That checks routing only. Confirm real delivery separately.
+ 5. On Android choose Always under Friends and messages and allow notifications. Open-only is the default. Off preserves unread counts. The device refreshes its registration on authenticated startup. Android force-stop, permission denial, network loss and device battery restrictions can prevent delivery.
+@@ -13,5 +13,5 @@ The personal welcome appears in Personal Chats after sign-in and profile setup.
+ ## Verification with two accounts
+ 
+ - Confirm that a non-admin cannot change the target or create an accepted contact with an unrelated user. A normal email or phone invitation must remain pending until accepted.
+-- Check a dismissal, a gender mismatch, and a disabled welcome. Accept on a matching account with Find friends off. Verify free chat, the expected recipient, and no automatic message.
++- Check a dismissal, a gender mismatch, and a disabled welcome. Accept on a matching account with Explore Mode off. Verify free chat, the expected recipient, and no automatic message.
+ - With Always enabled, put the receiving app in the background. Check a request, acceptance and a contact message. Verify generic notification text and no duplicate alert in the foreground. Repeat after switching to open-only, Off, blocking, and signing out. Verify no background alerts for strangers.
+diff --git a/hosting/privacy/index.html b/hosting/privacy/index.html
+index fa5e03e..e1ce1b5 100644
+--- a/hosting/privacy/index.html
++++ b/hosting/privacy/index.html
+@@ -46,7 +46,7 @@
+ <p>To show you to people nearby and them to you, to run chats, calls, games, gifts and tokens, to keep the app safe (fake profiles, abuse, fraud), to answer support requests, and to meet legal duties. We don't sell your data and we don't show third-party ads.</p>
+ <h2>Who can see it</h2>
+ <p>Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.</p>
+-<p>Turn on Find friends on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.</p>
++<p>Turn on Explore Mode on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.</p>
+ <p>The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.</p>
+ <p>Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.</p>
+ <h2>How long we keep it</h2>
+diff --git a/hosting/privacy/wordpress.html b/hosting/privacy/wordpress.html
+index 5edee6d..b435a43 100644
+--- a/hosting/privacy/wordpress.html
++++ b/hosting/privacy/wordpress.html
+@@ -30,7 +30,7 @@
+ <p>To show you to people nearby and them to you, to run chats, calls, games, gifts and tokens, to keep the app safe (fake profiles, abuse, fraud), to answer support requests, and to meet legal duties. We don't sell your data and we don't show third-party ads.</p>
+ <h2>Who can see it</h2>
+ <p>Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.</p>
+-<p>Turn on Find friends on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.</p>
++<p>Turn on Explore Mode on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.</p>
+ <p>The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.</p>
+ <p>Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.</p>
+ <h2>How long we keep it</h2>
+diff --git a/ideas.md b/ideas.md
+index a24dba4..a2d6c49 100644
+--- a/ideas.md
++++ b/ideas.md
+@@ -12,7 +12,7 @@ From your chat message.
+ - **Decision:**
+ 
+ ## Idea 46: Search new people by gender and distance (2026-12-10)
+-From your chat message: when Find friends is ON, let users filter new people by gender within a chosen radius.
++From your chat message: when Explore Mode is ON, let users filter new people by gender within a chosen radius.
+ - **Facts:** The distance filter already exists on the Explore tab (km choices, "in my country", "worldwide"). Gender: today the app only lets strangers of the OPPOSITE gender chat (same-gender chats are blocked, which the women-earn model relies on), so the list already shows only the other gender.
+ - **Suggestion:** Put the filters in one clear "Filters" button at the top of the Explore tab: Distance (km slider/choices), Gender, Age range, Online now, Has verified photo. Gender: either keep it opposite-only (then the gender filter is not needed), or allow same-gender friendships as "Friends only" (free chat, no earnings, no paid calls). Build after the vc20 release.
+ - **Recommendation:** Approve the Filters button with distance + age + online + verified now; for gender, keep opposite-only unless you want same-gender "friends only" chats (say which).
+@@ -70,7 +70,7 @@ The admin panel would show newly added contacts (who added whom, when), sorted w
+ 
+ ## Same-gender friends: "Who can find and message me" (user, 2026-12-08)
+ Some women want to chat only with women, not unknown men; some men want only male friends (e.g. married). Today the app is men ↔ women only for strangers (task 20, pending), the profile says "Man looking for woman", and same-gender chat is planned only through the paid "Game chat" unlock (task 70, nobody earns). Earnings were made gender-neutral (task 78). Contacts (invited people) can already chat freely with anyone.
+-- **Suggestion:** Replace task 20's hard block with a **"Find friends: show me"** choice in Find friends settings: **Women / Men / Everyone** (one choice, can change any time), plus **"Who can message me"**: same choice. Matching is two-way: you only see people who would also accept you (a woman who picks "Women only" never appears to men and men can't message her). Default: opposite gender, as now. Money (updated after the user's note, 2026-12-08): **same-gender stranger chat uses the SAME price rules as all chat** (10 free messages a day, then tokens; calls, gifts and photos priced the same), so it works normally and nobody gets an unlimited free ride. Earnings follow the gender-neutral rule already approved (task 78), but **only for selfie-verified accounts**, so a fake account can't earn. Games free as planned. Opposite-gender chat keeps today's price list and earnings. Safety: same block/report/word filter; women-only users get a small "Women only" shield on their card so others know. This replaces task 20 and makes task 70 ("Game chat" unlock) unnecessary.
++- **Suggestion:** Replace task 20's hard block with a **"Explore Mode: show me"** choice in Explore Mode settings: **Women / Men / Everyone** (one choice, can change any time), plus **"Who can message me"**: same choice. Matching is two-way: you only see people who would also accept you (a woman who picks "Women only" never appears to men and men can't message her). Default: opposite gender, as now. Money (updated after the user's note, 2026-12-08): **same-gender stranger chat uses the SAME price rules as all chat** (10 free messages a day, then tokens; calls, gifts and photos priced the same), so it works normally and nobody gets an unlimited free ride. Earnings follow the gender-neutral rule already approved (task 78), but **only for selfie-verified accounts**, so a fake account can't earn. Games free as planned. Opposite-gender chat keeps today's price list and earnings. Safety: same block/report/word filter; women-only users get a small "Women only" shield on their card so others know. This replaces task 20 and makes task 70 ("Game chat" unlock) unnecessary.
+ - **Answer:**
+ - **Fake women accounts (user, 2026-12-08):** a man could make a woman's account to get free chat with women. **Suggestion: "Verified women only" safe mode.** A woman who picks "Women only" can also turn on "Only verified women can message me". Getting the **Verified woman** badge needs a live selfie with a random pose (task 29 selfie, already planned) checked by the admin (first by the on-phone face check, then admin review in the admin panel) before it unlocks same-gender chat with women. Until verified, a new "woman" account can't message women-only users and appears only to people who chose "Everyone". Extra guards: gender is LOCKED after setup (users can't change it; a real mistake at sign-up is fixed only by the admin via Report a problem, after a selfie check); reports of "this is a man" put the account on hold for admin review; one account per phone number (task 15) stops making many fake accounts. With paid chat and earnings only for verified accounts, a fake account gains nothing.
+ 
+diff --git a/resume_notes.md b/resume_notes.md
+index b06e2ff..6e79a20 100644
+--- a/resume_notes.md
++++ b/resume_notes.md
+@@ -1,6 +1,6 @@
+ > **RESUME HERE (2026-12-10, user paused RadiusMeet to work on other apps). Read this block first.**
+ > - **Where we are:** vc20 (versionCode 20, commit 4da9d43 on branch v2) BUILT + SIGNED: `D:\chat app\RadiusMeet-app\release\RadiusMeet-2.0.0-vc20.aab` (SHA-1 B8:CC..E5:54 verified), notes `release\release-notes-vc20.txt`. Tests: e2e 41/41, e2e:backend 41/41, rules 92/92, typecheck OK. NOT yet uploaded: user task B17 in questions.md (upload + SAME DAY publish firestore.rules, it adds `findableChosen`). Ask the user first whether vc20 is uploaded and the rules published.
+-> - **vc20 contains:** WhatsApp-style Home (search, All/Unread chips, + button opens Add contact sheet, Admin/Sign out in the ⋮ menu); "Chats" tab = contacts only, new people + demo/bot chats only in Find new people; Invite via share sheet (@capacitor/share) when no match; find-me-by-number/email ON by default (findableChosen marker); light theme default + Dark mode switch under You; Wallet tab hidden while Find friends OFF and wallet empty; 30 welcome tokens + 20 founding tokens + daily reward only after the FIRST Find friends ON; chat paywall ON for unknown people (CHAT_PAYWALL_ENABLED=true, 10 free/day then 1 token, "back at midnight"), token packs HIDDEN (TOKEN_PACKS_ENABLED=false until task 30); games never use tokens/free messages; 3D ludo (box-by-box walk). Demo chats hide gifts while the paywall is on (110f fixes this after publish).
++> - **vc20 contains:** WhatsApp-style Home (search, All/Unread chips, + button opens Add contact sheet, Admin/Sign out in the ⋮ menu); "Chats" tab = contacts only, new people + demo/bot chats only in Find new people; Invite via share sheet (@capacitor/share) when no match; find-me-by-number/email ON by default (findableChosen marker); light theme default + Dark mode switch under You; Wallet tab hidden while Explore Mode OFF and wallet empty; 30 welcome tokens + 20 founding tokens + daily reward only after the FIRST Explore Mode ON; chat paywall ON for unknown people (CHAT_PAYWALL_ENABLED=true, 10 free/day then 1 token, "back at midnight"), token packs HIDDEN (TOKEN_PACKS_ENABLED=false until task 30); games never use tokens/free messages; 3D ludo (box-by-box walk). Demo chats hide gifts while the paywall is on (110f fixes this after publish).
+ > - **NEXT, in order (Task queue below):** 110f demo-chat free 3D gifts → 112 full WhatsApp/Telegram look (chat screen, menus, contact info; RadiusMeet coral, no WhatsApp green) → 114 mask phone/email/handles as *** in STRANGER chats only (contact chats may share) → 115 bad-word notice on every masked send, all chats (filter already exists, src/lib/word-filter) → 3D checkers → 3D tic-tac-toe → task 58 step 2 (phone-contact matching) → demo-profile badges → 85+87, 89, 93, 95, 96, 78, 79, 80, 88, 97, 102, 103 → task 30 (secure purchase server, then turn token packs ON) → iPhone version at the very end.
+ > - **2026-12-14:** Asked about privacy policy / "nobody reads your chat" notice / E2E encryption. Answer: policy exists; chats NOT E2E encrypted, so notice would be false. Moved to ideas.md as "End-to-end encrypted chats". Nothing queued yet.
+ > - **Waiting on the user:** ideas.md 45 (ludo knock-out + trap boxes), 46 (Filters: distance/age/online/verified; gender stays opposite-only), 48 (win token as non-withdrawable bonus + free first reply); questions.md (find-me switch → move to You > Privacy, others); user tasks B14 (delete C:\assets-src), B16 (hosting deploy for deep links), B17 (upload vc20 + rules).
+@@ -50,16 +50,16 @@ The agent takes the first task in the queue that isn't `[x]` and isn't blocked.
+ **Loop:** feature-builder (or bug-fixer) finishes ONE task → e2e-tester tests that task + linked features + a full run → fix any bugs → next task.
+ 
+ ## Task queue (approved work, in order)
+-- [x] 110. (user 2026-12-10, URGENT, before games) WhatsApp-style Home (reference: newer WhatsApp: title + camera/menu top, "Search" bar, filter chips All/Unread/(Contacts/Nearby), one chat list with avatar, name, last message, time, unread green badge, pinned; round "+" button bottom right opens Add contact (email/phone request + "find me" toggle); bottom bar stays). RadiusMeet colours. Personal Chats | Explore tabs ONLY while Find friends is ON; OFF = no tabs, just the list.
++- [x] 110. (user 2026-12-10, URGENT, before games) WhatsApp-style Home (reference: newer WhatsApp: title + camera/menu top, "Search" bar, filter chips All/Unread/(Contacts/Nearby), one chat list with avatar, name, last message, time, unread green badge, pinned; round "+" button bottom right opens Add contact (email/phone request + "find me" toggle); bottom bar stays). RadiusMeet colours. Personal Chats | Explore tabs ONLY while Explore Mode is ON; OFF = no tabs, just the list.
+ - [x] 111. (user 2026-12-10) "Send request" sends no email: in-app only (exact email/phone + target's "find me" ON). When no match: "Not on RadiusMeet yet? Invite them" -> share sheet (WhatsApp/SMS/email) with Play Store link (= task 58 step 3, moved up).
+ - [x] 113. (user 2026-12-10, IN vc20) "People who have my number/email can find me" ON by default (newbies will not find the switch): new accounts findable:true (local-api.ts ~970) + existing users who never changed it (undefined -> true, like discoverable ~758) + publishFindable; switch text "On by default, turn off anytime"; update privacy policy text (hosting/privacy + wordpress.html, user recopies at project end); exact match only stays; tests + rules.
+ - [x] 110b. (user 2026-12-10, IN vc20) "Chats" tab shows ONLY contact chats; chats with new people (incl. demo/bot profiles like Aisha) stay ONLY in the Find new people tab (so someone who finds nobody can still chat/play with the bot there). Remove the now-useless "Nearby" chip (keep All/Unread/Contacts or just All/Unread). Tests.
+-- [x] 110c. (user 2026-12-10, IN vc20) Hide Wallet tab while Find friends is OFF AND no token balance AND no earnings to withdraw: bottom bar = Home | You. Wallet comes back when Find friends ON or balance/earnings > 0. Direct /wallet route still works (e.g. from paywall). Tests.
+-- [x] 110d. (user 2026-12-10, IN vc20) Welcome tokens are for the PAID part only: give the 30-token welcome bonus (was 500) the FIRST time the user turns Find friends ON (not at sign-up). Free-only users have an empty wallet, so the Wallet tab stays hidden (110c). Users who already got the bonus keep it. Server/rules side too if the bonus is granted there; wording on the Find friends turn-on step ("You get 500 welcome tokens"). Tests (fresh user: no tokens, no Wallet tab; turn ON: +500 once; OFF/ON again: no 2nd bonus). Also force balance 0 in the 110c test.
++- [x] 110c. (user 2026-12-10, IN vc20) Hide Wallet tab while Explore Mode is OFF AND no token balance AND no earnings to withdraw: bottom bar = Home | You. Wallet comes back when Explore Mode ON or balance/earnings > 0. Direct /wallet route still works (e.g. from paywall). Tests.
++- [x] 110d. (user 2026-12-10, IN vc20) Welcome tokens are for the PAID part only: give the 30-token welcome bonus (was 500) the FIRST time the user turns Explore Mode ON (not at sign-up). Free-only users have an empty wallet, so the Wallet tab stays hidden (110c). Users who already got the bonus keep it. Server/rules side too if the bonus is granted there; wording on the Explore Mode turn-on step ("You get 500 welcome tokens"). Tests (fresh user: no tokens, no Wallet tab; turn ON: +500 once; OFF/ON again: no 2nd bonus). Also force balance 0 in the 110c test.
+ - [x] 110e. (user 2026-12-10, IN vc20) Messages to UNKNOWN people (non-contacts, not demo) limited: 10 free a day, then 1 token each (welcome tokens); out of tokens -> "back at midnight" notice (packs hidden until task 30, so no Buy link). Counter "X free messages left today" shown. Turn the paywall ON as already designed (user 2026-12-10: do not ask again); only change: no Buy link while packs are hidden. Contact chats free + unlimited. Tests.
+ - [x] RELEASE vc20 (user 2026-12-10: "publish WhatsApp-like version"): after 110+111 built (basic WhatsApp style; 112 full menus etc. AFTER publish, user 2026-12-10) + tested, full e2e + backend + rules, then signed AAB vc20 for the user to upload; tell the user if firestore.rules need publishing.
+ - [ ] 110f. (user 2026-12-10, AFTER publish) Demo/bot chats: keep free 3D gifts with the paywall ON (drop `|| isChatPaywallEnabled()` in sendGift local-api.ts, show both gift buttons in demo chats in chats.$id.tsx, e2e check in gifts suite).
+-- [ ] 112. (user 2026-12-10, AFTER the vc20 publish; only the "Chats" tab rename goes in vc20) WhatsApp/Telegram look for the free chat part: rename "Contacts" tab to "Chats"; chat screen (header with photo/name/status + call icons + ⋮ menu, bubbles with tails + time + ticks, rounded input bar with emoji/attach/mic, wallpaper-style background), menus like WhatsApp popups, contact info page. Keep extras: games in chat, game emojis, gifts, Find friends -> new people tab. No screenshots to the user (delete any made).
++- [ ] 112. (user 2026-12-10, AFTER the vc20 publish; only the "Chats" tab rename goes in vc20) WhatsApp/Telegram look for the free chat part: rename "Contacts" tab to "Chats"; chat screen (header with photo/name/status + call icons + ⋮ menu, bubbles with tails + time + ticks, rounded input bar with emoji/attach/mic, wallpaper-style background), menus like WhatsApp popups, contact info page. Keep extras: games in chat, game emojis, gifts, Explore Mode -> new people tab. No screenshots to the user (delete any made).
+ - [ ] 114. (user 2026-12-10, after vc20 unless user says earlier) Stranger chats (not contacts): mask phone numbers (groups of digits, also spaced), emails, and "add me on WhatsApp/Insta" handles as *** ; sender gets a notice "Sharing contact details is not allowed" before/after sending; receiver sees ***. Contact chats unaffected. Tests (incl. spaced digits, 10-digit, +91, email forms) + rules if server-side check.
+ - [ ] 115. (user 2026-12-10, after vc20, with 114) NOTE: task 44 filter ALREADY EXISTS (src/lib/word-filter, #### on display, admin word list, warning after 3 sends, all chats?). Change: warn the sender on EVERY masked send (notice), check it covers contact chats too + Hinglish coverage. Bad words / slang / abuse masked as *** with a warning notice to the sender, in BOTH stranger and contact chats (and game emoji text if any). English + Hindi + Hinglish word list (romanised + Devanagari, common spellings like f*ck, b@d), whole-word match so normal words are not hit. Same message helper as 114.
+ `[x]` = done · `[~]` = in progress · `[ ]` = pending · BLOCKED = waiting on an answer in `questions.md`
+@@ -234,21 +234,21 @@ Local / no-server parts can start now; parts marked (server) wait for task 30.
+ ## Decisions
+ - 2026-12-10 RULE (user + India Online Gaming Act 2025): games are NEVER linked to tokens/payments: no entry fee, no bets, game invites/moves/emojis never use free messages or tokens, no token rewards (Idea 48 win token only as a non-withdrawable bonus, if ever approved).
+ - 2026-12-10: Messages to unknown people NOT unlimited: 10 free/day, then tokens (110e, in vc20).
+-- 2026-12-10 (main session, from the user's "tokens only for the paid part"): daily login reward and the 20 founding tokens also only after Find friends is first turned ON; founding badge still at sign-up. 110d BUILT (30 tokens).
+-- 2026-12-10: Welcome bonus = 30 tokens (was 500), given on first Find friends ON. vc20 scope is now CLOSED: 110-113 + 110b/c/d + 3D ludo. Everything else after publish.
+-- 2026-12-10: Welcome tokens only when Find friends is first turned ON (110d, in vc20).
+-- 2026-12-10: Hide Wallet tab while Find friends OFF and nothing in wallet (110c, in vc20).
++- 2026-12-10 (main session, from the user's "tokens only for the paid part"): daily login reward and the 20 founding tokens also only after Explore Mode is first turned ON; founding badge still at sign-up. 110d BUILT (30 tokens).
++- 2026-12-10: Welcome bonus = 30 tokens (was 500), given on first Explore Mode ON. vc20 scope is now CLOSED: 110-113 + 110b/c/d + 3D ludo. Everything else after publish.
++- 2026-12-10: Welcome tokens only when Explore Mode is first turned ON (110d, in vc20).
++- 2026-12-10: Hide Wallet tab while Explore Mode OFF and nothing in wallet (110c, in vc20).
+ - 2026-12-10: Chats tab = contacts only; new-people + demo chats only in Find new people tab (110b, in vc20).
+ - 2026-12-10: iPhone version at the END of the project (Capacitor iOS). Needs: Mac/cloud Mac build (Codemagic), Apple Developer $99/yr, Apple in-app purchases instead of Play Billing, Sign in with Apple if Google sign-in is offered, APNs push, App Store review.
+ - 2026-12-10: Bad words masked with warning in ALL chats (task 115, after vc20). Contact details masked only in stranger chats (114); free contact chats may share numbers/emails.
+ - 2026-12-10: Idea 47 approved: mask contact details in stranger chats with *** + notice (task 114, after vc20).
+ - 2026-12-10: Find-me-by-number/email ON by default (task 113, in vc20).
+ - 2026-12-10: 3D ludo APPROVED as is, goes in the vc20 release (commit with the release). Board turn for red: not decided, leave as is. Ludo extras = Idea 45, after vc20.
+-- 2026-12-10: "Contacts" tab renamed "Chats". The free WhatsApp-like part (home, chat screen, menus, ⋮ menus, chat header, message bubbles, input bar, contact info) should look and feel like WhatsApp/Telegram; RadiusMeet extras (games in chat, game emojis, Find friends opening the new-people tab, gifts) stay and fit into that style. Coral accent, no WhatsApp branding.
++- 2026-12-10: "Contacts" tab renamed "Chats". The free WhatsApp-like part (home, chat screen, menus, ⋮ menus, chat header, message bubbles, input bar, contact info) should look and feel like WhatsApp/Telegram; RadiusMeet extras (games in chat, game emojis, Explore Mode opening the new-people tab, gifts) stay and fit into that style. Coral accent, no WhatsApp branding.
+ - 2026-12-10: Home like Telegram/WhatsApp: clean white chat list, LIGHT mode default, "Dark mode" switch in Settings (part of 110). Accent stays RadiusMeet coral (suggested; user did not object).
+ - 2026-12-10: Home redesign like WhatsApp (110) and invite-if-not-found (111) approved in chat, start before the remaining 3D games.
+ - (2026-12-10) Privacy page: Claude keeps hosting/privacy/wordpress.html updated whenever data/rules change; the user pastes it to WordPress ONLY when the whole project is complete. firestore.rules: tell the user only when a release needs it, with the console link https://console.firebase.google.com/project/radiusmeet/firestore/rules
+-- 2026-12-09 (user, questions.md): 3D chess APPROVED (fix the squashed white king cross / queen crown, then commit). Snakes: user saw only 2D on the phone (old APK) → install the new build so they can judge 3D in the game. NEW snakes rules: after climbing a ladder the player rolls AGAIN; dice roll is MANUAL: a big zoomed die appears, the player taps it to roll, 5–10 s limit (use 8 s with a countdown ring), if missed the turn passes to the other player. Dice tumble + small last-roll icon OK. 18+/rules step at the end of setup when Find friends is ON: YES, but written POSITIVELY and respectfully (e.g. "I'm 18 or older" + "I'll be kind and respectful"; no list of bad behaviours shown up front; full rules behind a link). When Find friends is OFF: HIDE the "Find new people" tab completely, show it again when ON. Home page heading → "Home". 500 welcome tokens for old accounts: NO (nobody installed yet).
++- 2026-12-09 (user, questions.md): 3D chess APPROVED (fix the squashed white king cross / queen crown, then commit). Snakes: user saw only 2D on the phone (old APK) → install the new build so they can judge 3D in the game. NEW snakes rules: after climbing a ladder the player rolls AGAIN; dice roll is MANUAL: a big zoomed die appears, the player taps it to roll, 5–10 s limit (use 8 s with a countdown ring), if missed the turn passes to the other player. Dice tumble + small last-roll icon OK. 18+/rules step at the end of setup when Explore Mode is ON: YES, but written POSITIVELY and respectfully (e.g. "I'm 18 or older" + "I'll be kind and respectful"; no list of bad behaviours shown up front; full rules behind a link). When Explore Mode is OFF: HIDE the "Find new people" tab completely, show it again when ON. Home page heading → "Home". 500 welcome tokens for old accounts: NO (nobody installed yet).
+ - 2026-12-09 (user): keep both boards, but 3D ALWAYS first on every phone (no device-spec check); show 2D only if 3D fails (WebGL error / model load failure / crash). Applies to all games.
+ - 2026-12-09 (user): chess board colours must follow the real rule: squares alternate light/dark, and each player has a LIGHT square at the bottom-right (h1 light, a1 dark; "light on right"); white queen on a light square (d1), black queen on a dark square (d8). Also for checkers. In the top-down render the bottom-right looks DARK → verify which side is white and fix if wrong, in 3D AND 2D.
+ - 2026-12-09 (user): 3D chess board: all 64 squares must be exactly equal-size squares (applies to every 3D board).
+@@ -433,4 +433,4 @@ Local / no-server parts can start now; parts marked (server) wait for task 30.
+ 
+ ## Home tab names (22 December 2026)
+ 
+-**Personal Chats** replaces the earlier **Contacts** or **Chats** tab for free conversations. **Explore** replaces **Find new people** for discovery and ongoing conversations with new people. The **Find friends** switch on Home controls whether Explore appears.
++**Personal Chats** replaces the earlier **Contacts** or **Chats** tab for free conversations. **Explore** replaces **Find new people** for discovery and ongoing conversations with new people. The Home switch is now **Explore Mode**. Older notes call it **Find friends** or **Discoverable**. Turning it off hides Explore and makes you appear offline to people there. Personal Chats stay available.
+diff --git a/scripts/e2e/run-e2e.mjs b/scripts/e2e/run-e2e.mjs
+index ca38a48..c8335f7 100644
+--- a/scripts/e2e/run-e2e.mjs
++++ b/scripts/e2e/run-e2e.mjs
+@@ -3840,7 +3840,7 @@ const suites = {
+     await page.getByTestId("bottom-tabs").waitFor();
+     assert(!/Find\n|Find$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Find tab while Discoverable is off");
+     // Task 110c: no Wallet tab while OFF with no tokens / earnings; /wallet still opens.
+-    // Task 110d: no welcome bonus while Find friends is OFF, so a fresh free-only user is empty.
++    // Task 110d: no welcome bonus while Explore Mode is OFF, so a fresh free-only user is empty.
+     const w110c = await inApp(page, async ({ api }) => (await api.getMe()).wallet);
+     assert(w110c.credits === 0 && w110c.earnings <= 0 && (w110c.eligible_earnings ?? 0) <= 0, `task 110d: fresh OFF user has 0 tokens (${JSON.stringify(w110c)})`);
+     assert(await page.getByTestId("bottom-tab-wallet").count() === 0, "task 110c: no Wallet tab while OFF and empty");
+@@ -3850,7 +3850,7 @@ const suites = {
+     await page.goto(`${BASE}/chats`);
+     await page.getByTestId("contacts-tab").waitFor({ timeout: 15000 });
+     assert(await page.getByTestId("discoverable-button").getAttribute("aria-checked") === "false", "Discoverable button shows OFF");
+-    assert(/Find friends OFF/.test(await page.getByTestId("discoverable-button").innerText()), "task 108c: button reads Find friends OFF");
++    assert(await page.getByRole("switch", { name: "Explore Mode", checked: false }).isVisible(), "Home shows the Explore Mode switch");
+     assert(!/Discoverable/.test(await page.locator("body").innerText()), "task 108c: no Discoverable wording on the home");
+     const body = await page.locator("body").innerText();
+     assert(!/stranger/i.test(body), "no \"strangers\" wording");
+@@ -3861,7 +3861,7 @@ const suites = {
+     // One gentle invite card after 3 days of use (only while OFF), dismissed = never again.
+     await page.goto(`${BASE}/chats`);
+     await page.getByTestId("contacts-tab").waitFor();
+-    assert(await page.getByTestId("chats-tab-contacts").count() === 0, "task 110: no tabs while Find friends is OFF");
++    assert(await page.getByTestId("chats-tab-contacts").count() === 0, "task 110: no tabs while Explore Mode is OFF");
+     assert(await page.getByTestId("home-chip-nearby").count() === 0 && await page.getByTestId("home-chip-contacts").count() === 0, "task 110b: no Contacts / Nearby chips");
+     await page.waitForTimeout(500);
+     assert(await page.getByTestId("meet-invite").count() === 0, "no invite card before 3 days");
+@@ -3873,10 +3873,10 @@ const suites = {
+     await page.getByTestId("contacts-tab").waitFor();
+     await page.waitForTimeout(800);
+     assert(await page.getByTestId("meet-invite").count() === 0, "invite card is not repeated after dismiss");
+-    // vc19: heading "Home"; the Explore tab is hidden while Find friends is OFF.
++    // vc19: heading "Home"; the Explore tab is hidden while Explore Mode is OFF.
+     assert((await page.locator("h1").first().innerText()).trim() === "RadiusMeet", "task 110: home title is RadiusMeet");
+-    assert(await page.getByTestId("chats-tab-find").count() === 0, "no Explore tab while Find friends is off");
+-    assert(await page.getByTestId("tab-badge-find").count() === 0, "no Explore badge while Find friends is off");
++    assert(await page.getByTestId("chats-tab-find").count() === 0, "no Explore tab while Explore Mode is off");
++    assert(await page.getByTestId("tab-badge-find").count() === 0, "no Explore badge while Explore Mode is off");
+     await page.getByTestId("discoverable-button").click();
+     await page.getByTestId("meet-flow").waitFor();
+     await page.getByTestId("meet-next").click();
+diff --git a/scripts/rules/firestore-rules.spec.mjs b/scripts/rules/firestore-rules.spec.mjs
+index bed09ae..63453d1 100644
+--- a/scripts/rules/firestore-rules.spec.mjs
++++ b/scripts/rules/firestore-rules.spec.mjs
+@@ -1117,7 +1117,7 @@ describe("Personal welcome and Android alerts", () => {
+     await assertFails(getDoc(doc(db(null),"settings/welcome")));
+     await assertSucceeds(getDoc(doc(db(A),"settings/welcome")));
+   });
+-  test("free contact can chat both ways with Find friends off", async () => {
++  test("free contact can chat both ways with Explore Mode off", async () => {
+     await assertSucceeds(setDoc(doc(db(A),"contactLinks",CONV),link));
+     await assertSucceeds(sendBatch(db(A),A,B));
+     await assertSucceeds(sendBatch(db(B),B,A,{id:"reply"}));
+diff --git a/src/components/meet-new-people.tsx b/src/components/meet-new-people.tsx
+index e0013b1..a382241 100644
+--- a/src/components/meet-new-people.tsx
++++ b/src/components/meet-new-people.tsx
+@@ -39,11 +39,11 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
+           <>
+             <h2 className="mt-1 font-display text-2xl">Explore</h2>
+             <p className="mt-2 text-sm text-muted">
+-              Turn on Find friends to meet people nearby and keep chatting with them in Explore.
++              Turn on Explore Mode to meet people nearby and keep chatting with them in Explore.
+             </p>
+             <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
+               <li>Your free conversations stay in Personal Chats.</li>
+-              <li>Turn it off any time with the Find friends button on Home. Then you look offline to new people.</li>
++              <li>Use the Explore Mode switch on Home to hide Explore and appear offline to people there.</li>
+             </ul>
+             <div className="mt-5 flex justify-end gap-2">
+               <button type="button" className={ghost} onClick={onClose}>Not now</button>
+@@ -69,7 +69,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
+           </>
+         ) : (
+           <>
+-            <h2 className="mt-1 font-display text-2xl">{returning ? "Turn on Find friends?" : "Stay safe"}</h2>
++            <h2 className="mt-1 font-display text-2xl">{returning ? "Turn on Explore Mode?" : "Stay safe"}</h2>
+             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
+               <li>New people see your public card: first name, photos, age range, About (if you allow it), chat goals and a rough distance.</li>
+               <li>They never see your phone number, email, exact age, area name, contacts, last seen or exact location.</li>
+@@ -79,7 +79,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
+             <div className="mt-5 flex justify-end gap-2">
+               <button type="button" className={ghost} onClick={onClose}>Not now</button>
+               <button type="button" className={btn} data-testid="meet-turn-on" disabled={busy} onClick={() => void enter()}>
+-                Turn on Find friends
++                Turn on Explore Mode
+               </button>
+             </div>
+           </>
+@@ -90,15 +90,15 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
+ }
+ 
+ /**
+- * vc19: the 18+ / rules step in positive wording (end of setup with Find friends ON, and the first
+- * time an existing user turns Find friends on). The full Community rules are behind a link.
++ * vc19: the 18+ / rules step in positive wording (end of setup with Explore Mode ON, and the first
++ * time an existing user turns Explore Mode on). The full Community rules are behind a link.
+  */
+ export function RulesConfirm({ onAccept, onCancel, cancelLabel = "Back", busy = false, welcomeNote = false }: { onAccept: () => void; onCancel: () => void; cancelLabel?: string; busy?: boolean; welcomeNote?: boolean }) {
+   const [adult, setAdult] = useState(false);
+   const [kind, setKind] = useState(false);
+   return (
+     <div data-testid="rules-step">
+-      <h2 className="mt-1 font-display text-2xl">Welcome to Find friends</h2>
++      <h2 className="mt-1 font-display text-2xl">Welcome to Explore Mode</h2>
+       <p className="mt-2 text-sm text-muted">A friendly place to meet people nearby. Please confirm:</p>
+       <label className="mt-3 flex items-start gap-2 text-sm">
+         <input type="checkbox" data-testid="meet-adult" checked={adult} onChange={(e) => setAdult(e.target.checked)} className="mt-1" />
+@@ -127,10 +127,10 @@ export function LeaveMeetConfirm({ onClose, onLeft }: { onClose: () => void; onL
+   return (
+     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-3 sm:items-center" role="dialog" aria-modal="true" data-testid="meet-leave">
+       <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-5">
+-        <h2 className="font-display text-2xl">Turn off Find friends?</h2>
++        <h2 className="font-display text-2xl">Turn off Explore Mode?</h2>
+         <p className="mt-2 text-sm text-muted">
+-          You'll look offline to new people and leave Discover. They can still message you; you get no
+-          notifications or badges until you turn it back on. Your contacts don't change.
++          The Explore tab will disappear and you?ll appear offline to people there. They can still send messages,
++          but you won?t get alerts or badges from Explore until you turn it back on. Personal Chats stay available.
+         </p>
+         <div className="mt-5 flex justify-end gap-2">
+           <button type="button" className="rounded-full border border-border px-5 py-2 text-sm" onClick={onClose}>Stay</button>
+@@ -144,7 +144,7 @@ export function LeaveMeetConfirm({ onClose, onLeft }: { onClose: () => void; onL
+               void setDiscoverable({ data: { on: false } }).then(onLeft);
+             }}
+           >
+-            Leave
++            Turn off
+           </button>
+         </div>
+       </div>
+diff --git a/src/components/shell.tsx b/src/components/shell.tsx
+index f3141e1..8de6ee4 100644
+--- a/src/components/shell.tsx
++++ b/src/components/shell.tsx
+@@ -16,7 +16,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
+   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
+   const isAdmin = Boolean(me.data?.profile?.is_admin);
+   // Task 108 (user 2026-12-08): no bottom "Find" tab; Find new people lives inside Home.
+-  // Task 110c: no Wallet tab while Find friends is OFF and there are no tokens or earnings.
++  // Task 110c: no Wallet tab while Explore Mode is OFF and there are no tokens or earnings.
+   // The /wallet route still works (paywall links).
+   const w = me.data?.wallet;
+   const hideWallet =
+diff --git a/src/lib/legal-content.ts b/src/lib/legal-content.ts
+index dde9e56..eded17a 100644
+--- a/src/lib/legal-content.ts
++++ b/src/lib/legal-content.ts
+@@ -168,7 +168,7 @@ export const PRIVACY: LegalDoc = {
+       h: "Who can see it",
+       p: [
+         "Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.",
+-        "Turn on Find friends on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.",
++        "Turn on Explore Mode on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.",
+         "The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.",
+         "Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.",
+       ],
+diff --git a/src/lib/local-api.ts b/src/lib/local-api.ts
+index ddb42ff..30bf948 100644
+--- a/src/lib/local-api.ts
++++ b/src/lib/local-api.ts
+@@ -772,12 +772,12 @@ export async function getMe() {
+   // Task 105: an old public doc moves exact age / area / private About to the contact card.
+   if (profile && getFirebaseCurrentUser()) void migrateMyPublicCard(profile).catch((e) => console.warn("public card migration failed", e));
+   if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
+-  // Task 110d: the welcome bonus comes with Find friends ON (not at sign-up).
++  // Task 110d: the welcome bonus comes with Explore Mode ON (not at sign-up).
+   if (profile && !profile.banned && !profile.isAdmin && isDiscoverableProfile(profile)) {
+     await checkWelcomeBonus();
+     grantFoundingCredits();
+   }
+-  // Task 110d: daily tokens only with Find friends ON too (a free-only user keeps an empty wallet).
++  // Task 110d: daily tokens only with Explore Mode ON too (a free-only user keeps an empty wallet).
+   const daily = profile && !profile.banned && isDiscoverableProfile(profile) && !isBackendConfigured() ? claimDailyReward() : null;
+   if (daily?.granted) lastDailyReward = daily;
+   const wallet = getWallet();
+@@ -1859,7 +1859,7 @@ async function isConversationBlocked(conversationId: string): Promise<boolean> {
+   return remoteIsBlockedEitherWay(conv.peerId).catch(() => false);
+ }
+ 
+-export const PAUSED_MESSAGE = "This chat is paused: Find friends is off. Contacts can always chat.";
++export const PAUSED_MESSAGE = "This chat is paused: Explore Mode is off. Contacts can always chat.";
+ 
+ /**
+  * Task 66 + 108: a chat with someone who is not my contact is frozen while *I* am not Discoverable
+@@ -3472,7 +3472,7 @@ export async function setFindable(args: { data: { on: boolean } }) {
+ }
+ 
+ /** Task 66: enter (true) or leave (false) Meet new people. Off = fully hidden from strangers. */
+-/** vc19: the 18+ / Community rules confirm (Find friends flow). */
++/** vc19: the 18+ / Community rules confirm (Explore Mode flow). */
+ export async function acceptCommunityRules() {
+   setLocalRulesAccepted();
+   return { ok: true as const };
+@@ -3485,7 +3485,7 @@ export async function setDiscoverable(args: { data: { on: boolean } }) {
+   if (getFirebaseCurrentUser()) {
+     await updateMyFirebaseProfile({ discoverable: args.data.on }).catch((e) => console.warn("discoverable sync failed", e));
+   }
+-  // Task 110d: the first time Find friends goes ON = the one-time welcome bonus.
++  // Task 110d: the first time Explore Mode goes ON = the one-time welcome bonus.
+   if (args.data.on && !p.banned && !p.isAdmin) {
+     await checkWelcomeBonus();
+     if (!getFounding()) await checkFounding(p);
+diff --git a/src/lib/local-store.ts b/src/lib/local-store.ts
+index 0865e1c..0063c6d 100644
+--- a/src/lib/local-store.ts
++++ b/src/lib/local-store.ts
+@@ -99,7 +99,7 @@ export type LocalProfile = {
+   findableChosen?: boolean;
+   /** Task 66: the "Enter Meet new people" intro was finished once (not repeated on return). */
+   meetIntroDone?: boolean;
+-  /** vc19: confirmed "I'm 18 or older" + "I'll be kind and respectful" (setup or Find friends flow). */
++  /** vc19: confirmed "I'm 18 or older" + "I'll be kind and respectful" (setup or Explore Mode flow). */
+   rulesAccepted?: boolean;
+   /** Task 66 step 2: strangers may see my About line (missing = yes; contacts always see it). */
+   aboutPublic?: boolean;
+@@ -2453,13 +2453,13 @@ export function recordFounding(n: number | null, city: string, source: "device"
+   if (!s.founding) s.founding = {};
+   const prev = s.founding[id];
+   if (prev) return { granted: false, n: prev.n };
+-  // Task 110d: the place and badge now; the credits wait for Find friends ON (grantFoundingCredits).
++  // Task 110d: the place and badge now; the credits wait for Explore Mode ON (grantFoundingCredits).
+   s.founding[id] = { n, city, welcomeSeen: n == null, source, creditsDue: n != null && grantCredits };
+   write(s);
+   return { granted: false, n };
+ }
+ 
+-/** Task 110d: founding credits once per account, the first time Find friends is ON. */
++/** Task 110d: founding credits once per account, the first time Explore Mode is ON. */
+ export function grantFoundingCredits(): boolean {
+   const s = read();
+   const id = s.sessionUserId;
+diff --git a/src/routes/chats.$id.tsx b/src/routes/chats.$id.tsx
+index 67aff3f..d23e7b0 100644
+--- a/src/routes/chats.$id.tsx
++++ b/src/routes/chats.$id.tsx
+@@ -361,7 +361,7 @@ function Thread() {
+ 
+       {isPaused && !safetyQ.data?.blocked ? (
+         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="paused-banner">
+-          This chat is paused because Find friends is off. Turn it on at the top of Home to reply. Personal Chats are always free.
++          This chat is paused because Explore Mode is off. Turn it on at the top of Home to reply. Personal Chats are always free.
+         </p>
+       ) : q.data?.away && !isBlocked ? (
+         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="away-banner">
+diff --git a/src/routes/chats.index.tsx b/src/routes/chats.index.tsx
+index f6584f5..46d23ee 100644
+--- a/src/routes/chats.index.tsx
++++ b/src/routes/chats.index.tsx
+@@ -101,9 +101,9 @@ type HomeRow = {
+ };
+ 
+ /**
+- * Task 110: WhatsApp-style home. Title bar (RadiusMeet, Find friends switch, ⋮ menu with Admin /
++ * Task 110: WhatsApp-style home. Title bar (RadiusMeet, Explore Mode switch, ⋮ menu with Admin /
+  * Sign out), Search, chips, one chat list newest first, round "+" = Add a contact sheet.
+- * The Personal Chats | Explore tabs only exist while Find friends is ON.
++ * The Personal Chats | Explore tabs only exist while Explore Mode is ON.
+  */
+ function Inbox() {
+   const qc = useQueryClient();
+@@ -141,7 +141,7 @@ function Inbox() {
+   };
+   const strangerRows = (q.data?.conversations ?? []).filter((c) => !c.contact);
+   // Task 108b: number bubbles on the home tabs. Explore: stranger messages + silenced
+-  // calls (none while Find friends is OFF). Contacts: unread contact activity. Hidden on the open tab.
++  // calls (none while Explore Mode is OFF). Contacts: unread contact activity. Hidden on the open tab.
+   const badges: Record<HomeTab, number> = {
+     contacts: q.data?.contact_unread ?? 0,
+     find: discoverable ? (q.data?.stranger_unread ?? 0) + silencedCalls : 0,
+@@ -182,17 +182,20 @@ function Inbox() {
+             type="button"
+             role="switch"
+             aria-checked={discoverable}
+-            aria-label="Find friends"
+-            title="New people nearby"
++            aria-label="Explore Mode"
++            aria-describedby="explore-mode-help"
+             data-testid="discoverable-button"
+             onClick={() => (discoverable ? setLeave(true) : setFlow(true))}
+-            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+-              discoverable ? "border-primary bg-primary/15 text-primary" : "border-border bg-surface text-muted"
+-            }`}
++            className="flex min-h-11 items-center gap-2 px-1 text-xs font-semibold text-fg"
+           >
+-            <span className={`size-2 rounded-full ${discoverable ? "bg-primary" : "bg-muted"}`} aria-hidden />
+-            Find friends {discoverable ? "ON" : "OFF"}
++            Explore Mode
++            <span aria-hidden="true" className={`flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${discoverable ? "bg-primary" : "bg-muted"}`}>
++              <span className={`size-5 rounded-full bg-white shadow-sm motion-safe:transition-transform ${discoverable ? "translate-x-4" : "translate-x-0"}`} />
++            </span>
+           </button>
++          <span id="explore-mode-help" className="sr-only">
++            Turning off Explore Mode hides Explore and makes you appear offline to people there. Personal Chats stay available.
++          </span>
+           <div className="relative">
+             <button
+               type="button"
+@@ -222,11 +225,11 @@ function Inbox() {
+                 </button>
+                 {discoverable ? (
+                   <button type="button" role="menuitem" data-testid="menu-leave-meet" className={item} onClick={() => { setMenu(false); setLeave(true); }}>
+-                    Turn off Find friends
++                    Turn off Explore Mode
+                   </button>
+                 ) : (
+                   <button type="button" role="menuitem" data-testid="menu-enter-meet" className={item} onClick={() => { setMenu(false); setFlow(true); }}>
+-                    Turn on Find friends
++                    Turn on Explore Mode
+                   </button>
+                 )}
+                 {isAdmin ? (
+diff --git a/src/routes/setup.tsx b/src/routes/setup.tsx
+index 788c73e..5f8a10d 100644
+--- a/src/routes/setup.tsx
++++ b/src/routes/setup.tsx
+@@ -54,7 +54,7 @@ function Setup() {
+   // Task 108: new accounts are Discoverable by default; editing an existing profile hides the switch.
+   const [isNewAccount] = useState(() => !getProfile());
+   const [findNew, setFindNew] = useState(true);
+-  // vc19: Find friends ON at the end of setup -> the 18+ / rules step before saving.
++  // vc19: Explore Mode ON at the end of setup -> the 18+ / rules step before saving.
+   const [rulesStep, setRulesStep] = useState(false);
+ 
+   const save = useMutation({
+@@ -190,7 +190,7 @@ function Setup() {
+       <details className="mt-1 text-xs text-muted">
+         <summary className="cursor-pointer">Why?</summary>
+         Finish setup to use the app, or Sign out to return to login. Admin access needs a completed profile with an
+-        admin email. A clear main photo of your face plus extras. Turning on Find friends gives a one-time welcome
++        admin email. A clear main photo of your face plus extras. Turning on Explore Mode gives a one-time welcome
+         token bonus; women can also earn tokens from chats and video.
+       </details>
+       <form
+@@ -494,7 +494,10 @@ function Setup() {
+ 
+         {isNewAccount ? (
+           <label className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
+-            <span>Find friends: let new people nearby find you?</span>
++            <span>
++              <strong className="block">Explore Mode</strong>
++              <span className="text-xs text-muted">Show the Explore tab and let people nearby find your profile. You can turn this off on Home.</span>
++            </span>
+             <input type="checkbox" role="switch" data-testid="setup-find-new" checked={findNew} onChange={(e) => setFindNew(e.target.checked)} className="size-5" />
+           </label>
+         ) : null}
+diff --git a/work_done.md b/work_done.md
+index 6be8fb6..aa4b303 100644
+--- a/work_done.md
++++ b/work_done.md
+@@ -145,13 +145,13 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
+ - [x] Find-me-by-number/email ON by default (task 113, approved 2026-12-10)
+ - [ ] Contact details masked as *** in stranger chats (task 114, approved 2026-12-10)
+ - [ ] Bad words masked with warning in all chats (task 115, approved 2026-12-10)
+-- [x] Chats tab = contacts only, Wallet tab hidden when empty, 30 welcome tokens on first Find friends ON (vc20)
++- [x] Chats tab = contacts only, Wallet tab hidden when empty, 30 welcome tokens on first Explore Mode ON (vc20)
+ - [x] 10 free messages a day with unknown people, then tokens; contacts free; games never charged (vc20)
+ - [x] Light mode default + Dark mode switch (vc20)
+ 
+ ## Personal welcome and Android notifications (vc21, 17-18 December 2026)
+ 
+-- [x] Added a personal welcome card to Home (Contacts). Eligible members can choose **Add friend & message** to open a free chat with Indrjeet or **No thanks** to dismiss it. No message is sent automatically. Find friends can stay off.
++- [x] Added a personal welcome card to Home (Contacts). Eligible members can choose **Add friend & message** to open a free chat with Indrjeet or **No thanks** to dismiss it. No message is sent automatically. Explore Mode can stay off.
+ - [x] Added owner controls under **You > Personal welcome** to link the signed-in profile, show or hide the invitation and choose its audience. Support messages stay in Admin.
+ - [x] Added alerts for friend requests, accepted requests (including welcome connections) and messages from contacts. Unread counts remain visible when alerts are off.
+ - [x] Added **You > Friends and messages** on Android with **Always, even when closed**, **Only while the app is open** (default) and **Off**. Always requests permission and retries device registration if needed. Background alerts omit names and message text.
+@@ -171,4 +171,5 @@ See [implementation and test notes](chatgpt_changes.md).
+ ## Personal Chats and Explore (22 December 2026)
+ 
+ - [x] Added **Move to free chat** to the admin's personal profile. When someone starts a paid conversation, only the admin in that conversation can move it to Personal Chats for both people. Messages, gifts and audio and video calls become free for that pair. History stays intact, no announcement is sent and private contact details stay private. The updated Firestore rules still need publishing.
+-- [x] Renamed the Home tabs to **Personal Chats** and **Explore**. Updated the welcome, Find friends instructions, settings and privacy pages. Personal Chats stays available when Find friends is off.
++- [x] Renamed the Home tabs to **Personal Chats** and **Explore**. Updated the welcome, Explore Mode instructions, settings and privacy pages. Personal Chats stays available when Explore Mode is off.
++- [x] Renamed **Find friends** (previously **Discoverable**) to **Explore Mode**. The Home switch shows or hides Explore. Turning it off makes you appear offline to people in Explore and leaves Personal Chats available.
+-- 
+2.53.0.windows.2
+

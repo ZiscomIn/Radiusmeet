@@ -99,7 +99,7 @@ export type LocalProfile = {
   findableChosen?: boolean;
   /** Task 66: the "Enter Meet new people" intro was finished once (not repeated on return). */
   meetIntroDone?: boolean;
-  /** vc19: confirmed "I'm 18 or older" + "I'll be kind and respectful" (setup or Find friends flow). */
+  /** vc19: confirmed "I'm 18 or older" + "I'll be kind and respectful" (setup or Explore Mode flow). */
   rulesAccepted?: boolean;
   /** Task 66 step 2: strangers may see my About line (missing = yes; contacts always see it). */
   aboutPublic?: boolean;
@@ -333,6 +333,7 @@ export type SupportMessage = {
 };
 
 export type LocalConversation = {
+  freeChat?: boolean;
   id: string;
   peerId: string;
   peerKind: "sample" | "user";
@@ -1094,7 +1095,7 @@ export function spendCredits(
   // Task 50: never spend credits on a demo profile (the API refuses these first; this is the backstop).
   if (meta?.conversationId && isDemoConv(s, meta.conversationId)) return { ok: false, reason: "paywall", wallet: { ...w } };
   // Task 58: contact chats are always free (the API skips charges; this is the backstop).
-  if (meta?.conversationId && isContactConv(s, meta.conversationId)) return { ok: true, wallet: { ...w } };
+  if (meta?.conversationId && isFreeConv(s, meta.conversationId)) return { ok: true, wallet: { ...w } };
   const paid = debit(w, amount);
   s.wallets[id] = w;
   if (meta?.conversationId && meta.kind) recordSpend(s, id, meta.conversationId, meta.kind, amount, paid);
@@ -1139,7 +1140,7 @@ export function countMySendsToday(kind: MessageKind = "text", now = new Date()):
   const me = s.sessionUserId;
   if (!me) return 0;
   // Demo chats are free and don't use up the daily free messages (task 50).
-  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isContactConv(s, c.id)).map((c) => c.id));
+  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isFreeConv(s, c.id)).map((c) => c.id));
   return s.messages.filter(
     // Game invite lines never count (games never touch free messages or tokens).
     (m) => mine.has(m.conversationId) && m.sender === "me" && (m.kind ?? "text") === kind && m.payload !== GAME_INVITE_PAYLOAD && sameLocalDay(m.createdAt, now),
@@ -1157,12 +1158,12 @@ export function freeMessagesPerDay(): number {
  * Free sends left TODAY, across all chats (9999 = unlimited). The argument is ignored
  * (kept so older callers still work): the free count is daily, not per chat.
  */
-export function freeSendsLeft(_conversationId?: string): number {
+export function freeSendsLeft(conversationId?: string): number {
   // Task 107: the daily free messages apply always (low early prices), plan or not.
   const s = read();
   const id = s.sessionUserId;
   if (!id) return 0;
-  if (s.profiles[id]?.isAdmin) return 9999;
+  if (s.profiles[id]?.isAdmin || (conversationId && isFreeConv(s, conversationId))) return 9999;
   return Math.max(0, freeMessagesPerDay() - countMySendsToday("text"));
 }
 
@@ -1175,7 +1176,7 @@ export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
   const w = ensureWallet(s, id);
   if (w.hasPlan || s.profiles[id]?.isAdmin) return true;
   if (isDemoConv(s, conversationId)) return true;
-  if (isContactConv(s, conversationId)) return true;
+  if (isFreeConv(s, conversationId)) return true;
   if (womanReplyIsFree(s, id, conversationId)) return true;
   return countPeerTexts(conversationId) < ECONOMY.freeReadsPerChat;
 }
@@ -1196,7 +1197,7 @@ export function spendForSendText(conversationId: string, opts?: { defer?: boolea
   // Task 50: texting a demo profile is always free and doesn't count.
   if (isDemoConv(s, conversationId)) return { ok: true, freeLeft: freeSendsLeft() };
   // Task 58: contact chats are free, always, and don't use up the daily free messages.
-  if (isContactConv(s, conversationId)) return { ok: true, freeLeft: 9999 };
+  if (isFreeConv(s, conversationId)) return { ok: true, freeLeft: 9999 };
   // Task 22: a woman never pays to reply to a man who is chatting with her.
   if (womanReplyIsFree(s, id, conversationId)) return { ok: true, freeLeft: 9999 };
 
@@ -1274,7 +1275,7 @@ export function canOpenNewChat():
   if (!id) return { ok: false, reason: "chat_limit" };
   const w = ensureWallet(s, id);
   if (w.hasPlan || s.profiles[id]?.isAdmin) return { ok: true };
-  if (s.conversations.filter((c) => c.ownerId === id && c.peerKind !== "sample" && !isContactConv(s, c.id)).length >= ECONOMY.freeChatsOnSignup) {
+  if (s.conversations.filter((c) => c.ownerId === id && c.peerKind !== "sample" && !isFreeConv(s, c.id)).length >= ECONOMY.freeChatsOnSignup) {
     return { ok: false, reason: "chat_limit" };
   }
   return { ok: true };
@@ -1721,7 +1722,7 @@ export function appendMessage(
 /** Firestore conversation summary -> local inbox row (BUG-017). Creates the local chat if needed (no chat limit: the peer started it). */
 export function applyRemoteConversation(
   peerId: string,
-  info: { lastBody: string; lastAt: string; unread: number },
+  info: { lastBody: string; lastAt: string; unread: number; freeChat?: boolean },
 ): string | null {
   const s = read();
   const me = s.sessionUserId;
@@ -1734,6 +1735,14 @@ export function applyRemoteConversation(
   if (info.lastAt >= conv.lastAt || !conv.lastBody) {
     conv.lastBody = info.lastBody;
     conv.lastAt = info.lastAt;
+  }
+  if (info.freeChat && !conv.freeChat) {
+    conv.freeChat = true;
+    for (const m of s.messages) {
+      if (m.conversationId !== conv.id) continue;
+      m.locked = false;
+      delete m.chargePending;
+    }
   }
   conv.unread = info.unread;
   write(s);
@@ -1764,7 +1773,7 @@ export function mergeRemoteMessages(
     const me = s.sessionUserId!;
     const paid = ensureWallet(s, me).hasPlan || Boolean(s.profiles[me]?.isAdmin);
     const locked =
-      !isContactConv(s, conversationId) && !r.mine && r.kind === "text" && r.payload !== GAME_INVITE_PAYLOAD && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
+      !isFreeConv(s, conversationId) && !r.mine && r.kind === "text" && r.payload !== GAME_INVITE_PAYLOAD && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
     s.messages.push({
       id: s.messageSeq++,
       conversationId,
@@ -1805,7 +1814,7 @@ export function unlockMessage(messageId: number):
   if (!msg) return { ok: false, reason: "not_found" };
   if (!msg.locked) return { ok: true };
   // Task 50: nothing in a demo chat is ever paid for.
-  if (isDemoConv(s, msg.conversationId) || isContactConv(s, msg.conversationId)) {
+  if (isDemoConv(s, msg.conversationId) || isFreeConv(s, msg.conversationId)) {
     msg.locked = false;
     write(s);
     return { ok: true };
@@ -2024,7 +2033,7 @@ export function setLedgerListener(fn: LedgerListener | null) {
 function recordSpend(s: Store, spenderId: string, conversationId: string, kind: SpendKind, tokens: number, paid = tokens) {
   const conv = s.conversations.find((c) => c.id === conversationId);
   // Task 58: nothing is ever spent or earned in a contact chat.
-  if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin || isContactConv(s, conversationId)) return;
+  if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin || isFreeConv(s, conversationId)) return;
   const receiver = conv.peerKind === "user" ? s.profiles[conv.peerId] : undefined;
   const spender = s.profiles[spenderId];
   const earns =
@@ -2444,13 +2453,13 @@ export function recordFounding(n: number | null, city: string, source: "device" 
   if (!s.founding) s.founding = {};
   const prev = s.founding[id];
   if (prev) return { granted: false, n: prev.n };
-  // Task 110d: the place and badge now; the credits wait for Find friends ON (grantFoundingCredits).
+  // Task 110d: the place and badge now; the credits wait for Explore Mode ON (grantFoundingCredits).
   s.founding[id] = { n, city, welcomeSeen: n == null, source, creditsDue: n != null && grantCredits };
   write(s);
   return { granted: false, n };
 }
 
-/** Task 110d: founding credits once per account, the first time Find friends is ON. */
+/** Task 110d: founding credits once per account, the first time Explore Mode is ON. */
 export function grantFoundingCredits(): boolean {
   const s = read();
   const id = s.sessionUserId;
@@ -2496,6 +2505,16 @@ function linkOf(s: Store, owner: string, peer: string): ContactLink | null {
 function acceptedLink(s: Store, owner: string, peer: string): ContactLink | null {
   const l = linkOf(s, owner, peer);
   return l && l.status === "accepted" ? l : null;
+}
+
+// Billing only. This never grants contact privileges or profile access.
+function isFreeConv(s: Store, conversationId: string): boolean {
+  return isContactConv(s, conversationId) || s.conversations.some(c =>
+    c.id === conversationId && c.ownerId === s.sessionUserId && c.peerKind === "user" && c.freeChat);
+}
+
+export function isFreeConversation(conversationId: string): boolean {
+  return isFreeConv(read(), conversationId);
 }
 
 function isContactConv(s: Store, conversationId: string): boolean {

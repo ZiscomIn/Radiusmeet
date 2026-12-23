@@ -342,6 +342,28 @@ const suites = {
 
   // Task 16: free messages reset daily (women 50 / men 10, all chats together) with the paywall ON;
   // unlimited with it OFF. Gifts (task 106): free with the paywall OFF, everyone pays with it ON.
+  async freechat(page) {
+    await freshUser(page, { email: "freechat@t.io", gender: "man" });
+    const result = await inApp(page, async ({ api, store }) => {
+      const row = { lastBody: "hello", lastAt: new Date().toISOString(), unread: 1 };
+      const id = store.applyRemoteConversation("peer-one", row);
+      const other = store.applyRemoteConversation("peer-two", row);
+      store.applyRemoteConversation("peer-one", { ...row, freeChat: true });
+      const before = store.getWallet().credits;
+      const left = store.freeSendsLeft();
+      for (let i = 0; i < 25; i++) {
+        if (!(await api.sendMessage({ data: { conversationId: id, body: "hello " + i } })).ok) throw Error("send failed");
+      }
+      const inbox = (await api.listInbox()).conversations;
+      return {
+        free: inbox.find(c => c.id === id).contact,
+        other: inbox.find(c => c.id === other).contact,
+        private: !store.isContactConversation(id),
+        unchanged: before === store.getWallet().credits && left === store.freeSendsLeft(),
+      };
+    });
+    assert(result.free && !result.other && result.private && result.unchanged, JSON.stringify(result));
+  },
   async dailyfree(page) {
     const run = async (email, gender) => {
       await freshUser(page, { email, gender });
@@ -3689,7 +3711,8 @@ const suites = {
     // UI: B's Contacts tab lists A; the chat shows it's a free contact chat; searching shows a message.
     await inApp(page, async ({ store }) => store.localSignIn("conB@t.io", "test1234"));
     await page.goto(`${BASE}/chats`);
-    assert((await page.getByTestId("chats-tab-contacts").innerText()).trim() === "Chats", "first Home tab is called Chats");
+    assert((await page.getByTestId("chats-tab-contacts").innerText()).trim() === "Personal Chats", "first Home tab is called Personal Chats");
+    assert((await page.getByTestId("chats-tab-find").innerText()).trim().startsWith("Explore"), "second Home tab is called Explore");
     await page.getByTestId("chats-tab-contacts").click();
     await page.getByTestId("contact-row").first().waitFor({ timeout: 15000 });
     // Task 108b: unread contact activity shows as a number on the Contacts tab (hidden while that tab is open).
@@ -3701,9 +3724,11 @@ const suites = {
     await page.reload();
     await page.getByTestId("chats-tab-find").click();
     await page.getByTestId("tab-badge-contacts").waitFor({ timeout: 10000 });
+    assert(await page.getByTestId("home-fab").count() === 0, "Explore hides the add-contact button");
     assert((await page.getByTestId("tab-badge-contacts").innerText()).trim() === "3", "task 108b: Contacts tab badge counts contact activity");
-    assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: contact activity doesn't badge Find new people");
+    assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: contact activity doesn't badge Explore");
     await page.getByTestId("chats-tab-contacts").click();
+    assert(await page.getByTestId("home-fab").isVisible(), "Personal Chats shows the add-contact button");
     assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: badge clears on the open tab");
     // Task 110: WhatsApp-style home: RadiusMeet title, Search, chips, one list, Admin/Sign out in the menu.
     assert((await page.getByTestId("home-title").innerText()).trim() === "RadiusMeet", "task 110: RadiusMeet title on the home");
@@ -3815,7 +3840,7 @@ const suites = {
     await page.getByTestId("bottom-tabs").waitFor();
     assert(!/Find\n|Find$/m.test(await page.getByTestId("bottom-tabs").innerText()), "no Find tab while Discoverable is off");
     // Task 110c: no Wallet tab while OFF with no tokens / earnings; /wallet still opens.
-    // Task 110d: no welcome bonus while Find friends is OFF, so a fresh free-only user is empty.
+    // Task 110d: no welcome bonus while Explore Mode is OFF, so a fresh free-only user is empty.
     const w110c = await inApp(page, async ({ api }) => (await api.getMe()).wallet);
     assert(w110c.credits === 0 && w110c.earnings <= 0 && (w110c.eligible_earnings ?? 0) <= 0, `task 110d: fresh OFF user has 0 tokens (${JSON.stringify(w110c)})`);
     assert(await page.getByTestId("bottom-tab-wallet").count() === 0, "task 110c: no Wallet tab while OFF and empty");
@@ -3825,7 +3850,7 @@ const suites = {
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("contacts-tab").waitFor({ timeout: 15000 });
     assert(await page.getByTestId("discoverable-button").getAttribute("aria-checked") === "false", "Discoverable button shows OFF");
-    assert(/Find friends OFF/.test(await page.getByTestId("discoverable-button").innerText()), "task 108c: button reads Find friends OFF");
+    assert(await page.getByRole("switch", { name: "Explore Mode", checked: false }).isVisible(), "Home shows the Explore Mode switch");
     assert(!/Discoverable/.test(await page.locator("body").innerText()), "task 108c: no Discoverable wording on the home");
     const body = await page.locator("body").innerText();
     assert(!/stranger/i.test(body), "no \"strangers\" wording");
@@ -3836,7 +3861,7 @@ const suites = {
     // One gentle invite card after 3 days of use (only while OFF), dismissed = never again.
     await page.goto(`${BASE}/chats`);
     await page.getByTestId("contacts-tab").waitFor();
-    assert(await page.getByTestId("chats-tab-contacts").count() === 0, "task 110: no tabs while Find friends is OFF");
+    assert(await page.getByTestId("chats-tab-contacts").count() === 0, "task 110: no tabs while Explore Mode is OFF");
     assert(await page.getByTestId("home-chip-nearby").count() === 0 && await page.getByTestId("home-chip-contacts").count() === 0, "task 110b: no Contacts / Nearby chips");
     await page.waitForTimeout(500);
     assert(await page.getByTestId("meet-invite").count() === 0, "no invite card before 3 days");
@@ -3848,10 +3873,10 @@ const suites = {
     await page.getByTestId("contacts-tab").waitFor();
     await page.waitForTimeout(800);
     assert(await page.getByTestId("meet-invite").count() === 0, "invite card is not repeated after dismiss");
-    // vc19: heading "Home"; the Find new people tab is hidden while Find friends is OFF.
+    // vc19: heading "Home"; the Explore tab is hidden while Explore Mode is OFF.
     assert((await page.locator("h1").first().innerText()).trim() === "RadiusMeet", "task 110: home title is RadiusMeet");
-    assert(await page.getByTestId("chats-tab-find").count() === 0, "no Find new people tab while Find friends is off");
-    assert(await page.getByTestId("tab-badge-find").count() === 0, "no Find new people badge while Find friends is off");
+    assert(await page.getByTestId("chats-tab-find").count() === 0, "no Explore tab while Explore Mode is off");
+    assert(await page.getByTestId("tab-badge-find").count() === 0, "no Explore badge while Explore Mode is off");
     await page.getByTestId("discoverable-button").click();
     await page.getByTestId("meet-flow").waitFor();
     await page.getByTestId("meet-next").click();
@@ -3888,7 +3913,7 @@ const suites = {
     await page.screenshot({ path: path.join(OUT, "meet-flow-safety.png") });
     await page.getByTestId("meet-turn-on").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "true", null, { timeout: 15000 });
-    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "turning on opens Find new people");
+    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "turning on opens Explore");
     assert(!/Find/.test(await page.getByTestId("bottom-tabs").innerText()), "still no bottom Find tab when Discoverable is ON");
     await page.getByTestId("bottom-tab-wallet").waitFor({ timeout: 10000 }); // task 110c: Wallet back when ON
     // Task 110d: +30 (and the 20 founding tokens for a founding member) once on the first turn-on; OFF then ON again gives no second bonus.
@@ -3972,7 +3997,7 @@ const suites = {
     await page.getByTestId("chats-tab-contacts").click();
     await page.getByTestId("tab-badge-find").waitFor({ timeout: 10000 });
     assert(await page.getByTestId("home-row").count() === 0, "task 110b: chats with new people stay out of the Chats tab");
-    assert((await page.getByTestId("tab-badge-find").innerText()).trim() === "2", "task 108b: Find new people tab badge counts stranger messages");
+    assert((await page.getByTestId("tab-badge-find").innerText()).trim() === "2", "task 108b: Explore tab badge counts stranger messages");
     assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: stranger messages don't badge the Contacts tab");
     const quiet = await page.evaluate(async () => {
       const w = await import("/src/lib/stranger-world.ts");
@@ -3988,15 +4013,15 @@ const suites = {
     });
     assert(!quiet.home && quiet.loudFind && !quiet.loudOff && !quiet.badgeFind, `stranger alert rules: ${JSON.stringify(quiet)}`);
     await page.getByTestId("tab-badge-find").click();
-    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "tapping the badge opens Find new people");
+    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "tapping the badge opens Explore");
     assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: badge clears on the open tab");
     await page.getByTestId("chats-tab-contacts").click();
     // Turning Discoverable OFF from the button hides the badge.
     await page.getByTestId("discoverable-button").click();
     await page.getByTestId("meet-leave-confirm").click();
     await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "false", null, { timeout: 15000 });
-    assert(await page.getByTestId("tab-badge-find").count() === 0, "OFF hides the Find new people badge");
-    assert(await page.getByTestId("chats-tab-find").count() === 0, "vc19: OFF hides the Find new people tab");
+    assert(await page.getByTestId("tab-badge-find").count() === 0, "OFF hides the Explore badge");
+    assert(await page.getByTestId("chats-tab-find").count() === 0, "vc19: OFF hides the Explore tab");
 
     // Tokens to someone who is away are charged only once they can read it (back ON).
     const pay = await inApp(page, async ({ api, store, arg }) => {

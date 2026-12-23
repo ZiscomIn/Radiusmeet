@@ -16,7 +16,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const me = useQuery({ queryKey: ["me"], queryFn: () => getMe() });
   const isAdmin = Boolean(me.data?.profile?.is_admin);
   // Task 108 (user 2026-12-08): no bottom "Find" tab; Find new people lives inside Home.
-  // Task 110c: no Wallet tab while Find friends is OFF and there are no tokens or earnings.
+  // Task 110c: no Wallet tab while Explore Mode is OFF and there are no tokens or earnings.
   // The /wallet route still works (paywall links).
   const w = me.data?.wallet;
   const hideWallet =

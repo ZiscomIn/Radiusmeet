@@ -1,3 +1,4 @@
+import { incomingChatStart, makeChatFree } from "@/lib/chat-remote";
 import { ageRange } from "@/lib/public-card";
 import { playFeedback } from "@/lib/sounds";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
@@ -54,6 +55,16 @@ function Thread() {
   const q = useQuery({
     queryKey: ["chat", id],
     queryFn: () => getChat({ data: { conversationId: id } }),
+  });
+  const eligible = useQuery({
+    queryKey: ["incoming-chat", id, q.data?.peerId, Boolean(q.data?.messages.length)],
+    enabled: !!q.data?.wallet.can_make_free && !!q.data.messages.length,
+    queryFn: async () => !!(await incomingChatStart(q.data!.peerId)),
+    retry: false,
+  });
+  const move = useMutation({
+    mutationFn: makeChatFree,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["chat", id] }),
   });
   const safetyQ = useQuery({
     queryKey: ["safety", id],
@@ -335,9 +346,22 @@ function Thread() {
         )}
       </div>
 
+      {data.wallet.can_make_free && eligible.data && !safetyQ.data?.blocked ? (
+        <div className="mt-2 text-center">
+          <button type="button" disabled={move.isPending} data-testid="move-free-chat"
+            className="min-h-11 rounded-full border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
+            onClick={() => {
+              if (window.confirm("Move this conversation to Personal Chats for both of you? Messages, gifts and calls will be free permanently. No message or notification will be sent.")) move.mutate(data.peerId);
+            }}>
+            {move.isPending ? "Moving..." : "Move to free chat"}
+          </button>
+          {move.isError && <p role="alert" className="text-xs text-muted">Could not move this chat. Try again.</p>}
+        </div>
+      ) : null}
+
       {isPaused && !safetyQ.data?.blocked ? (
         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="paused-banner">
-          This chat is paused because Find friends is off. Turn it on (top right of Chats) to reply. Contacts can always chat for free.
+          This chat is paused because Explore Mode is off. Turn it on at the top of Home to reply. Personal Chats are always free.
         </p>
       ) : q.data?.away && !isBlocked ? (
         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="away-banner">
@@ -650,7 +674,7 @@ function Thread() {
         <p data-testid="contact-chat-note" className="pb-2 text-[10px] text-muted">
           Contact chat: messages, gifts and calls are always free.
         </p>
-      ) : data.wallet.demo ? (
+      ) : data.wallet.free_chat ? null : data.wallet.demo ? (
         <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
           Demo profile: chatting and 3D gifts are free. Calls are only for real members.
         </p>

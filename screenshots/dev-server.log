@@ -1,0 +1,132 @@
+
+> dev
+> node scripts/with-app-env.mjs vite dev --host 0.0.0.0 --port 8080
+
+(node:20172) [DEP0190] DeprecationWarning: Passing args to a child process with shell option true can lead to security vulnerabilities, as the arguments are not escaped, only concatenated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+
+  VITE v8.2.2  ready in 41866 ms
+
+  ➜  Local:   http://localhost:8080/
+  ➜  Network: http://192.168.37.24:8080/  WiFi
+20:59:15 [vite] (ssr) connected.
+21:01:30 [vite] (client) [console.warn] [2026-12-22T15:31:30.621Z]  @firebase/firestore: Firestore (11.10.0): WebChannelConnection RPC 'Listen' stream 0x15925983 transport errored. Name: undefined Message: undefined
+21:01:30 [vite] (client) [console.error] [2026-12-22T15:31:30.625Z]  @firebase/firestore: Firestore (11.10.0): Could not reach Cloud Firestore backend. Connection failed 1 times. Most recent error: FirebaseError: [code=unavailable]: The operation could not be completed
+This typically indicates that your device does not have a healthy Internet connection at the moment. The client will operate in offline mode until it is able to successfully connect to the backend.
+21:01:33 [vite] (client) hmr update /src/styles.css?direct
+21:02:15 [vite] (client) hmr update /src/styles.css?direct
+21:02:24 [vite] (client) hmr update /src/styles.css?direct
+21:03:42 [vite] (client) hmr update /src/styles.css?direct, /src/routes/chats.$id.tsx, /src/routes/chats.$id.tsx?tsr-split=component
+21:03:42 [vite] (ssr) page reload src/routes/chats.$id.tsx
+21:03:42 [vite] (ssr) program reload
+Capacitor plugin "RadiusAlerts" already registered. Cannot register plugins twice.
+21:04:07 [vite] (client) hmr update /src/styles.css?direct
+21:06:02 [vite] (client) hmr update /src/styles.css?direct, /src/routes/call.$id.tsx
+21:06:02 [vite] (ssr) page reload src/routes/call.$id.tsx
+21:06:02 [vite] (ssr) program reload
+21:09:18 [vite] (client) hmr update /src/styles.css?direct
+Capacitor plugin "RadiusAlerts" already registered. Cannot register plugins twice.
+21:18:24 [vite] (client) hmr update /src/styles.css?direct
+21:18:24 [vite] (client) hmr update /src/styles.css?direct, /src/components/legal-page.tsx, /src/routes/login.tsx?tsr-split=component
+21:18:24 [vite] (client) hmr update /src/styles.css?direct
+21:18:24 [vite] (client) hmr update /src/styles.css?direct
+21:18:24 [vite] (client) hmr update /src/styles.css?direct, /src/routes/chats.index.tsx
+21:18:24 [vite] (ssr) page reload src/routes/chats.index.tsx
+21:18:24 [vite] (ssr) program reload
+21:18:24 [vite] (client) hmr update /src/styles.css?direct, /src/routes/chats.$id.tsx, /src/routes/chats.$id.tsx?tsr-split=component
+21:18:24 [vite] (ssr) page reload src/routes/chats.$id.tsx
+21:18:24 [vite] (client) hmr update /src/styles.css?direct, /src/routes/me.tsx
+21:18:24 [vite] (ssr) page reload src/routes/me.tsx
+Capacitor plugin "RadiusAlerts" already registered. Cannot register plugins twice.
+21:19:27 [vite] (client) [console.warn] [2026-12-22T15:49:27.397Z]  @firebase/firestore: Firestore (11.10.0): WebChannelConnection RPC 'Listen' stream 0x463e6fe0 transport errored. Name: undefined Message: undefined
+21:19:27 [vite] (client) [console.error] [2026-12-22T15:49:27.408Z]  @firebase/firestore: Firestore (11.10.0): Could not reach Cloud Firestore backend. Connection failed 1 times. Most recent error: FirebaseError: [code=unavailable]: The operation could not be completed
+This typically indicates that your device does not have a healthy Internet connection at the moment. The client will operate in offline mode until it is able to successfully connect to the backend.
+21:19:45 [vite] (client) hmr update /src/styles.css?direct
+21:19:47 [vite] (client) page reload hosting/terms/index.html
+21:19:47 [vite] (client) page reload hosting/privacy/index.html
+21:19:47 [vite] (client) page reload hosting/fair-use/index.html
+21:19:47 [vite] (client) page reload hosting/delete-account/index.html
+21:19:47 [vite] (client) page reload hosting/privacy/wordpress.html
+21:19:47 [vite] (client) page reload hosting/delete-account/wordpress.html
+21:20:20 [vite] (client) [console.warn] [2026-12-22T15:50:20.460Z]  @firebase/firestore: Firestore (11.10.0): WebChannelConnection RPC 'Listen' stream 0x7bac9327 transport errored. Name: undefined Message: undefined
+21:20:20 [vite] (client) [console.error] [2026-12-22T15:50:20.473Z]  @firebase/firestore: Firestore (11.10.0): Could not reach Cloud Firestore backend. Connection failed 1 times. Most recent error: FirebaseError: [code=unavailable]: The operation could not be completed
+This typically indicates that your device does not have a healthy Internet connection at the moment. The client will operate in offline mode until it is able to successfully connect to the backend.
+21:20:30 [vite] (client) hmr update /src/styles.css?direct
+21:22:25 [vite] (client) hmr update /src/styles.css?direct
+21:22:49 [vite] (client) hmr update /src/styles.css?direct, /src/routes/chats.index.tsx, /src/routes/chats.index.tsx?tsr-split=component
+21:22:49 [vite] (ssr) page reload src/routes/chats.index.tsx
+21:22:49 [vite] (ssr) program reload
+21:22:49 [vite] (client) hmr update /src/styles.css?direct
+Capacitor plugin "RadiusAlerts" already registered. Cannot register plugins twice.
+21:23:13 [vite] (client) [console.warn] [2026-12-22T15:53:13.496Z]  @firebase/firestore: Firestore (11.10.0): WebChannelConnection RPC 'Listen' stream 0x7e0aacb7 transport errored. Name: undefined Message: undefined
+21:23:13 [vite] (client) [console.error] [2026-12-22T15:53:13.505Z]  @firebase/firestore: Firestore (11.10.0): Could not reach Cloud Firestore backend. Connection failed 1 times. Most recent error: FirebaseError: [code=unavailable]: The operation could not be completed
+This typically indicates that your device does not have a healthy Internet connection at the moment. The client will operate in offline mode until it is able to successfully connect to the backend.
+21:23:28 [vite] (client) hmr update /src/styles.css?direct
+21:23:31 [vite] (client) hmr update /src/styles.css?direct, /src/routes/chats.index.tsx, /src/routes/chats.index.tsx?tsr-split=component
+21:23:31 [vite] (ssr) page reload src/routes/chats.index.tsx
+21:23:31 [vite] (ssr) program reload
+Capacitor plugin "RadiusAlerts" already registered. Cannot register plugins twice.
+21:24:22 [vite] (client) [console.warn] [2026-12-22T15:54:22.621Z]  @firebase/firestore: Firestore (11.10.0): WebChannelConnection RPC 'Listen' stream 0x6877ddd5 transport errored. Name: undefined Message: undefined
+21:24:22 [vite] (client) [console.error] [2026-12-22T15:54:22.630Z]  @firebase/firestore: Firestore (11.10.0): Could not reach Cloud Firestore backend. Connection failed 1 times. Most recent error: FirebaseError: [code=unavailable]: The operation could not be completed
+This typically indicates that your device does not have a healthy Internet connection at the moment. The client will operate in offline mode until it is able to successfully connect to the backend.
+21:24:37 [vite] (client) hmr update /src/styles.css?direct
+21:26:30 [vite] (client) hmr update /src/styles.css?direct
+21:30:04 [vite] (client) hmr update /src/styles.css?direct
+21:30:04 [vite] (client) hmr update /src/styles.css?direct
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/components/meet-new-people.tsx
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/components/legal-page.tsx, /src/routes/login.tsx?tsr-split=component, /src/routes/wallet.tsx?tsr-split=component, /src/routes/me.tsx?tsr-split=component, /src/components/delete-account.tsx
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/components/shell.tsx
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/routes/login.tsx?tsr-split=component, /src/routes/index.tsx?tsr-split=component, /src/routes/chats.$id.tsx?tsr-split=component, /src/components/safety-menu.tsx, /src/components/peer-profile-sheet.tsx, /src/components/app-gate.tsx, /src/components/shell.tsx, /src/components/chat-sync.tsx, /src/components/incoming-call.tsx, /src/routes/chats.index.tsx?tsr-split=component, /src/components/meet-new-people.tsx, /src/components/welcome.tsx and 4 more
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/components/alerts.tsx, /src/routes/login.tsx?tsr-split=component, /src/routes/index.tsx?tsr-split=component, /src/routes/chats.$id.tsx?tsr-split=component, /src/components/safety-menu.tsx, /src/components/peer-profile-sheet.tsx, /src/components/app-gate.tsx, /src/components/shell.tsx, /src/components/chat-sync.tsx, /src/components/incoming-call.tsx, /src/routes/chats.index.tsx?tsr-split=component, /src/components/meet-new-people.tsx, /src/components/welcome.tsx and 8 more
+21:30:05 [vite] (ssr) page reload src/lib/local-store.ts
+21:30:05 [vite] (ssr) program reload
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/routes/chats.$id.tsx, /src/routes/chats.$id.tsx?tsr-split=component
+21:30:05 [vite] (ssr) page reload src/routes/chats.$id.tsx
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/routes/chats.index.tsx, /src/routes/chats.index.tsx?tsr-split=component
+21:30:05 [vite] (ssr) page reload src/routes/chats.index.tsx
+21:30:05 [vite] (client) hmr update /src/styles.css?direct, /src/routes/setup.tsx
+21:30:05 [vite] (ssr) page reload src/routes/setup.tsx
+21:30:05 [vite] (client) page reload hosting/terms/index.html
+21:30:05 [vite] (client) page reload hosting/privacy/index.html
+21:30:05 [vite] (client) page reload hosting/fair-use/index.html
+21:30:05 [vite] (client) page reload hosting/privacy/wordpress.html
+21:30:05 [vite] (client) page reload hosting/delete-account/index.html
+21:30:06 [vite] (client) page reload hosting/delete-account/wordpress.html
+Capacitor plugin "RadiusAlerts" already registered. Cannot register plugins twice.
+21:30:58 [vite] (client) [console.warn] [2026-12-22T16:00:58.589Z]  @firebase/firestore: Firestore (11.10.0): WebChannelConnection RPC 'Listen' stream 0x7a3e60aa transport errored. Name: undefined Message: undefined
+21:30:58 [vite] (client) [console.error] [2026-12-22T16:00:58.598Z]  @firebase/firestore: Firestore (11.10.0): Could not reach Cloud Firestore backend. Connection failed 1 times. Most recent error: FirebaseError: [code=unavailable]: The operation could not be completed
+This typically indicates that your device does not have a healthy Internet connection at the moment. The client will operate in offline mode until it is able to successfully connect to the backend.
+21:31:10 [vite] (client) hmr update /src/styles.css?direct
+21:32:51 [vite] (client) hmr update /src/styles.css?direct
+21:35:30 [vite] (client) page reload android/build/reports/problems/problems-report.html
+21:35:30 [vite] (client) page reload android/build/reports/problems/problems-report.html
+21:36:37 [vite] (client) page reload android/build/reports/problems/problems-report.html
+21:37:26 [vite] (client) page reload android/build/reports/problems/problems-report.html
+21:41:03 [vite] (client) page reload android/app/src/main/assets/public/_shell.html
+21:41:04 [vite] (client) page reload android/app/src/main/assets/public/index.html
+21:42:37 [vite] (client) page reload android/build/reports/problems/problems-report.html
+21:43:43 [vite] (client) page reload android/app/build/intermediates/assets/release/mergeReleaseAssets/public/_shell.html
+21:43:43 [vite] (client) page reload android/app/build/intermediates/assets/release/mergeReleaseAssets/public/index.html
+node:internal/fs/watchers:321
+    const error = new UVException({
+                  ^
+
+Error: EBUSY: resource busy or locked, watch 'D:\chat app\RadiusMeet-app\android\app\build\intermediates\intermediary_bundle\release\packageReleaseBundle\intermediary-bundle.aab'
+    at FSWatcher.<computed> (node:internal/fs/watchers:321:19)
+    at Object.watch (node:fs:2548:36)
+    at createFsWatchInstance (file:///D:/chat%20app/RadiusMeet-app/node_modules/vite/dist/node/chunks/node.js:9429:16)
+    at setFsWatchListener (file:///D:/chat%20app/RadiusMeet-app/node_modules/vite/dist/node/chunks/node.js:9471:14)
+    at NodeFsHandler._watchWithNodeFs (file:///D:/chat%20app/RadiusMeet-app/node_modules/vite/dist/node/chunks/node.js:9586:20)
+    at NodeFsHandler._handleFile (file:///D:/chat%20app/RadiusMeet-app/node_modules/vite/dist/node/chunks/node.js:9630:24)
+    at NodeFsHandler._addToNodeFs (file:///D:/chat%20app/RadiusMeet-app/node_modules/vite/dist/node/chunks/node.js:9804:26)
+Emitted 'error' event on FSWatcher instance at:
+    at FSWatcher._handleError (file:///D:/chat%20app/RadiusMeet-app/node_modules/vite/dist/node/chunks/node.js:10606:146)
+    at NodeFsHandler._addToNodeFs (file:///D:/chat%20app/RadiusMeet-app/node_modules/vite/dist/node/chunks/node.js:9809:18) {
+  errno: -4082,
+  syscall: 'watch',
+  code: 'EBUSY',
+  path: 'D:\\chat app\\RadiusMeet-app\\android\\app\\build\\intermediates\\intermediary_bundle\\release\\packageReleaseBundle\\intermediary-bundle.aab',
+  filename: 'D:\\chat app\\RadiusMeet-app\\android\\app\\build\\intermediates\\intermediary_bundle\\release\\packageReleaseBundle\\intermediary-bundle.aab'
+}
+
+Node.js v24.18.0

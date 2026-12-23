@@ -292,10 +292,10 @@ function StrangerNotifyBox() {
   );
   return (
     <div className="mt-4 space-y-1 rounded-2xl border border-border p-3 text-sm" data-testid="stranger-notify">
-      <p className="text-xs text-muted">New people (Find new people)</p>
+      <p className="text-xs text-muted">Explore notifications</p>
       {opt("badge", "Badge only (no sound)")}
       {opt("loud", "Loud: sound and/or vibration (uses the switches above)")}
-      <p className="text-[11px] text-muted">On the Chats home, new people only ever show as a number on the Find friends button.</p>
+      <p className="text-[11px] text-muted">While you?re in Personal Chats, a number on Explore shows new activity.</p>
 
     </div>
   );
@@ -560,7 +560,7 @@ function Me() {
             <div className="mt-4 rounded-2xl border border-border p-4" data-testid="me-public-card">
               <p className="text-sm font-medium">About and public card</p>
               <p className="mt-1 text-xs text-muted">
-                Your contacts always see your About. New people in Find new people see only your public card.
+                Your contacts always see your About. People you meet in Explore see only your public card.
               </p>
               <PublicCardEditor />
             </div>

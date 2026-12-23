@@ -115,6 +115,7 @@ import {
   adminReviewPhoto,
   isDiscoverableProfile,
   isContactConversation,
+  isFreeConversation,
   isContactWith,
   listMyContactLinks,
   getContactLink,
@@ -771,12 +772,12 @@ export async function getMe() {
   // Task 105: an old public doc moves exact age / area / private About to the contact card.
   if (profile && getFirebaseCurrentUser()) void migrateMyPublicCard(profile).catch((e) => console.warn("public card migration failed", e));
   if (profile && !profile.banned && !profile.isAdmin) await checkFounding(profile);
-  // Task 110d: the welcome bonus comes with Find friends ON (not at sign-up).
+  // Task 110d: the welcome bonus comes with Explore Mode ON (not at sign-up).
   if (profile && !profile.banned && !profile.isAdmin && isDiscoverableProfile(profile)) {
     await checkWelcomeBonus();
     grantFoundingCredits();
   }
-  // Task 110d: daily tokens only with Find friends ON too (a free-only user keeps an empty wallet).
+  // Task 110d: daily tokens only with Explore Mode ON too (a free-only user keeps an empty wallet).
   const daily = profile && !profile.banned && isDiscoverableProfile(profile) && !isBackendConfigured() ? claimDailyReward() : null;
   if (daily?.granted) lastDailyReward = daily;
   const wallet = getWallet();
@@ -1642,10 +1643,10 @@ export async function listInbox() {
     discoverable,
     // Task 108: stranger activity for the badge on the Discoverable button (none while OFF).
     stranger_unread: discoverable
-      ? convs.reduce((n, c) => n + (!(c.peerKind === "user" && isContactConversation(c.id)) ? (c.unread ?? 0) : 0), 0)
+      ? convs.reduce((n, c) => n + (!(c.peerKind === "user" && isFreeConversation(c.id)) ? (c.unread ?? 0) : 0), 0)
       : 0,
     // Task 108b: unread contact activity (messages, gifts, calls, game moves) for the Contacts tab badge.
-    contact_unread: convs.reduce((n, c) => n + (c.peerKind === "user" && isContactConversation(c.id) ? (c.unread ?? 0) : 0), 0),
+    contact_unread: convs.reduce((n, c) => n + (c.peerKind === "user" && isFreeConversation(c.id) ? (c.unread ?? 0) : 0), 0),
     conversations: convs.map((c) => {
       let peerName = "Chat";
       let peerAge: number | null = null;
@@ -1665,7 +1666,7 @@ export async function listInbox() {
         peerAge = p?.age ?? null;
         peerOnline = presence.get(c.peerId)?.online ?? false;
       }
-      const contact = c.peerKind === "user" && isContactConversation(c.id);
+      const contact = c.peerKind === "user" && isFreeConversation(c.id);
       // Task 108: a stranger with Discoverable off looks offline.
       if (!contact && c.peerKind === "user" && getProfile(c.peerId) && !isDiscoverableProfile(getProfile(c.peerId))) peerOnline = false;
       return {
@@ -1775,6 +1776,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
   const wallet = getWallet();
   // Task 58: contact chat: free always (no credits, no paywall, no earnings).
   const contact = conv.peerKind === "user" && isContactConversation(conv.id);
+  const free = contact || !!conv.freeChat;
   const messages = getMessages(conv.id).map((m) => {
     const locked = m.sender === "peer" && m.locked;
     return {
@@ -1811,10 +1813,12 @@ export async function getChat(args: { data: { conversationId: string } }) {
       free_reads_per_chat: ECONOMY.freeReadsPerChat,
       free_sends_per_day: freeMessagesPerDay(),
       // Task 107: gifts are free only in contact/demo chats (low early prices elsewhere).
-      free_gifts: contact || conv.peerKind === "sample",
-      free_3d_gifts: contact || conv.peerKind === "sample",
+      free_gifts: free || conv.peerKind === "sample",
+      free_3d_gifts: free || conv.peerKind === "sample",
       free_chats_max: ECONOMY.freeChatsOnSignup,
-      chat_paywall: isChatPaywallEnabled() && !contact,
+      chat_paywall: isChatPaywallEnabled() && !free,
+      free_chat: !!conv.freeChat,
+      can_make_free: !free && conv.peerKind === "user" && !!getProfile()?.isAdmin && conv.ownerId === getSessionUserId(),
       contact,
       woman_reply_free: isWomanReplyFree(conv.id),
       // Task 50: demo profile chats are free; gifts and calls are off.
@@ -1822,7 +1826,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
       // Task 23: men can send some of their tokens to the woman they chat with (real members only).
       // BUG-018: hidden until the server (task 30) can credit a receiver on another phone.
       can_gift_tokens:
-        !contact &&
+        !free &&
         conv.peerKind === "user" &&
         getProfile()?.gender !== "woman" &&
         !isBackendConfigured() &&
@@ -1855,7 +1859,7 @@ async function isConversationBlocked(conversationId: string): Promise<boolean> {
   return remoteIsBlockedEitherWay(conv.peerId).catch(() => false);
 }
 
-export const PAUSED_MESSAGE = "This chat is paused: Find friends is off. Contacts can always chat.";
+export const PAUSED_MESSAGE = "This chat is paused: Explore Mode is off. Contacts can always chat.";
 
 /**
  * Task 66 + 108: a chat with someone who is not my contact is frozen while *I* am not Discoverable
@@ -1865,7 +1869,7 @@ export const PAUSED_MESSAGE = "This chat is paused: Find friends is off. Contact
 async function isConversationPaused(conversationId: string): Promise<boolean> {
   const conv = getConversation(conversationId);
   if (!conv) return false;
-  if (conv.peerKind === "user" && isContactConversation(conv.id)) return false;
+  if (conv.peerKind === "user" && isFreeConversation(conv.id)) return false;
   return !isDiscoverableProfile(getProfile());
 }
 
@@ -1874,7 +1878,7 @@ export const AWAY_MESSAGE = "Away, will see your message later";
 /** Task 108: a stranger who turned Discoverable off: shown offline, no ringing, messages wait. */
 async function isPeerAway(conversationId: string): Promise<boolean> {
   const conv = getConversation(conversationId);
-  if (!conv || conv.peerKind !== "user" || isContactConversation(conv.id)) return false;
+  if (!conv || conv.peerKind !== "user" || isFreeConversation(conv.id)) return false;
   const local = getProfile(conv.peerId);
   if (local) return !isDiscoverableProfile(local);
   if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
@@ -2087,6 +2091,7 @@ export async function sendGameInviteLine(args: { data: { conversationId: string 
 
 /** Inbox listener: Firestore conversations -> local inbox rows. Returns unsubscribe. */
 export function watchRemoteInbox(onChange: () => void): () => void {
+  const owner = getSessionUserId();
   let unsub: (() => void) | null = null;
   let stopped = false;
   void remoteChat()
@@ -2094,6 +2099,7 @@ export function watchRemoteInbox(onChange: () => void): () => void {
     .then((me) => {
       if (!me || stopped) return;
       unsub = remoteChat().watchInbox(me, (rows) => {
+        if (stopped || getSessionUserId() !== owner) return;
         for (const r of rows) {
           if (isBlockedEitherWay(r.peerUid)) continue;
           applyRemoteConversation(r.peerUid, r);
@@ -2198,7 +2204,7 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
     return { ok: false as const, reason: "paused" as const, message: PAUSED_MESSAGE };
   }
   // Task 58: contact chats: every gift is free (no credits, no daily limit, no earnings).
-  const contact = isContactConversation(args.data.conversationId);
+  const contact = isFreeConversation(args.data.conversationId);
   // BUG-056: demo chats can get free 3D gifts (paywall off); nothing paid.
   if (isDemoConversation(args.data.conversationId) && (!is3D || isChatPaywallEnabled())) {
     return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
@@ -2267,7 +2273,7 @@ export async function sendGiftTokens(args: { data: { conversationId: string; tok
     return { ok: false as const, reason: "error" as const, message: "Pick an amount" };
   }
   if (await isConversationBlocked(args.data.conversationId)) return { ok: false as const, reason: "blocked" as const };
-  if (isContactConversation(args.data.conversationId) || (await isConversationPaused(args.data.conversationId))) {
+  if (isFreeConversation(args.data.conversationId) || (await isConversationPaused(args.data.conversationId))) {
     return { ok: false as const, reason: "error" as const, message: "Gift tokens are not available in this chat." };
   }
   if (isBackendConfigured()) {
@@ -2381,7 +2387,7 @@ async function startCall(kind: CallKind, conversationId: string) {
   }
   const callRef = `${conversationId}:${Date.now()}`;
   // Task 58: calls with a contact are free.
-  const contactCall = isContactConversation(conversationId);
+  const contactCall = isFreeConversation(conversationId);
   const freeCall = rates.connect <= 0 && rates.perMinute <= 0;
   if (me?.isAdmin || contactCall || freeCall) {
     setPendingFee(conversationId, { fee: 0, ref: callRef });
@@ -2394,7 +2400,7 @@ async function startCall(kind: CallKind, conversationId: string) {
       creditsCharged: 0,
       practice: true as const,
       ringSeconds: 8,
-      message: contactCall ? "Contact call: free." : freeCall && !me?.isAdmin ? "Free call. Ringing…" : "Admin — free call.",
+      message: contactCall ? "Free call." : freeCall && !me?.isAdmin ? "Free call. Ringing…" : "Admin — free call.",
     };
   }
 
@@ -2466,7 +2472,7 @@ function tickCallMinute(kind: CallKind, conversationId?: string) {
   }
   const me = getProfile();
   const cost = callRates(kind).perMinute;
-  if (me?.isAdmin || cost <= 0 || (conversationId && isContactConversation(conversationId))) {
+  if (me?.isAdmin || cost <= 0 || (conversationId && isFreeConversation(conversationId))) {
     return { ok: true as const, creatorShareCredits: 0, creditsCharged: 0 };
   }
   const spent = spendCredits(cost, { reason: `call_minute_${kind}`, conversationId, kind: "call_minute" });
@@ -3466,7 +3472,7 @@ export async function setFindable(args: { data: { on: boolean } }) {
 }
 
 /** Task 66: enter (true) or leave (false) Meet new people. Off = fully hidden from strangers. */
-/** vc19: the 18+ / Community rules confirm (Find friends flow). */
+/** vc19: the 18+ / Community rules confirm (Explore Mode flow). */
 export async function acceptCommunityRules() {
   setLocalRulesAccepted();
   return { ok: true as const };
@@ -3479,7 +3485,7 @@ export async function setDiscoverable(args: { data: { on: boolean } }) {
   if (getFirebaseCurrentUser()) {
     await updateMyFirebaseProfile({ discoverable: args.data.on }).catch((e) => console.warn("discoverable sync failed", e));
   }
-  // Task 110d: the first time Find friends goes ON = the one-time welcome bonus.
+  // Task 110d: the first time Explore Mode goes ON = the one-time welcome bonus.
   if (args.data.on && !p.banned && !p.isAdmin) {
     await checkWelcomeBonus();
     if (!getFounding()) await checkFounding(p);
@@ -3487,7 +3493,7 @@ export async function setDiscoverable(args: { data: { on: boolean } }) {
   }
   // Task 108: back ON: one line "N new messages from new people" (unread stranger chats while away).
   const newFromPeople = args.data.on
-    ? listConversations().reduce((n, c) => n + (c.peerKind === "user" && !isContactConversation(c.id) ? (c.unread ?? 0) : 0), 0)
+    ? listConversations().reduce((n, c) => n + (c.peerKind === "user" && !isFreeConversation(c.id) ? (c.unread ?? 0) : 0), 0)
     : 0;
   return { ok: true as const, discoverable: args.data.on, newFromPeople };
 }

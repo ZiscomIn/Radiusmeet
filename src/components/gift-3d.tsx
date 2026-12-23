@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 /** Task 77: the four release-1 3D gifts. Files live in public/gifts/<id>.glb + <id>.webp. */
 export const GIFT_3D_IDS = ["rose-bouquet", "heart-balloon", "diamond-ring", "royal-crown"] as const;
-export type Gift3DId = (typeof GIFT_3D_IDS)[number];
+export type Gift3DId = (typeof GIFT_3D_IDS)[number] | "personal-welcome";
 
 export const gift3dModelUrl = (id: Gift3DId) => `/gifts/${id}.glb`;
 export const gift3dThumbUrl = (id: Gift3DId) => `/gifts/${id}.webp`;

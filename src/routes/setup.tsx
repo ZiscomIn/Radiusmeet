@@ -54,7 +54,7 @@ function Setup() {
   // Task 108: new accounts are Discoverable by default; editing an existing profile hides the switch.
   const [isNewAccount] = useState(() => !getProfile());
   const [findNew, setFindNew] = useState(true);
-  // vc19: Find friends ON at the end of setup -> the 18+ / rules step before saving.
+  // vc19: Explore Mode ON at the end of setup -> the 18+ / rules step before saving.
   const [rulesStep, setRulesStep] = useState(false);
 
   const save = useMutation({
@@ -190,7 +190,7 @@ function Setup() {
       <details className="mt-1 text-xs text-muted">
         <summary className="cursor-pointer">Why?</summary>
         Finish setup to use the app, or Sign out to return to login. Admin access needs a completed profile with an
-        admin email. A clear main photo of your face plus extras. Turning on Find friends gives a one-time welcome
+        admin email. A clear main photo of your face plus extras. Turning on Explore Mode gives a one-time welcome
         token bonus; women can also earn tokens from chats and video.
       </details>
       <form
@@ -494,7 +494,10 @@ function Setup() {
 
         {isNewAccount ? (
           <label className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
-            <span>Find friends: let new people nearby find you?</span>
+            <span>
+              <strong className="block">Explore Mode</strong>
+              <span className="text-xs text-muted">Show the Explore tab and let people nearby find your profile. You can turn this off on Home.</span>
+            </span>
             <input type="checkbox" role="switch" data-testid="setup-find-new" checked={findNew} onChange={(e) => setFindNew(e.target.checked)} className="size-5" />
           </label>
         ) : null}

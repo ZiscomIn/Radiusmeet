@@ -19,6 +19,48 @@ export function destination(uid, link, message) {
   if (uid===(direct?from:to)) return [direct?to:from,"accepted"];
 }
 
+async function deliverWelcome(link, pair, read, headers) {
+  const owner = link.fields.to.stringValue;
+  const friend = link.fields.from.stringValue;
+  const settings = (await read("settings/welcome"))?.fields;
+  if (!settings?.enabled?.booleanValue || settings.target?.stringValue !== owner) return;
+  const other = await read("profiles/" + owner + "?mask.fieldPaths=banned");
+  if (!other || other.fields?.banned?.booleanValue) return;
+  const base = "projects/" + project + "/databases/(default)/documents/";
+  const thread = base + "conversations/" + pair;
+  const str = stringValue => ({stringValue});
+  const post = (action, body) => fetch(root.slice(0,-1)+":"+action,{
+    method:"POST",headers,body:JSON.stringify(body),redirect:"error"
+  });
+  const {transaction} = await (await post("beginTransaction",{})).json();
+  if (!transaction) throw Error("Missing transaction");
+  const suffix = "?transaction="+encodeURIComponent(transaction);
+  const [current, forward, reverse, config] = await Promise.all([
+    read("contactLinks/"+pair+suffix),read("blocks/"+owner+"/blocked/"+friend+suffix),
+    read("blocks/"+friend+"/blocked/"+owner+suffix),read("settings/welcome"+suffix)
+  ]);
+  if (current?.updateTime !== link.updateTime || forward || reverse ||
+      !config?.fields?.enabled?.booleanValue || config.fields.target?.stringValue !== owner) {
+    await post("rollback",{transaction});
+    return;
+  }
+  const when = {integerValue: String(Date.now())};
+  // A create-only message makes the entire commit idempotent across Worker instances.
+  const writes = [
+    {update:{name:thread+"/messages/personal-welcome",fields:{
+      senderUid:str(owner),body:str("🎁 Welcome to Radius Meet"),kind:str("gift"),
+      payload:str("personal-welcome"),createdAt:when
+    }},currentDocument:{exists:false}},
+    {update:{name:thread,fields:{
+      members:{arrayValue:{values:[owner,friend].sort().map(str)}},
+      lastBody:str("🎁 Gift"),lastAt:when,lastSender:str(owner)
+    }},updateMask:{fieldPaths:["members","lastBody","lastAt","lastSender"]},
+    updateTransforms:[{fieldPath:"unread.`"+friend+"`",increment:{integerValue:"1"}}]}
+  ];
+  const response = await post("commit",{writes,transaction});
+  if (!response.ok && response.status !== 409) throw Error("Welcome commit failed");
+}
+
 async function handle(req,env) {
   if(req.method==="OPTIONS") return reply(204);
   if(req.method!=="POST" || new URL(req.url).pathname!=="/notify") return reply(404);
@@ -53,6 +95,9 @@ async function handle(req,env) {
   const [receiver,kind]=target;
   const [a,b,profile]=await Promise.all([read("blocks/"+uid+"/blocked/"+receiver),read("blocks/"+receiver+"/blocked/"+uid),read("profiles/"+uid+"?mask.fieldPaths=banned")]);
   if(a||b||!profile||profile.fields?.banned?.booleanValue) return reply(204);
+  if(kind==="accepted" && env.WELCOME_GIFT==="enabled") {
+    await deliverWelcome(link,pair,read,headers).catch(()=>console.warn("Welcome delivery failed"));
+  }
   const devices=await read("pushDevices/"+receiver+"/tokens?pageSize=10&orderBy=updated%20desc");
   if(recent.has(event)) return reply(204);
   recent.set(event,{until:now+120000});

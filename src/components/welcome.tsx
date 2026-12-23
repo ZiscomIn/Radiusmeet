@@ -56,7 +56,7 @@ export function WelcomeSettings({ name }: { name: string }) {
       className="my-4 space-y-3 rounded-2xl border border-border bg-surface p-4 text-sm"
     >
       <legend className="px-1 text-lg font-medium">Personal welcome</legend>
-      <p>People who accept will see your contact profile and chat with <strong>{name}</strong> for free in Contacts. Support queries stay in Admin.</p>
+      <p>People who accept will see your contact profile and chat with <strong>{name}</strong> for free in Personal Chats. Support queries stay in Admin.</p>
       <label className="flex gap-2">
         <input
           type="checkbox"
@@ -160,7 +160,7 @@ export function WelcomeCard() {
       });
     } catch {
       setError(
-        "Couldn't open chat. Check your connection or refresh Contacts.",
+        "Couldn't open chat. Check your connection or refresh Personal Chats.",
       );
     } finally {
       setBusy(false);

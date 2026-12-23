@@ -43,7 +43,7 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [ ] Two admin profiles (Support + personal) with a quick switch; offline support handling
 - [x] Automated support (FAQ bot, auto tickets) when the admin is away
 
-## Approved ideas, batch 6 (2026-12-03)
+## Approved ideas, batch 6 (2026-codex 12-03)
 - [x] "Fair use & rules" page, with the refund rules (fees deducted, no refund if fees are higher)
 - [x] Terms of Service + Privacy policy pages, "I agree" at sign-up and before the first purchase
 - [ ] Automatic selfie check (free, on the phone; admin sees only risky ones)
@@ -136,22 +136,22 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
 - [x] "Free chat" banner in Add a contact + "Find new people" tab name (with task 108, approved 2026-12-06)
 - [ ] Free board games inside contact chats too (task 54, approved 2026-12-06)
 - [ ] "How to play" rules guide in every game (task 54, approved 2026-12-06)
-- [x] Home tab badges (Contacts / Find new people) + "Discoverable" renamed "Find friends" (2026-12-08)
+- [x] Home tab badges (Personal Chats / Explore) + "Discoverable" renamed "Find friends" (2026-12-08)
 - [x] Free emoji reactions in all 5 games, shown over the board to both players (task 55, 2026-12-09)
 - [x] WhatsApp-style Home page (task 110, approved 2026-12-10)
 - [x] Invite someone not on RadiusMeet via share sheet (task 111, approved 2026-12-10)
-- [ ] WhatsApp/Telegram-style chat screen, menus and "Chats" tab (task 112, approved 2026-12-10)
+- [ ] WhatsApp/Telegram-style chat screen, menus and "Personal Chats" tab (task 112, approved 2026-12-10)
 - [x] 3D ludo with box-by-box walk (task 54b, approved 2026-12-10, ships in vc20)
 - [x] Find-me-by-number/email ON by default (task 113, approved 2026-12-10)
 - [ ] Contact details masked as *** in stranger chats (task 114, approved 2026-12-10)
 - [ ] Bad words masked with warning in all chats (task 115, approved 2026-12-10)
-- [x] Chats tab = contacts only, Wallet tab hidden when empty, 30 welcome tokens on first Find friends ON (vc20)
+- [x] Chats tab = contacts only, Wallet tab hidden when empty, 30 welcome tokens on first Explore Mode ON (vc20)
 - [x] 10 free messages a day with unknown people, then tokens; contacts free; games never charged (vc20)
 - [x] Light mode default + Dark mode switch (vc20)
 
 ## Personal welcome and Android notifications (vc21, 17-18 December 2026)
 
-- [x] Added a personal welcome card to Home (Contacts). Eligible members can choose **Add friend & message** to open a free chat with Indrjeet or **No thanks** to dismiss it. No message is sent automatically. Find friends can stay off.
+- [x] Added a personal welcome card to Home (Contacts). Eligible members can choose **Add friend & message** to open a free chat with Indrjeet or **No thanks** to dismiss it. No message is sent automatically. Explore Mode can stay off.
 - [x] Added owner controls under **You > Personal welcome** to link the signed-in profile, show or hide the invitation and choose its audience. Support messages stay in Admin.
 - [x] Added alerts for friend requests, accepted requests (including welcome connections) and messages from contacts. Unread counts remain visible when alerts are off.
 - [x] Added **You > Friends and messages** on Android with **Always, even when closed**, **Only while the app is open** (default) and **Off**. Always requests permission and retries device registration if needed. Background alerts omit names and message text.
@@ -167,3 +167,16 @@ See [implementation and test notes](chatgpt_changes.md).
 - [x] Submitted RadiusMeet 2.0.0 (version code 21) to Google Play Console.
 
 **Status:** In review, as reported by the owner. Approval and rollout are pending.
+
+## Personal Chats and Explore (22 December 2026)
+
+- [x] Added **Move to free chat** to the admin's personal profile. When someone starts a paid conversation, only the admin in that conversation can move it to Personal Chats for both people. Messages, gifts and audio and video calls become free for that pair. History stays intact, no announcement is sent and private contact details stay private. The updated Firestore rules still need publishing.
+- [x] Renamed the Home tabs to **Personal Chats** and **Explore**. Updated the welcome, Explore Mode instructions, settings and privacy pages. Personal Chats stays available when Explore Mode is off.
+- [x] Renamed **Find friends** (previously **Discoverable**) to **Explore Mode**. The Home switch shows or hides Explore. Turning it off makes you appear offline to people in Explore and leaves Personal Chats available.
+
+## Signature 3D welcome gift (23 December 2026)
+
+- [x] Added the illuminated welcome gate exclusively for the owner's linked chat profile. Preserved all original lettering, including the signature on the back. Recipients can replay the gift in chat. It stays out of the gift shop.
+- [x] Verified the model, thumbnail and playback code in the signed 2.0.1 (version code 23) bundle and on the Redmi Note 8 Pro.
+
+**Pending activation** — Automatic delivery to new friends passed a local simulation. The notification Worker still needs activation and a live two-account test.

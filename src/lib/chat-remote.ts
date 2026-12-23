@@ -14,6 +14,7 @@ import { notifyContact } from "@/lib/notify";
 import {
   collection,
   doc,
+  getDocsFromServer,
   increment,
   limit,
   onSnapshot,
@@ -43,7 +44,26 @@ export type RemoteMessage = {
   createdAt: string;
 };
 
+// Check the full history, since the live message window may omit the first message.
+export async function incomingChatStart(peer: string) {
+  const me = await remoteChatUid("user", peer);
+  const db = getFirebaseDb();
+  if (!me || !db) return null;
+  const thread = doc(db, "conversations", conversationIdFor(me, peer));
+  const first = (await getDocsFromServer(query(collection(thread, "messages"), orderBy("createdAt"), limit(1)))).docs[0];
+  const msg = first?.data();
+  return msg?.senderUid === peer && msg.kind === "text" && msg.payload == null
+    ? { thread, messageId: first.id } : null;
+}
+
+export async function makeChatFree(peer: string) {
+  const start = await incomingChatStart(peer);
+  if (!start) throw new Error("Ineligible conversation");
+  await updateDoc(start.thread, { freeChatMessage: start.messageId });
+}
+
 export type RemoteConversation = {
+  freeChat?: boolean;
   peerUid: string;
   lastBody: string;
   lastAt: string;
@@ -108,6 +128,7 @@ const firestoreImpl: RemoteChatImpl = {
     const q = query(collection(db, "conversations"), where("members", "array-contains", me));
     return onSnapshot(
       q,
+      { includeMetadataChanges: true },
       (snap) => {
         const rows: RemoteConversation[] = [];
         snap.forEach((d) => {
@@ -116,6 +137,7 @@ const firestoreImpl: RemoteChatImpl = {
           if (!peerUid) return;
           rows.push({
             peerUid,
+            freeChat: !d.metadata.hasPendingWrites && typeof d.get("freeChatMessage") === "string",
             lastBody: x.lastBody ?? "",
             lastAt: new Date(x.lastAt ?? 0).toISOString(),
             unread: x.unread?.[me] ?? 0,

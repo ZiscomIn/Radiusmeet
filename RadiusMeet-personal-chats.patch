@@ -1,0 +1,1059 @@
+From 5dd2e8fd1e356943b89e8153267282f9f4dd7c86 Mon Sep 17 00:00:00 2001
+From: Inderjeetdev <103952624+Inderjeetdev@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:22:00 +0530
+Subject: [PATCH] Allow private admin chat waivers and rename Home tabs to
+ Personal Chats and Explore
+
+---
+ chatgpt_changes.md                     |  6 +--
+ docs/welcome-alerts.md                 |  2 +-
+ firestore.rules                        | 28 ++++++++++++--
+ hosting/privacy/index.html             |  4 +-
+ hosting/privacy/wordpress.html         |  4 +-
+ ideas.md                               |  4 +-
+ resume_notes.md                        | 10 +++--
+ scripts/e2e/run-e2e.mjs                | 45 ++++++++++++++++++-----
+ scripts/rules/firestore-rules.spec.mjs | 13 +++++++
+ src/components/chat-sync.tsx           |  2 +
+ src/components/meet-new-people.tsx     |  8 ++--
+ src/components/welcome.tsx             |  4 +-
+ src/lib/chat-remote.ts                 | 22 +++++++++++
+ src/lib/legal-content.ts               |  4 +-
+ src/lib/local-api.ts                   | 36 ++++++++++--------
+ src/lib/local-store.ts                 | 41 +++++++++++++++------
+ src/routes/call.$id.tsx                |  5 ++-
+ src/routes/chats.$id.tsx               | 28 +++++++++++++-
+ src/routes/chats.index.tsx             | 51 ++++++++++++++------------
+ src/routes/me.tsx                      |  6 +--
+ work_done.md                           |  9 ++++-
+ 21 files changed, 239 insertions(+), 93 deletions(-)
+
+diff --git a/chatgpt_changes.md b/chatgpt_changes.md
+index 6127c05..6bb2aa5 100644
+--- a/chatgpt_changes.md
++++ b/chatgpt_changes.md
+@@ -1,8 +1,8 @@
+ # Radius Meet changes on 17 December 2026
+ 
+-## Personal welcome in free Contacts
++## Personal welcome in Personal Chats
+ 
+-After signing in and completing a profile, eligible members see a card in the free Contacts tab.
++After signing in and completing a profile, eligible members see a card in the Personal Chats tab.
+ 
+ > I'm Indrjeet. I built Radius Meet, a chat app, and I'd like to hear from you.
+ 
+@@ -12,7 +12,7 @@ This invitation only authorizes a direct friendship with the account selected by
+ 
+ ## Personal welcome on You
+ 
+-Under **You > Personal welcome**, select Save welcome to use the signed-in chat profile. This control is visible only to the owner. Personal chats go to Contacts and support queries stay in Admin. The defaults are **Show welcome** on and **Everyone**. The other available audiences are **Women only** and **Men only**, based on the saved profile. Switching the invitation off leaves existing contacts intact. No invitation appears until the personal account is linked.
++Under **You > Personal welcome**, select Save welcome to use the signed-in chat profile. This control is visible only to the owner. Free conversations appear in Personal Chats and support queries stay in Admin. The defaults are **Show welcome** on and **Everyone**. The other available audiences are **Women only** and **Men only**, based on the saved profile. Switching the invitation off leaves existing contacts intact. No invitation appears until the personal account is linked.
+ 
+ ## Notifications
+ 
+diff --git a/docs/welcome-alerts.md b/docs/welcome-alerts.md
+index 24da6f3..2be6e97 100644
+--- a/docs/welcome-alerts.md
++++ b/docs/welcome-alerts.md
+@@ -1,6 +1,6 @@
+ # Welcome and Android alerts
+ 
+-The personal welcome appears in Contacts after sign-in and profile setup. It also appears for existing users who have never dismissed it on this device. Nothing is sent automatically. Accepting creates an accepted contact with the configured account. Both sides receive the usual contact privileges, including contact profile details. Use a chat profile whose contact details you are comfortable sharing.
++The personal welcome appears in Personal Chats after sign-in and profile setup. It also appears for existing users who have never dismissed it on this device. Nothing is sent automatically. Accepting creates an accepted contact with the configured account. Both sides receive the usual contact privileges, including contact profile details. Use a chat profile whose contact details you are comfortable sharing.
+ 
+ ## Setup
+ 
+diff --git a/firestore.rules b/firestore.rules
+index 4d9c676..50adde0 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -21,10 +21,15 @@ service cloud.firestore {
+     // Task 66: in "Meet new people". A profile without the field is an old account (it used Discover): on.
+     function inMeet(uid) { return get(/databases/$(database)/documents/profiles/$(uid)).data.get('discoverable', true) == true; }
+     // Contacts: always. Strangers: men <-> women and BOTH in Meet new people (off = frozen chat).
+-    function chatAllowed(a, b) { return isAdmin() || isContactPair(a, b) || (oppositePair(a, b) && inMeet(a) && inMeet(b)); }
++    // Free chats stay reachable outside Discover without exposing contact-only profile data.
++    function freeThread(a, b) {
++      let path = /databases/$(database)/documents/conversations/$(pairOf(a,b));
++      return exists(path) && 'freeChatMessage' in get(path).data;
++    }
++    function chatAllowed(a, b) { return isAdmin() || isContactPair(a, b) || freeThread(a,b) || (oppositePair(a, b) && inMeet(a) && inMeet(b)); }
+     // Task 108: a stranger with Discoverable off is "away": messages from a Discoverable sender still
+     // arrive (read later). Calls and games still need both ON (chatAllowed).
+-    function msgAllowed(a, b) { return isAdmin() || isContactPair(a, b) || (oppositePair(a, b) && inMeet(request.auth.uid)); }
++    function msgAllowed(a, b) { return isAdmin() || isContactPair(a, b) || freeThread(a,b) || (oppositePair(a, b) && inMeet(request.auth.uid)); }
+ 
+     match /profiles/{userId} {
+       // Fields only the admin sets: Star badge (task 27), ban (task 28), selfie review (task 29).
+@@ -383,12 +388,13 @@ service cloud.firestore {
+           && convId == d.members[0] + '_' + d.members[1];
+       }
+       function validSummary(d) {
+-        return d.keys().hasOnly(['members', 'lastBody', 'lastAt', 'lastSender', 'unread'])
++        return d.keys().hasOnly(['members', 'lastBody', 'lastAt', 'lastSender', 'unread', 'freeChatMessage'])
+           && d.lastBody is string && d.lastBody.size() <= 140
+           && d.lastAt is int && d.lastSender == request.auth.uid && d.unread is map;
+       }
+       allow read: if signedIn() && request.auth.uid in resource.data.members;
+       allow create: if signedIn() && validPair(request.resource.data)
++        && !('freeChatMessage' in request.resource.data)
+         && request.auth.uid in request.resource.data.members
+         && msgAllowed(request.resource.data.members[0], request.resource.data.members[1])
+         && validSummary(request.resource.data)
+@@ -398,6 +404,7 @@ service cloud.firestore {
+         && (
+           // New message: summary + unread counters (sender must be me, not blocked).
+           (validSummary(request.resource.data) && notBlockedPair(resource.data.members)
++            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['freeChatMessage'])
+             && msgAllowed(resource.data.members[0], resource.data.members[1]))
+           // Mark read: only my own unread counter changes.
+           || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unread'])
+@@ -405,6 +412,21 @@ service cloud.firestore {
+         );
+       allow delete: if false;
+ 
++      // One-way waiver by the sole admin in their own personal thread only.
++      function incomingText(id) {
++        let msg = get(/databases/$(database)/documents/conversations/$(convId)/messages/$(id)).data;
++        return msg.senderUid in resource.data.members && msg.senderUid != request.auth.uid
++          && msg.kind == 'text' && msg.payload == null;
++      }
++      allow update: if isAdmin() && request.auth.uid in resource.data.members
++        && !('freeChatMessage' in resource.data)
++        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['freeChatMessage'])
++        && request.resource.data.freeChatMessage is string
++        && request.resource.data.freeChatMessage.matches('^[a-zA-Z0-9_-]+$')
++        && notBlockedPair(resource.data.members)
++        && !isContactPair(resource.data.members[0], resource.data.members[1])
++        && incomingText(request.resource.data.freeChatMessage);
++
+       match /messages/{messageId} {
+         function convAfter() {
+           return getAfter(/databases/$(database)/documents/conversations/$(convId)).data;
+diff --git a/hosting/privacy/index.html b/hosting/privacy/index.html
+index f1d178a..fa5e03e 100644
+--- a/hosting/privacy/index.html
++++ b/hosting/privacy/index.html
+@@ -39,14 +39,14 @@
+ <h2>Sharing your profile</h2>
+ <p>You can share a link or QR code to your profile. The link contains a random code, not your personal details. If someone installs the app from your link, Google Play passes that code to the app (Play Install Referrer) so your profile opens for them; no other install data is used.</p>
+ <h2>Tokens, purchases and earnings</h2>
+-<p>Purchases: tokens and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Paid chat is currently switched off.</p>
++<p>Purchases: tokens and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Personal Chats are free. In Explore, messages beyond the daily allowance may cost tokens.</p>
+ <p>Wallet: your token balance, earnings and a history of token changes are kept on your phone and mirrored to Firestore so they are restored when you sign in again.</p>
+ <p>Eligible users can earn tokens and request a withdrawal. For that we store the payout details you enter and the withdrawal history, used only to process and check payments.</p>
+ <h2>Why we use your data</h2>
+ <p>To show you to people nearby and them to you, to run chats, calls, games, gifts and tokens, to keep the app safe (fake profiles, abuse, fraud), to answer support requests, and to meet legal duties. We don't sell your data and we don't show third-party ads.</p>
+ <h2>Who can see it</h2>
+ <p>Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.</p>
+-<p>Find friends: while Find friends is ON, new people nearby can find your public profile and message you. Turn it OFF any time with the Find friends button on Chats: new people then see you offline and only your contacts can chat with you.</p>
++<p>Turn on Find friends on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.</p>
+ <p>The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.</p>
+ <p>Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.</p>
+ <h2>How long we keep it</h2>
+diff --git a/hosting/privacy/wordpress.html b/hosting/privacy/wordpress.html
+index 684638b..5edee6d 100644
+--- a/hosting/privacy/wordpress.html
++++ b/hosting/privacy/wordpress.html
+@@ -23,14 +23,14 @@
+ <h2>Sharing your profile</h2>
+ <p>You can share a link or QR code to your profile. The link contains a random code, not your personal details. If someone installs the app from your link, Google Play passes that code to the app (Play Install Referrer) so your profile opens for them; no other install data is used.</p>
+ <h2>Tokens, purchases and earnings</h2>
+-<p>Purchases: tokens and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Paid chat is currently switched off.</p>
++<p>Purchases: tokens and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Personal Chats are free. In Explore, messages beyond the daily allowance may cost tokens.</p>
+ <p>Wallet: your token balance, earnings and a history of token changes are kept on your phone and mirrored to Firestore so they are restored when you sign in again.</p>
+ <p>Eligible users can earn tokens and request a withdrawal. For that we store the payout details you enter and the withdrawal history, used only to process and check payments.</p>
+ <h2>Why we use your data</h2>
+ <p>To show you to people nearby and them to you, to run chats, calls, games, gifts and tokens, to keep the app safe (fake profiles, abuse, fraud), to answer support requests, and to meet legal duties. We don't sell your data and we don't show third-party ads.</p>
+ <h2>Who can see it</h2>
+ <p>Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.</p>
+-<p>Find friends: while Find friends is ON, new people nearby can find your public profile and message you. Turn it OFF any time with the Find friends button on Chats: new people then see you offline and only your contacts can chat with you.</p>
++<p>Turn on Find friends on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.</p>
+ <p>The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.</p>
+ <p>Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.</p>
+ <h2>How long we keep it</h2>
+diff --git a/ideas.md b/ideas.md
+index a912945..a24dba4 100644
+--- a/ideas.md
++++ b/ideas.md
+@@ -13,8 +13,8 @@ From your chat message.
+ 
+ ## Idea 46: Search new people by gender and distance (2026-12-10)
+ From your chat message: when Find friends is ON, let users filter new people by gender within a chosen radius.
+-- **Facts:** The distance filter already exists on the Find new people tab (km choices, "in my country", "worldwide"). Gender: today the app only lets strangers of the OPPOSITE gender chat (same-gender chats are blocked, which the women-earn model relies on), so the list already shows only the other gender.
+-- **Suggestion:** Put the filters in one clear "Filters" button at the top of the Find new people tab: Distance (km slider/choices), Gender, Age range, Online now, Has verified photo. Gender: either keep it opposite-only (then the gender filter is not needed), or allow same-gender friendships as "Friends only" (free chat, no earnings, no paid calls). Build after the vc20 release.
++- **Facts:** The distance filter already exists on the Explore tab (km choices, "in my country", "worldwide"). Gender: today the app only lets strangers of the OPPOSITE gender chat (same-gender chats are blocked, which the women-earn model relies on), so the list already shows only the other gender.
++- **Suggestion:** Put the filters in one clear "Filters" button at the top of the Explore tab: Distance (km slider/choices), Gender, Age range, Online now, Has verified photo. Gender: either keep it opposite-only (then the gender filter is not needed), or allow same-gender friendships as "Friends only" (free chat, no earnings, no paid calls). Build after the vc20 release.
+ - **Recommendation:** Approve the Filters button with distance + age + online + verified now; for gender, keep opposite-only unless you want same-gender "friends only" chats (say which).
+ - **Decision:**
+ 
+diff --git a/resume_notes.md b/resume_notes.md
+index 8812035..b06e2ff 100644
+--- a/resume_notes.md
++++ b/resume_notes.md
+@@ -50,7 +50,7 @@ The agent takes the first task in the queue that isn't `[x]` and isn't blocked.
+ **Loop:** feature-builder (or bug-fixer) finishes ONE task → e2e-tester tests that task + linked features + a full run → fix any bugs → next task.
+ 
+ ## Task queue (approved work, in order)
+-- [x] 110. (user 2026-12-10, URGENT, before games) WhatsApp-style Home (reference: newer WhatsApp: title + camera/menu top, "Search" bar, filter chips All/Unread/(Contacts/Nearby), one chat list with avatar, name, last message, time, unread green badge, pinned; round "+" button bottom right opens Add contact (email/phone request + "find me" toggle); bottom bar stays). RadiusMeet colours. Contacts | Find new people tabs ONLY while Find friends is ON; OFF = no tabs, just the list.
++- [x] 110. (user 2026-12-10, URGENT, before games) WhatsApp-style Home (reference: newer WhatsApp: title + camera/menu top, "Search" bar, filter chips All/Unread/(Contacts/Nearby), one chat list with avatar, name, last message, time, unread green badge, pinned; round "+" button bottom right opens Add contact (email/phone request + "find me" toggle); bottom bar stays). RadiusMeet colours. Personal Chats | Explore tabs ONLY while Find friends is ON; OFF = no tabs, just the list.
+ - [x] 111. (user 2026-12-10) "Send request" sends no email: in-app only (exact email/phone + target's "find me" ON). When no match: "Not on RadiusMeet yet? Invite them" -> share sheet (WhatsApp/SMS/email) with Play Store link (= task 58 step 3, moved up).
+ - [x] 113. (user 2026-12-10, IN vc20) "People who have my number/email can find me" ON by default (newbies will not find the switch): new accounts findable:true (local-api.ts ~970) + existing users who never changed it (undefined -> true, like discoverable ~758) + publishFindable; switch text "On by default, turn off anytime"; update privacy policy text (hosting/privacy + wordpress.html, user recopies at project end); exact match only stays; tests + rules.
+ - [x] 110b. (user 2026-12-10, IN vc20) "Chats" tab shows ONLY contact chats; chats with new people (incl. demo/bot profiles like Aisha) stay ONLY in the Find new people tab (so someone who finds nobody can still chat/play with the bot there). Remove the now-useless "Nearby" chip (keep All/Unread/Contacts or just All/Unread). Tests.
+@@ -186,7 +186,7 @@ Local / no-server parts can start now; parts marked (server) wait for task 30.
+ - [ ] 53. (approved idea 13, 2026-12-04) 3D gifts from the user's models in `assets-src/3d/models2/` (git-ignored originals). Gifts bought with credits only (no new Play products). Prices = file-name coins ÷ 10 except magic heart 8 and giant diamond 300 (pending: user may ask exact ÷10). Men see romantic gifts first, women see gifts for men first (crown, trophy, lion, magic box), "All gifts" for everyone; earnings as today (only women earn); women's 3 free gifts/day stay; demo profiles get no paid gifts. Picker shows the photo (WebP ~20–40 KB); on receive the 3D model pops up spinning ~3 s. Compress models (gltf-transform, textures WebP/KTX2, Draco/meshopt) to ~150–400 KB each. USER (2026-12-04): some models are imperfect: giant diamond has no proper ground/base, several have faded colours; match colours (and look) to the photos with the same names; fix models that need it. Start with rose, heart balloon, diamond ring, royal crown, check on the Redmi, then the rest. Prices APPROVED (no ÷10 change). ADD a white rose bouquet (friendship) beside the red rose (love), made from the rose model. Blender installed for model fixes.
+ - [ ] BUG (user, phone, 2026-12-09; user later: now faster, but test it) → e2e-tester FIRST measures set-as-main on a hidden photo (browser + Redmi), then bug-fixer only if still slow/no feedback; NEXT after the chess-squares agent: You page: tapping "Set as main" on a HIDDEN photo takes a few seconds before it becomes the main photo, with no feedback, so it feels broken. Fix: update the UI at once (optimistic: show it as main + unhidden immediately, spinner/disabled button while saving, roll back with a message on error); also check why it is slow (waits for upload/Firestore/unhide round trips in sequence?). Tester logs it in test.md and verifies.
+ - [ ] 54b-fix (NEXT after the set-as-main test) 3D chess finish: 3D always first, 2D only on failure (remove the GPU/RAM/cores check; keep the 2D/3D button? → keep as manual switch); colour rule (light square bottom-right for both players) in 3D + 2D; clean lumpy white pieces; gold A–H/1–8 letters on the frame; renders to the user, commit after approval.
+-- [x] 108b. (user 2026-12-08, NEXT after 3D chess renders) Tab badges on the home: a small number bubble on the top-right corner of the "Contacts" tab for new contact messages/gifts/calls/game moves, and one on the "Find new people" tab for stranger activity. Discoverable OFF → no badge on Find new people. Clears when the tab's items are seen.
++- [x] 108b. (user 2026-12-08, NEXT after 3D chess renders) Tab badges on the home: a small number bubble on the top-right corner of the "Personal Chats" tab for new contact messages/gifts/calls/game moves, and one on the "Explore" tab for stranger activity. Discoverable OFF → no badge on Explore. Clears when the tab's items are seen.
+ - [x] 108c. (user 2026-12-08, with 108b) Rename "Discoverable" to "Find friends" everywhere in the app (button "Find friends ON/OFF", settings, dialogs, setup, help, privacy text); avoid "meet" wording (it suggests meeting physically).
+ - [ ] 54b. (user asked 2026-12-08, part of approved task 54) 3D boards + separate 3D pieces for all 5 games from assets-src/3d/models2 (chess_game, checkers, ludo, snakes and ladders, tictactoe .glb): split in Blender into board + one model per piece/player, compress ~150–400 KB, animate moves, 2D fallback on low-end phones; renders/screenshots to the user before commit. SNAKES AND LADDERS (user 2026-12-08): after each dice roll the piece walks ONE box at a time (slow, visible to both players) and stops on the rolled number; then the snake/ladder slide is animated too; never jump straight to the target. Same step-by-step walk for ludo. NEXT after the current test run.
+ - [x] 54. (BUILT 46d2080, 2D; 3D boards + Quick match/Play tab still open) (user 2026-12-06: build ALL the games right after task 108; every game has a "How to play" rules guide that can be opened at any time during the game) (ALSO user 2026-12-06: the same free board games inside contact (WhatsApp-style) chats, to keep people coming back; moves are saved so a player can move the next day; move limit: contact games none (friendly reminder after 3 days), stranger games 3 days then a draw (replaces the 24 h timeout); tic-tac-toe already in chat via task 76) (approved idea 14, 2026-12-04) 2-player games, order: tic-tac-toe + snakes and ladders first (one task), then checkers, ludo for 2, chess. Boards/pieces in 3D from the user's models (2D fallback), every move rule-checked in code, moves synced in Firestore (free plan), 24 h timeout, rematch. No credits/money can be won. Play tab + Quick match with anyone (any gender) APPROVED; same-gender games: free emojis, no earnings; same-gender chat pending (questions.md 5). Blender: split each game model into board + separate pieces per player, animate moves, both players see each move immediately (Firestore listener).
+@@ -200,7 +200,7 @@ Local / no-server parts can start now; parts marked (server) wait for task 30.
+ - [ ] 62. (approved idea 23 with change, 2026-12-04) Media stays on phones: photos/videos/voice notes sent DIRECTLY phone to phone (WebRTC data channel) only when both are online; if the receiver is offline, the item waits on the sender's phone ("will send when <name> is online") and sends automatically when both are online; nothing stored on our server. Calls already go phone to phone (TURN relay only when a network blocks direct). Reports upload the reported items as evidence (90 days). Media in the app's private storage with Save to gallery / Clear old media; optional backup to the user's own Google Drive later. Update the privacy policy. Background receiving APPROVED: a free FCM push wakes the receiver's app (app closed) so the direct transfer runs; if the phone is off/offline the item waits on the sender's phone ("Will send when <name> is online", cancel option).
+ - [ ] 63. (approved Q9, 2026-12-04) "Report a problem / suggest an idea" button on relevant pages (Settings/Help, chat menu, game menu, wallet, after a failed purchase/call): short form + optional screenshot + app version/device, goes to the admin support inbox; rate-limited.
+ - [ ] 64. (approved Q8, 2026-12-04; small, with task 38 follow-up) Terms: "RadiusMeet may update these Terms at any time in the app's interest; continued use means you accept them"; small in-app "Terms updated" note when the version changes; no forced re-accept for existing accounts.
+-- [ ] 65. (approved idea 24, 2026-12-04; with task 58 step 1) "Meet new people nearby" switch, ONE WhatsApp-style setup that grows: base always = Chats · Calls · Games, contacts, WhatsApp-like settings. ON adds Discover tab, radius/area settings, "Who can find me", badges/credits/wallet shortcuts, Quick match. OFF = Contacts only (hidden from Discover/radius/Quick match/stranger challenge links, strangers can't start chats, old stranger chats kept read-only/archivable, friendly "turn on" card, one reminder after 30 days). USER: invited contacts ALWAYS keep working free in both modes and must NOT be mixed with stranger chats: Chats screen has two tabs at the top, "Contacts" and "New people", each with its own unread badge (notification dot/count) so the user switches between the two kinds easily; "New people" tab only exists when ON (its chats stay archived when OFF). Block contact (silent, unblock in Settings → Blocked; block+report to admin; unblock doesn't restore free status until a new accepted request). Women can choose at setup; earnings unchanged.
++- [ ] 65. (approved idea 24, 2026-12-04; with task 58 step 1) "Meet new people nearby" switch, ONE WhatsApp-style setup that grows: base always = Chats · Calls · Games, contacts, WhatsApp-like settings. ON adds Discover tab, radius/area settings, "Who can find me", badges/credits/wallet shortcuts, Quick match. OFF = Contacts only (hidden from Discover/radius/Quick match/stranger challenge links, strangers can't start chats, old stranger chats kept read-only/archivable, friendly "turn on" card, one reminder after 30 days). USER: invited contacts ALWAYS keep working free in both modes and must NOT be mixed with stranger chats: Chats screen has two tabs at the top, "Personal Chats" and "Explore", each with its own unread badge (notification dot/count) so the user switches between the two kinds easily; "Explore" tab only exists when ON (its chats stay archived when OFF). Block contact (silent, unblock in Settings → Blocked; block+report to admin; unblock doesn't restore free status until a new accepted request). Women can choose at setup; earnings unchanged.
+ - [ ] 66. (approved idea 25, 2026-12-04; with tasks 58 step 1 + 65) "About" line (140 chars, presets, emoji, bad-word filter; contacts always, strangers only if allowed). Two profiles: contacts card (name, photo, About, phone/email only if chosen) and public card for strangers (first name, photos, age range, About if allowed, up to 3 chat goals: Friendship/Chat & fun/Games/Dating/Marriage/Language exchange/Just talk, hobbies, ~distance, badge; never phone/email/exact age/area name/contacts/last seen); public name/photo may differ; Discover filters by goals. EVERYONE starts Contacts-only (no Discover, no "strangers" wording). Deliberate "Enter Meet new people" flow (Chats menu + small card, never a push): intro/optional/leave any time → 18+ + rules → build public card → safety tips + what strangers see → optional selfie Verified (task 29); not repeated on return. One gentle card after 3 days of use. FULLY HIDDEN when OFF, enforced by rules: public card unreadable (old links/QR/saved → "This profile isn't available"), strangers can't send messages/gifts/calls/game or contact requests, frozen stranger chats, no photo/About/online/last seen for strangers, share + challenge links disabled; separate switch "people who have my number/email can find me" (off by default). ON again restores the public card.
+ - [ ] 67. (approved Q2, 2026-12-04) Automatic first search area from active users (lastActiveAt, last 7 days, Firestore count queries): <20 within 100 km → My country; <20 in the country → Worldwide (free for everyone while the app is new); else 20 km; the user can still change it. Replaces START_WIDE_WHILE_FEW_USERS. Remove the distance picker from setup (fixes BUG-042). Cache counts (e.g. once per hour) to stay within free limits.
+ - [ ] 68. (approved 2026-12-04, small, after task 44 merge) Bad-word filter tweaks: remove short abbreviations (mc, bc and similar) and any normal Hindi/Hinglish words; keep only clear abuse/insults; per run 30: drop bc, mc, kutte (and fix "kute"=cute being caught by repeated-letter folding), allow kamina/kamine/harami by default (admin can add back), avoid catching names/other meanings where possible (Dick, Randi as names; cock/prick/tits bird/verb senses: consider context or allow-list);  abuse warning counter resets after 30 days without abusive sends.
+@@ -430,3 +430,7 @@ Local / no-server parts can start now; parts marked (server) wait for task 30.
+ - Agent state 2026-12-08: task 108 built (3e5e9f0); run 52 full e2e 37/37, rules PASS, no bugs; e2e:backend NOT RUN (PC low memory) → rerun later. Task 54 BUILT (db990f5 snakes, a200988 checkers, 1cb20c6 ludo, 46d2080 chess; e2e 41/41, rules 89/89; 2D only, 3D + Quick match/Play tab NOT done; rules CHANGED boardGames; known: global rounded-button position:relative CSS in styles.css). task 108 home FIX DONE (f86cdea; opens on Contacts home, bottom bar Home|Wallet|You; on Redmi, screenshot checked). Run 53 FULL PASS (e2e 41/41, backend 41/41, rules 89/89, no bugs). 54b 3D chess BUILT, UNCOMMITTED (public/games3d/chess.glb 268 KB, chess-3d-scene.tsx; chess e2e 1/1; previews assets-src/screens/games3d/). Squares fixed (UV exact, top-down render assets-src/screens/games3d/chess-topdown.png, ~102 px each); a1 black piece was a legal rook move, not a bug (new e2e check). STILL UNCOMMITTED, WAITING on user approval of renders (questions.md). Run 54: set-as-main = BUG-079 (MEDIUM; 1st tap >30 s dev, then ~1.1 s; face check re-run in setMainPhoto local-api.ts:3145; no feedback on the button). BUG-079 FIXED (bf822df; photos/profile/privacy/discover pass both modes, rules 89/89). Run 55 PASS: BUG-079 verified (main shows in 110-350 ms with Saving…; 1st-ever check still 17-30 s in background on dev server). 54b-fix DONE, UNCOMMITTED (3D always first, 2D only on failure; colours fixed a1 dark/h1 light; white pieces = mirrored black shapes in ivory; gold A–H/1–8; chess+checkers e2e 3x pass). WAITING on user approval of renders (questions.md). Main session saw: white king/queen tops look slightly misshapen in the render. models2 added to .gitignore. 108b+108c DONE (bdc2978; on Redmi, screenshot checked; scripts/e2e/run-e2e.mjs UNCOMMITTED: has 108b tests + chess hunks, commit with chess). Run 56: e2e 40/41 (chess 3D tap flake under memory load, passes alone 2/2); then (main session) test:rules 89/89, e2e:backend PASS. credits→tokens wording DONE (ea91b87; legal pages regenerated → user must recopy WordPress privacy page; run-e2e.mjs text changes uncommitted with chess). Run 57 PASS (wording). Task 55 emoji bar DONE (31c6e45; 5 game suites pass, rules 91/91; firestore.rules CHANGED gameReactions; e2e checks in uncommitted run-e2e.mjs). QUEUED small (user 2026-12-09): add the plain smile 😊 (and 🙂) to the game emoji list FIRST in the bar (code + firestore.rules fixed list + tests). Run 58 PASS (emoji; games/chat/safety, backend 7/7, rules 91/91). 😊🙂 + demo block check DONE (2258c5a; tictactoe/checkers/safety pass, rules pass; tester re-checks with the next run). NOW: feature-builder on 3D snakes and ladders (walk), then then 3D for ALL other games one by one (user 2026-12-09 re-confirmed): snakes and ladders (box-by-box walk), ludo (walk), checkers, tic-tac-toe; same rules as chess (3D first, 2D on failure, equal squares, renders to user). Seen by main session: app screenshot shows a black piece standing on/over the bottom-left corner (a1) — check; white pieces look lumpy. NEXT after approval: commit, 108b badges + 108c rename, 55 emoji bar, other 3D games. (was: FIX task 108 home (open on Contacts home, Chats/Home first tab, remove bottom Find tab, start route + after-login redirect go to home; reinstall debug APK on the Redmi + screenshot for the user). (2) e2e-tester on task 54 + e2e:backend (3rd task → full run). Debug APK with 108+54 installed on Redmi for the user to look at.
+ - APPROVED 2026-12-05 (user OK): after the current tester finishes, main session kills leftover node/chrome test processes and removes worktrees agent-a4e8b550 (task 77, merged) and agent-aafdf9d1 (empty); keep agent-a1bbc8a3 (task 30). Rule: every test run must stop its own dev servers/browsers when done (8 GB RAM PC; Android Studio hangs otherwise).
+ - 2026-12-05 12:01: an unknown `git stash` (stash@{0}) hid all uncommitted work. Tracking .md files restored from it. Uncommitted CODE in the stash (economy.ts, wallet.tsx, chats.$id.tsx, discover.tsx, legal-content.ts, run-e2e.mjs, hosting/*) NOT restored yet: restore after the tester finishes. Do not drop the stash.
++
++## Home tab names (22 December 2026)
++
++**Personal Chats** replaces the earlier **Contacts** or **Chats** tab for free conversations. **Explore** replaces **Find new people** for discovery and ongoing conversations with new people. The **Find friends** switch on Home controls whether Explore appears.
+diff --git a/scripts/e2e/run-e2e.mjs b/scripts/e2e/run-e2e.mjs
+index 5bdcd72..ca38a48 100644
+--- a/scripts/e2e/run-e2e.mjs
++++ b/scripts/e2e/run-e2e.mjs
+@@ -342,6 +342,28 @@ const suites = {
+ 
+   // Task 16: free messages reset daily (women 50 / men 10, all chats together) with the paywall ON;
+   // unlimited with it OFF. Gifts (task 106): free with the paywall OFF, everyone pays with it ON.
++  async freechat(page) {
++    await freshUser(page, { email: "freechat@t.io", gender: "man" });
++    const result = await inApp(page, async ({ api, store }) => {
++      const row = { lastBody: "hello", lastAt: new Date().toISOString(), unread: 1 };
++      const id = store.applyRemoteConversation("peer-one", row);
++      const other = store.applyRemoteConversation("peer-two", row);
++      store.applyRemoteConversation("peer-one", { ...row, freeChat: true });
++      const before = store.getWallet().credits;
++      const left = store.freeSendsLeft();
++      for (let i = 0; i < 25; i++) {
++        if (!(await api.sendMessage({ data: { conversationId: id, body: "hello " + i } })).ok) throw Error("send failed");
++      }
++      const inbox = (await api.listInbox()).conversations;
++      return {
++        free: inbox.find(c => c.id === id).contact,
++        other: inbox.find(c => c.id === other).contact,
++        private: !store.isContactConversation(id),
++        unchanged: before === store.getWallet().credits && left === store.freeSendsLeft(),
++      };
++    });
++    assert(result.free && !result.other && result.private && result.unchanged, JSON.stringify(result));
++  },
+   async dailyfree(page) {
+     const run = async (email, gender) => {
+       await freshUser(page, { email, gender });
+@@ -3689,7 +3711,8 @@ const suites = {
+     // UI: B's Contacts tab lists A; the chat shows it's a free contact chat; searching shows a message.
+     await inApp(page, async ({ store }) => store.localSignIn("conB@t.io", "test1234"));
+     await page.goto(`${BASE}/chats`);
+-    assert((await page.getByTestId("chats-tab-contacts").innerText()).trim() === "Chats", "first Home tab is called Chats");
++    assert((await page.getByTestId("chats-tab-contacts").innerText()).trim() === "Personal Chats", "first Home tab is called Personal Chats");
++    assert((await page.getByTestId("chats-tab-find").innerText()).trim().startsWith("Explore"), "second Home tab is called Explore");
+     await page.getByTestId("chats-tab-contacts").click();
+     await page.getByTestId("contact-row").first().waitFor({ timeout: 15000 });
+     // Task 108b: unread contact activity shows as a number on the Contacts tab (hidden while that tab is open).
+@@ -3701,9 +3724,11 @@ const suites = {
+     await page.reload();
+     await page.getByTestId("chats-tab-find").click();
+     await page.getByTestId("tab-badge-contacts").waitFor({ timeout: 10000 });
++    assert(await page.getByTestId("home-fab").count() === 0, "Explore hides the add-contact button");
+     assert((await page.getByTestId("tab-badge-contacts").innerText()).trim() === "3", "task 108b: Contacts tab badge counts contact activity");
+-    assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: contact activity doesn't badge Find new people");
++    assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: contact activity doesn't badge Explore");
+     await page.getByTestId("chats-tab-contacts").click();
++    assert(await page.getByTestId("home-fab").isVisible(), "Personal Chats shows the add-contact button");
+     assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: badge clears on the open tab");
+     // Task 110: WhatsApp-style home: RadiusMeet title, Search, chips, one list, Admin/Sign out in the menu.
+     assert((await page.getByTestId("home-title").innerText()).trim() === "RadiusMeet", "task 110: RadiusMeet title on the home");
+@@ -3848,10 +3873,10 @@ const suites = {
+     await page.getByTestId("contacts-tab").waitFor();
+     await page.waitForTimeout(800);
+     assert(await page.getByTestId("meet-invite").count() === 0, "invite card is not repeated after dismiss");
+-    // vc19: heading "Home"; the Find new people tab is hidden while Find friends is OFF.
++    // vc19: heading "Home"; the Explore tab is hidden while Find friends is OFF.
+     assert((await page.locator("h1").first().innerText()).trim() === "RadiusMeet", "task 110: home title is RadiusMeet");
+-    assert(await page.getByTestId("chats-tab-find").count() === 0, "no Find new people tab while Find friends is off");
+-    assert(await page.getByTestId("tab-badge-find").count() === 0, "no Find new people badge while Find friends is off");
++    assert(await page.getByTestId("chats-tab-find").count() === 0, "no Explore tab while Find friends is off");
++    assert(await page.getByTestId("tab-badge-find").count() === 0, "no Explore badge while Find friends is off");
+     await page.getByTestId("discoverable-button").click();
+     await page.getByTestId("meet-flow").waitFor();
+     await page.getByTestId("meet-next").click();
+@@ -3888,7 +3913,7 @@ const suites = {
+     await page.screenshot({ path: path.join(OUT, "meet-flow-safety.png") });
+     await page.getByTestId("meet-turn-on").click();
+     await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "true", null, { timeout: 15000 });
+-    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "turning on opens Find new people");
++    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "turning on opens Explore");
+     assert(!/Find/.test(await page.getByTestId("bottom-tabs").innerText()), "still no bottom Find tab when Discoverable is ON");
+     await page.getByTestId("bottom-tab-wallet").waitFor({ timeout: 10000 }); // task 110c: Wallet back when ON
+     // Task 110d: +30 (and the 20 founding tokens for a founding member) once on the first turn-on; OFF then ON again gives no second bonus.
+@@ -3972,7 +3997,7 @@ const suites = {
+     await page.getByTestId("chats-tab-contacts").click();
+     await page.getByTestId("tab-badge-find").waitFor({ timeout: 10000 });
+     assert(await page.getByTestId("home-row").count() === 0, "task 110b: chats with new people stay out of the Chats tab");
+-    assert((await page.getByTestId("tab-badge-find").innerText()).trim() === "2", "task 108b: Find new people tab badge counts stranger messages");
++    assert((await page.getByTestId("tab-badge-find").innerText()).trim() === "2", "task 108b: Explore tab badge counts stranger messages");
+     assert(await page.getByTestId("tab-badge-contacts").count() === 0, "task 108b: stranger messages don't badge the Contacts tab");
+     const quiet = await page.evaluate(async () => {
+       const w = await import("/src/lib/stranger-world.ts");
+@@ -3988,15 +4013,15 @@ const suites = {
+     });
+     assert(!quiet.home && quiet.loudFind && !quiet.loudOff && !quiet.badgeFind, `stranger alert rules: ${JSON.stringify(quiet)}`);
+     await page.getByTestId("tab-badge-find").click();
+-    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "tapping the badge opens Find new people");
++    assert(await page.getByTestId("chats-tab-find").getAttribute("aria-selected") === "true", "tapping the badge opens Explore");
+     assert(await page.getByTestId("tab-badge-find").count() === 0, "task 108b: badge clears on the open tab");
+     await page.getByTestId("chats-tab-contacts").click();
+     // Turning Discoverable OFF from the button hides the badge.
+     await page.getByTestId("discoverable-button").click();
+     await page.getByTestId("meet-leave-confirm").click();
+     await page.waitForFunction(() => document.querySelector("[data-testid=discoverable-button]")?.getAttribute("aria-checked") === "false", null, { timeout: 15000 });
+-    assert(await page.getByTestId("tab-badge-find").count() === 0, "OFF hides the Find new people badge");
+-    assert(await page.getByTestId("chats-tab-find").count() === 0, "vc19: OFF hides the Find new people tab");
++    assert(await page.getByTestId("tab-badge-find").count() === 0, "OFF hides the Explore badge");
++    assert(await page.getByTestId("chats-tab-find").count() === 0, "vc19: OFF hides the Explore tab");
+ 
+     // Tokens to someone who is away are charged only once they can read it (back ON).
+     const pay = await inApp(page, async ({ api, store, arg }) => {
+diff --git a/scripts/rules/firestore-rules.spec.mjs b/scripts/rules/firestore-rules.spec.mjs
+index 83eb98d..bed09ae 100644
+--- a/scripts/rules/firestore-rules.spec.mjs
++++ b/scripts/rules/firestore-rules.spec.mjs
+@@ -259,6 +259,19 @@ describe("wallet mirror (BUG-037)", () => {
+ });
+ 
+ describe("conversations + messages (BUG-017)", () => {
++  test("only the receiving admin can waive their own chat, and ordinary sends preserve it", async () => {
++    const ref = (uid, admin = false) => doc(db(uid, { admin }), "conversations", CONV);
++    const waiver = { freeChatMessage: "m1" };
++    await assertSucceeds(sendBatch(db(A), A, B));
++    await assertFails(updateDoc(ref(B), waiver));
++    await assertFails(updateDoc(ref(C, true), waiver));
++    await assertFails(updateDoc(ref(A, true), waiver));
++    await assertFails(updateDoc(ref(B, true), { freeChatMessage: "missing" }));
++    await assertFails(updateDoc(ref(B, true), { ...waiver, lastBody: "changed" }));
++    await assertSucceeds(updateDoc(ref(B, true), waiver));
++    await assertSucceeds(sendBatch(db(A), A, B, { id: "m2" }));
++    await assertFails(updateDoc(ref(A), { freeChatMessage: deleteField(), lastSender: A }));
++  });
+   test("members can send and read; others can't read", async () => {
+     await assertSucceeds(sendBatch(db(A), A, B));
+     await assertSucceeds(getDoc(doc(db(B), "conversations", CONV)));
+diff --git a/src/components/chat-sync.tsx b/src/components/chat-sync.tsx
+index 0d9d638..cbbcb32 100644
+--- a/src/components/chat-sync.tsx
++++ b/src/components/chat-sync.tsx
+@@ -32,6 +32,8 @@ export function ChatSync() {
+     };
+     void check();
+     return watchRemoteInbox(() => {
++      void qc.invalidateQueries({ queryKey: ["chat"] });
++      void qc.invalidateQueries({ queryKey: ["safety"] });
+       void qc.invalidateQueries({ queryKey: ["inbox"] });
+       void check();
+     });
+diff --git a/src/components/meet-new-people.tsx b/src/components/meet-new-people.tsx
+index 06d129f..e0013b1 100644
+--- a/src/components/meet-new-people.tsx
++++ b/src/components/meet-new-people.tsx
+@@ -37,13 +37,13 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
+         {!returning ? <p className="text-xs text-muted" data-testid="meet-step">Step {step} of 4</p> : null}
+         {step === 1 ? (
+           <>
+-            <h2 className="mt-1 font-display text-2xl">Find new people</h2>
++            <h2 className="mt-1 font-display text-2xl">Explore</h2>
+             <p className="mt-2 text-sm text-muted">
+-              This is optional. Here you can find and chat with people nearby who also chose to be here.
++              Turn on Find friends to meet people nearby and keep chatting with them in Explore.
+             </p>
+             <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
+-              <li>Your contacts and their free chats don't change.</li>
+-              <li>Turn it off any time with the Find friends button on Chats. Then you look offline to new people.</li>
++              <li>Your free conversations stay in Personal Chats.</li>
++              <li>Turn it off any time with the Find friends button on Home. Then you look offline to new people.</li>
+             </ul>
+             <div className="mt-5 flex justify-end gap-2">
+               <button type="button" className={ghost} onClick={onClose}>Not now</button>
+diff --git a/src/components/welcome.tsx b/src/components/welcome.tsx
+index 17028c0..ddf8b85 100644
+--- a/src/components/welcome.tsx
++++ b/src/components/welcome.tsx
+@@ -56,7 +56,7 @@ export function WelcomeSettings({ name }: { name: string }) {
+       className="my-4 space-y-3 rounded-2xl border border-border bg-surface p-4 text-sm"
+     >
+       <legend className="px-1 text-lg font-medium">Personal welcome</legend>
+-      <p>People who accept will see your contact profile and chat with <strong>{name}</strong> for free in Contacts. Support queries stay in Admin.</p>
++      <p>People who accept will see your contact profile and chat with <strong>{name}</strong> for free in Personal Chats. Support queries stay in Admin.</p>
+       <label className="flex gap-2">
+         <input
+           type="checkbox"
+@@ -160,7 +160,7 @@ export function WelcomeCard() {
+       });
+     } catch {
+       setError(
+-        "Couldn't open chat. Check your connection or refresh Contacts.",
++        "Couldn't open chat. Check your connection or refresh Personal Chats.",
+       );
+     } finally {
+       setBusy(false);
+diff --git a/src/lib/chat-remote.ts b/src/lib/chat-remote.ts
+index a12ff12..52ce32d 100644
+--- a/src/lib/chat-remote.ts
++++ b/src/lib/chat-remote.ts
+@@ -14,6 +14,7 @@ import { notifyContact } from "@/lib/notify";
+ import {
+   collection,
+   doc,
++  getDocsFromServer,
+   increment,
+   limit,
+   onSnapshot,
+@@ -43,7 +44,26 @@ export type RemoteMessage = {
+   createdAt: string;
+ };
+ 
++// Check the full history, since the live message window may omit the first message.
++export async function incomingChatStart(peer: string) {
++  const me = await remoteChatUid("user", peer);
++  const db = getFirebaseDb();
++  if (!me || !db) return null;
++  const thread = doc(db, "conversations", conversationIdFor(me, peer));
++  const first = (await getDocsFromServer(query(collection(thread, "messages"), orderBy("createdAt"), limit(1)))).docs[0];
++  const msg = first?.data();
++  return msg?.senderUid === peer && msg.kind === "text" && msg.payload == null
++    ? { thread, messageId: first.id } : null;
++}
++
++export async function makeChatFree(peer: string) {
++  const start = await incomingChatStart(peer);
++  if (!start) throw new Error("Ineligible conversation");
++  await updateDoc(start.thread, { freeChatMessage: start.messageId });
++}
++
+ export type RemoteConversation = {
++  freeChat?: boolean;
+   peerUid: string;
+   lastBody: string;
+   lastAt: string;
+@@ -108,6 +128,7 @@ const firestoreImpl: RemoteChatImpl = {
+     const q = query(collection(db, "conversations"), where("members", "array-contains", me));
+     return onSnapshot(
+       q,
++      { includeMetadataChanges: true },
+       (snap) => {
+         const rows: RemoteConversation[] = [];
+         snap.forEach((d) => {
+@@ -116,6 +137,7 @@ const firestoreImpl: RemoteChatImpl = {
+           if (!peerUid) return;
+           rows.push({
+             peerUid,
++            freeChat: !d.metadata.hasPendingWrites && typeof d.get("freeChatMessage") === "string",
+             lastBody: x.lastBody ?? "",
+             lastAt: new Date(x.lastAt ?? 0).toISOString(),
+             unread: x.unread?.[me] ?? 0,
+diff --git a/src/lib/legal-content.ts b/src/lib/legal-content.ts
+index f7731cf..dde9e56 100644
+--- a/src/lib/legal-content.ts
++++ b/src/lib/legal-content.ts
+@@ -153,7 +153,7 @@ export const PRIVACY: LegalDoc = {
+     {
+       h: "Tokens, purchases and earnings",
+       p: [
+-        "Purchases: tokens and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Paid chat is currently switched off.",
++        "Purchases: tokens and subscriptions are bought through Google Play Billing. We receive the order ID, product and purchase token, never your card or UPI details. Personal Chats are free. In Explore, messages beyond the daily allowance may cost tokens.",
+         "Wallet: your token balance, earnings and a history of token changes are kept on your phone and mirrored to Firestore so they are restored when you sign in again.",
+         "Eligible users can earn tokens and request a withdrawal. For that we store the payout details you enter and the withdrawal history, used only to process and check payments.",
+       ],
+@@ -168,7 +168,7 @@ export const PRIVACY: LegalDoc = {
+       h: "Who can see it",
+       p: [
+         "Other signed-in users see your public profile, main photo and rounded area (never your email, phone or precise location), and your other photos only if you reveal them.",
+-        "Find friends: while Find friends is ON, new people nearby can find your public profile and message you. Turn it OFF any time with the Find friends button on Chats: new people then see you offline and only your contacts can chat with you.",
++        "Turn on Find friends on Home to see Explore. People nearby can then find your public profile and message you. Turning it off hides Explore and makes you appear offline to new people. Your Personal Chats stay available.",
+         "The RadiusMeet admin can see reports, selfies, photos held for review and payment records, to moderate the app.",
+         "Third parties that process data only to run their part of the app: Google Play (app delivery, billing, install referrer), Google Firebase Authentication and Firestore (accounts and data storage), metered.ca (call relay) and OpenStreetMap Nominatim (place names). We may also disclose data when the law requires it.",
+       ],
+diff --git a/src/lib/local-api.ts b/src/lib/local-api.ts
+index 7bd5360..ddb42ff 100644
+--- a/src/lib/local-api.ts
++++ b/src/lib/local-api.ts
+@@ -115,6 +115,7 @@ import {
+   adminReviewPhoto,
+   isDiscoverableProfile,
+   isContactConversation,
++  isFreeConversation,
+   isContactWith,
+   listMyContactLinks,
+   getContactLink,
+@@ -1642,10 +1643,10 @@ export async function listInbox() {
+     discoverable,
+     // Task 108: stranger activity for the badge on the Discoverable button (none while OFF).
+     stranger_unread: discoverable
+-      ? convs.reduce((n, c) => n + (!(c.peerKind === "user" && isContactConversation(c.id)) ? (c.unread ?? 0) : 0), 0)
++      ? convs.reduce((n, c) => n + (!(c.peerKind === "user" && isFreeConversation(c.id)) ? (c.unread ?? 0) : 0), 0)
+       : 0,
+     // Task 108b: unread contact activity (messages, gifts, calls, game moves) for the Contacts tab badge.
+-    contact_unread: convs.reduce((n, c) => n + (c.peerKind === "user" && isContactConversation(c.id) ? (c.unread ?? 0) : 0), 0),
++    contact_unread: convs.reduce((n, c) => n + (c.peerKind === "user" && isFreeConversation(c.id) ? (c.unread ?? 0) : 0), 0),
+     conversations: convs.map((c) => {
+       let peerName = "Chat";
+       let peerAge: number | null = null;
+@@ -1665,7 +1666,7 @@ export async function listInbox() {
+         peerAge = p?.age ?? null;
+         peerOnline = presence.get(c.peerId)?.online ?? false;
+       }
+-      const contact = c.peerKind === "user" && isContactConversation(c.id);
++      const contact = c.peerKind === "user" && isFreeConversation(c.id);
+       // Task 108: a stranger with Discoverable off looks offline.
+       if (!contact && c.peerKind === "user" && getProfile(c.peerId) && !isDiscoverableProfile(getProfile(c.peerId))) peerOnline = false;
+       return {
+@@ -1775,6 +1776,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
+   const wallet = getWallet();
+   // Task 58: contact chat: free always (no credits, no paywall, no earnings).
+   const contact = conv.peerKind === "user" && isContactConversation(conv.id);
++  const free = contact || !!conv.freeChat;
+   const messages = getMessages(conv.id).map((m) => {
+     const locked = m.sender === "peer" && m.locked;
+     return {
+@@ -1811,10 +1813,12 @@ export async function getChat(args: { data: { conversationId: string } }) {
+       free_reads_per_chat: ECONOMY.freeReadsPerChat,
+       free_sends_per_day: freeMessagesPerDay(),
+       // Task 107: gifts are free only in contact/demo chats (low early prices elsewhere).
+-      free_gifts: contact || conv.peerKind === "sample",
+-      free_3d_gifts: contact || conv.peerKind === "sample",
++      free_gifts: free || conv.peerKind === "sample",
++      free_3d_gifts: free || conv.peerKind === "sample",
+       free_chats_max: ECONOMY.freeChatsOnSignup,
+-      chat_paywall: isChatPaywallEnabled() && !contact,
++      chat_paywall: isChatPaywallEnabled() && !free,
++      free_chat: !!conv.freeChat,
++      can_make_free: !free && conv.peerKind === "user" && !!getProfile()?.isAdmin && conv.ownerId === getSessionUserId(),
+       contact,
+       woman_reply_free: isWomanReplyFree(conv.id),
+       // Task 50: demo profile chats are free; gifts and calls are off.
+@@ -1822,7 +1826,7 @@ export async function getChat(args: { data: { conversationId: string } }) {
+       // Task 23: men can send some of their tokens to the woman they chat with (real members only).
+       // BUG-018: hidden until the server (task 30) can credit a receiver on another phone.
+       can_gift_tokens:
+-        !contact &&
++        !free &&
+         conv.peerKind === "user" &&
+         getProfile()?.gender !== "woman" &&
+         !isBackendConfigured() &&
+@@ -1865,7 +1869,7 @@ export const PAUSED_MESSAGE = "This chat is paused: Find friends is off. Contact
+ async function isConversationPaused(conversationId: string): Promise<boolean> {
+   const conv = getConversation(conversationId);
+   if (!conv) return false;
+-  if (conv.peerKind === "user" && isContactConversation(conv.id)) return false;
++  if (conv.peerKind === "user" && isFreeConversation(conv.id)) return false;
+   return !isDiscoverableProfile(getProfile());
+ }
+ 
+@@ -1874,7 +1878,7 @@ export const AWAY_MESSAGE = "Away, will see your message later";
+ /** Task 108: a stranger who turned Discoverable off: shown offline, no ringing, messages wait. */
+ async function isPeerAway(conversationId: string): Promise<boolean> {
+   const conv = getConversation(conversationId);
+-  if (!conv || conv.peerKind !== "user" || isContactConversation(conv.id)) return false;
++  if (!conv || conv.peerKind !== "user" || isFreeConversation(conv.id)) return false;
+   const local = getProfile(conv.peerId);
+   if (local) return !isDiscoverableProfile(local);
+   if (isFirebaseConfigured() && getFirebaseCurrentUser()) {
+@@ -2087,6 +2091,7 @@ export async function sendGameInviteLine(args: { data: { conversationId: string
+ 
+ /** Inbox listener: Firestore conversations -> local inbox rows. Returns unsubscribe. */
+ export function watchRemoteInbox(onChange: () => void): () => void {
++  const owner = getSessionUserId();
+   let unsub: (() => void) | null = null;
+   let stopped = false;
+   void remoteChat()
+@@ -2094,6 +2099,7 @@ export function watchRemoteInbox(onChange: () => void): () => void {
+     .then((me) => {
+       if (!me || stopped) return;
+       unsub = remoteChat().watchInbox(me, (rows) => {
++        if (stopped || getSessionUserId() !== owner) return;
+         for (const r of rows) {
+           if (isBlockedEitherWay(r.peerUid)) continue;
+           applyRemoteConversation(r.peerUid, r);
+@@ -2198,7 +2204,7 @@ export async function sendGift(args: { data: { conversationId: string; giftId: s
+     return { ok: false as const, reason: "paused" as const, message: PAUSED_MESSAGE };
+   }
+   // Task 58: contact chats: every gift is free (no credits, no daily limit, no earnings).
+-  const contact = isContactConversation(args.data.conversationId);
++  const contact = isFreeConversation(args.data.conversationId);
+   // BUG-056: demo chats can get free 3D gifts (paywall off); nothing paid.
+   if (isDemoConversation(args.data.conversationId) && (!is3D || isChatPaywallEnabled())) {
+     return { ok: false as const, reason: "demo" as const, message: DEMO_NO_PAID };
+@@ -2267,7 +2273,7 @@ export async function sendGiftTokens(args: { data: { conversationId: string; tok
+     return { ok: false as const, reason: "error" as const, message: "Pick an amount" };
+   }
+   if (await isConversationBlocked(args.data.conversationId)) return { ok: false as const, reason: "blocked" as const };
+-  if (isContactConversation(args.data.conversationId) || (await isConversationPaused(args.data.conversationId))) {
++  if (isFreeConversation(args.data.conversationId) || (await isConversationPaused(args.data.conversationId))) {
+     return { ok: false as const, reason: "error" as const, message: "Gift tokens are not available in this chat." };
+   }
+   if (isBackendConfigured()) {
+@@ -2381,7 +2387,7 @@ async function startCall(kind: CallKind, conversationId: string) {
+   }
+   const callRef = `${conversationId}:${Date.now()}`;
+   // Task 58: calls with a contact are free.
+-  const contactCall = isContactConversation(conversationId);
++  const contactCall = isFreeConversation(conversationId);
+   const freeCall = rates.connect <= 0 && rates.perMinute <= 0;
+   if (me?.isAdmin || contactCall || freeCall) {
+     setPendingFee(conversationId, { fee: 0, ref: callRef });
+@@ -2394,7 +2400,7 @@ async function startCall(kind: CallKind, conversationId: string) {
+       creditsCharged: 0,
+       practice: true as const,
+       ringSeconds: 8,
+-      message: contactCall ? "Contact call: free." : freeCall && !me?.isAdmin ? "Free call. Ringing…" : "Admin — free call.",
++      message: contactCall ? "Free call." : freeCall && !me?.isAdmin ? "Free call. Ringing…" : "Admin — free call.",
+     };
+   }
+ 
+@@ -2466,7 +2472,7 @@ function tickCallMinute(kind: CallKind, conversationId?: string) {
+   }
+   const me = getProfile();
+   const cost = callRates(kind).perMinute;
+-  if (me?.isAdmin || cost <= 0 || (conversationId && isContactConversation(conversationId))) {
++  if (me?.isAdmin || cost <= 0 || (conversationId && isFreeConversation(conversationId))) {
+     return { ok: true as const, creatorShareCredits: 0, creditsCharged: 0 };
+   }
+   const spent = spendCredits(cost, { reason: `call_minute_${kind}`, conversationId, kind: "call_minute" });
+@@ -3487,7 +3493,7 @@ export async function setDiscoverable(args: { data: { on: boolean } }) {
+   }
+   // Task 108: back ON: one line "N new messages from new people" (unread stranger chats while away).
+   const newFromPeople = args.data.on
+-    ? listConversations().reduce((n, c) => n + (c.peerKind === "user" && !isContactConversation(c.id) ? (c.unread ?? 0) : 0), 0)
++    ? listConversations().reduce((n, c) => n + (c.peerKind === "user" && !isFreeConversation(c.id) ? (c.unread ?? 0) : 0), 0)
+     : 0;
+   return { ok: true as const, discoverable: args.data.on, newFromPeople };
+ }
+diff --git a/src/lib/local-store.ts b/src/lib/local-store.ts
+index 89355a7..0865e1c 100644
+--- a/src/lib/local-store.ts
++++ b/src/lib/local-store.ts
+@@ -333,6 +333,7 @@ export type SupportMessage = {
+ };
+ 
+ export type LocalConversation = {
++  freeChat?: boolean;
+   id: string;
+   peerId: string;
+   peerKind: "sample" | "user";
+@@ -1094,7 +1095,7 @@ export function spendCredits(
+   // Task 50: never spend credits on a demo profile (the API refuses these first; this is the backstop).
+   if (meta?.conversationId && isDemoConv(s, meta.conversationId)) return { ok: false, reason: "paywall", wallet: { ...w } };
+   // Task 58: contact chats are always free (the API skips charges; this is the backstop).
+-  if (meta?.conversationId && isContactConv(s, meta.conversationId)) return { ok: true, wallet: { ...w } };
++  if (meta?.conversationId && isFreeConv(s, meta.conversationId)) return { ok: true, wallet: { ...w } };
+   const paid = debit(w, amount);
+   s.wallets[id] = w;
+   if (meta?.conversationId && meta.kind) recordSpend(s, id, meta.conversationId, meta.kind, amount, paid);
+@@ -1139,7 +1140,7 @@ export function countMySendsToday(kind: MessageKind = "text", now = new Date()):
+   const me = s.sessionUserId;
+   if (!me) return 0;
+   // Demo chats are free and don't use up the daily free messages (task 50).
+-  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isContactConv(s, c.id)).map((c) => c.id));
++  const mine = new Set(s.conversations.filter((c) => c.ownerId === me && c.peerKind !== "sample" && !isFreeConv(s, c.id)).map((c) => c.id));
+   return s.messages.filter(
+     // Game invite lines never count (games never touch free messages or tokens).
+     (m) => mine.has(m.conversationId) && m.sender === "me" && (m.kind ?? "text") === kind && m.payload !== GAME_INVITE_PAYLOAD && sameLocalDay(m.createdAt, now),
+@@ -1157,12 +1158,12 @@ export function freeMessagesPerDay(): number {
+  * Free sends left TODAY, across all chats (9999 = unlimited). The argument is ignored
+  * (kept so older callers still work): the free count is daily, not per chat.
+  */
+-export function freeSendsLeft(_conversationId?: string): number {
++export function freeSendsLeft(conversationId?: string): number {
+   // Task 107: the daily free messages apply always (low early prices), plan or not.
+   const s = read();
+   const id = s.sessionUserId;
+   if (!id) return 0;
+-  if (s.profiles[id]?.isAdmin) return 9999;
++  if (s.profiles[id]?.isAdmin || (conversationId && isFreeConv(s, conversationId))) return 9999;
+   return Math.max(0, freeMessagesPerDay() - countMySendsToday("text"));
+ }
+ 
+@@ -1175,7 +1176,7 @@ export function nextPeerReplyShouldBeFree(conversationId: string): boolean {
+   const w = ensureWallet(s, id);
+   if (w.hasPlan || s.profiles[id]?.isAdmin) return true;
+   if (isDemoConv(s, conversationId)) return true;
+-  if (isContactConv(s, conversationId)) return true;
++  if (isFreeConv(s, conversationId)) return true;
+   if (womanReplyIsFree(s, id, conversationId)) return true;
+   return countPeerTexts(conversationId) < ECONOMY.freeReadsPerChat;
+ }
+@@ -1196,7 +1197,7 @@ export function spendForSendText(conversationId: string, opts?: { defer?: boolea
+   // Task 50: texting a demo profile is always free and doesn't count.
+   if (isDemoConv(s, conversationId)) return { ok: true, freeLeft: freeSendsLeft() };
+   // Task 58: contact chats are free, always, and don't use up the daily free messages.
+-  if (isContactConv(s, conversationId)) return { ok: true, freeLeft: 9999 };
++  if (isFreeConv(s, conversationId)) return { ok: true, freeLeft: 9999 };
+   // Task 22: a woman never pays to reply to a man who is chatting with her.
+   if (womanReplyIsFree(s, id, conversationId)) return { ok: true, freeLeft: 9999 };
+ 
+@@ -1274,7 +1275,7 @@ export function canOpenNewChat():
+   if (!id) return { ok: false, reason: "chat_limit" };
+   const w = ensureWallet(s, id);
+   if (w.hasPlan || s.profiles[id]?.isAdmin) return { ok: true };
+-  if (s.conversations.filter((c) => c.ownerId === id && c.peerKind !== "sample" && !isContactConv(s, c.id)).length >= ECONOMY.freeChatsOnSignup) {
++  if (s.conversations.filter((c) => c.ownerId === id && c.peerKind !== "sample" && !isFreeConv(s, c.id)).length >= ECONOMY.freeChatsOnSignup) {
+     return { ok: false, reason: "chat_limit" };
+   }
+   return { ok: true };
+@@ -1721,7 +1722,7 @@ export function appendMessage(
+ /** Firestore conversation summary -> local inbox row (BUG-017). Creates the local chat if needed (no chat limit: the peer started it). */
+ export function applyRemoteConversation(
+   peerId: string,
+-  info: { lastBody: string; lastAt: string; unread: number },
++  info: { lastBody: string; lastAt: string; unread: number; freeChat?: boolean },
+ ): string | null {
+   const s = read();
+   const me = s.sessionUserId;
+@@ -1735,6 +1736,14 @@ export function applyRemoteConversation(
+     conv.lastBody = info.lastBody;
+     conv.lastAt = info.lastAt;
+   }
++  if (info.freeChat && !conv.freeChat) {
++    conv.freeChat = true;
++    for (const m of s.messages) {
++      if (m.conversationId !== conv.id) continue;
++      m.locked = false;
++      delete m.chargePending;
++    }
++  }
+   conv.unread = info.unread;
+   write(s);
+   return conv.id;
+@@ -1764,7 +1773,7 @@ export function mergeRemoteMessages(
+     const me = s.sessionUserId!;
+     const paid = ensureWallet(s, me).hasPlan || Boolean(s.profiles[me]?.isAdmin);
+     const locked =
+-      !isContactConv(s, conversationId) && !r.mine && r.kind === "text" && r.payload !== GAME_INVITE_PAYLOAD && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
++      !isFreeConv(s, conversationId) && !r.mine && r.kind === "text" && r.payload !== GAME_INVITE_PAYLOAD && isChatPaywallEnabled() && !paid && peerCount >= ECONOMY.freeReadsPerChat;
+     s.messages.push({
+       id: s.messageSeq++,
+       conversationId,
+@@ -1805,7 +1814,7 @@ export function unlockMessage(messageId: number):
+   if (!msg) return { ok: false, reason: "not_found" };
+   if (!msg.locked) return { ok: true };
+   // Task 50: nothing in a demo chat is ever paid for.
+-  if (isDemoConv(s, msg.conversationId) || isContactConv(s, msg.conversationId)) {
++  if (isDemoConv(s, msg.conversationId) || isFreeConv(s, msg.conversationId)) {
+     msg.locked = false;
+     write(s);
+     return { ok: true };
+@@ -2024,7 +2033,7 @@ export function setLedgerListener(fn: LedgerListener | null) {
+ function recordSpend(s: Store, spenderId: string, conversationId: string, kind: SpendKind, tokens: number, paid = tokens) {
+   const conv = s.conversations.find((c) => c.id === conversationId);
+   // Task 58: nothing is ever spent or earned in a contact chat.
+-  if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin || isContactConv(s, conversationId)) return;
++  if (!conv || conv.peerKind === "sample" || tokens <= 0 || s.profiles[spenderId]?.isAdmin || isFreeConv(s, conversationId)) return;
+   const receiver = conv.peerKind === "user" ? s.profiles[conv.peerId] : undefined;
+   const spender = s.profiles[spenderId];
+   const earns =
+@@ -2498,6 +2507,16 @@ function acceptedLink(s: Store, owner: string, peer: string): ContactLink | null
+   return l && l.status === "accepted" ? l : null;
+ }
+ 
++// Billing only. This never grants contact privileges or profile access.
++function isFreeConv(s: Store, conversationId: string): boolean {
++  return isContactConv(s, conversationId) || s.conversations.some(c =>
++    c.id === conversationId && c.ownerId === s.sessionUserId && c.peerKind === "user" && c.freeChat);
++}
++
++export function isFreeConversation(conversationId: string): boolean {
++  return isFreeConv(read(), conversationId);
++}
++
+ function isContactConv(s: Store, conversationId: string): boolean {
+   const c = s.conversations.find((x) => x.id === conversationId);
+   if (!c || c.peerKind !== "user" || !c.ownerId) return false;
+diff --git a/src/routes/call.$id.tsx b/src/routes/call.$id.tsx
+index 1205cff..9d9b163 100644
+--- a/src/routes/call.$id.tsx
++++ b/src/routes/call.$id.tsx
+@@ -158,7 +158,8 @@ function Call() {
+   const [cameraReady, setCameraReady] = useState(false);
+   const [cameraError, setCameraError] = useState<string | null>(null);
+   const [hasRemote, setHasRemote] = useState(false);
+-  const connectFee = audioOnly ? ECONOMY.audioCallStartCredits : ECONOMY.videoCallStartCredits;
++  const freeCall = q.data?.wallet.free_chat || q.data?.wallet.contact || meQ.data?.profile?.is_admin;
++  const connectFee = freeCall ? 0 : audioOnly ? ECONOMY.audioCallStartCredits : ECONOMY.videoCallStartCredits;
+   const freeSeconds = audioOnly ? ECONOMY.audioFreeSeconds : ECONOMY.videoFreeSeconds;
+   /** Per-minute credits charged during this call (caller only). */
+   const minuteCreditsRef = useRef(0);
+@@ -575,7 +576,7 @@ function Call() {
+             ) : null}
+           </>
+         ) : null}
+-        {connected && !isCallee && talkSec < freeSeconds ? (
++        {connected && !isCallee && !freeCall && talkSec < freeSeconds ? (
+           <p className="mt-3 text-sm text-muted">
+             First {freeSeconds}s free, then {audioOnly ? ECONOMY.audioCreditsPerMinute : ECONOMY.videoCreditsPerMinute} tokens/min
+           </p>
+diff --git a/src/routes/chats.$id.tsx b/src/routes/chats.$id.tsx
+index ba4ca29..67aff3f 100644
+--- a/src/routes/chats.$id.tsx
++++ b/src/routes/chats.$id.tsx
+@@ -1,3 +1,4 @@
++import { incomingChatStart, makeChatFree } from "@/lib/chat-remote";
+ import { ageRange } from "@/lib/public-card";
+ import { playFeedback } from "@/lib/sounds";
+ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+@@ -55,6 +56,16 @@ function Thread() {
+     queryKey: ["chat", id],
+     queryFn: () => getChat({ data: { conversationId: id } }),
+   });
++  const eligible = useQuery({
++    queryKey: ["incoming-chat", id, q.data?.peerId, Boolean(q.data?.messages.length)],
++    enabled: !!q.data?.wallet.can_make_free && !!q.data.messages.length,
++    queryFn: async () => !!(await incomingChatStart(q.data!.peerId)),
++    retry: false,
++  });
++  const move = useMutation({
++    mutationFn: makeChatFree,
++    onSuccess: () => qc.invalidateQueries({ queryKey: ["chat", id] }),
++  });
+   const safetyQ = useQuery({
+     queryKey: ["safety", id],
+     queryFn: () => getSafetyState({ data: { conversationId: id } }),
+@@ -335,9 +346,22 @@ function Thread() {
+         )}
+       </div>
+ 
++      {data.wallet.can_make_free && eligible.data && !safetyQ.data?.blocked ? (
++        <div className="mt-2 text-center">
++          <button type="button" disabled={move.isPending} data-testid="move-free-chat"
++            className="min-h-11 rounded-full border border-primary px-4 text-sm font-semibold text-primary disabled:opacity-50"
++            onClick={() => {
++              if (window.confirm("Move this conversation to Personal Chats for both of you? Messages, gifts and calls will be free permanently. No message or notification will be sent.")) move.mutate(data.peerId);
++            }}>
++            {move.isPending ? "Moving..." : "Move to free chat"}
++          </button>
++          {move.isError && <p role="alert" className="text-xs text-muted">Could not move this chat. Try again.</p>}
++        </div>
++      ) : null}
++
+       {isPaused && !safetyQ.data?.blocked ? (
+         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="paused-banner">
+-          This chat is paused because Find friends is off. Turn it on (top right of Chats) to reply. Contacts can always chat for free.
++          This chat is paused because Find friends is off. Turn it on at the top of Home to reply. Personal Chats are always free.
+         </p>
+       ) : q.data?.away && !isBlocked ? (
+         <p className="mt-3 rounded-2xl border border-border bg-surface px-3 py-2 text-xs text-muted" data-testid="away-banner">
+@@ -650,7 +674,7 @@ function Thread() {
+         <p data-testid="contact-chat-note" className="pb-2 text-[10px] text-muted">
+           Contact chat: messages, gifts and calls are always free.
+         </p>
+-      ) : data.wallet.demo ? (
++      ) : data.wallet.free_chat ? null : data.wallet.demo ? (
+         <p data-testid="demo-chat-note" className="pb-2 text-[10px] text-muted">
+           Demo profile: chatting and 3D gifts are free. Calls are only for real members.
+         </p>
+diff --git a/src/routes/chats.index.tsx b/src/routes/chats.index.tsx
+index 0e33cad..f6584f5 100644
+--- a/src/routes/chats.index.tsx
++++ b/src/routes/chats.index.tsx
+@@ -80,7 +80,7 @@ function useSilencedCalls() {
+ }
+ 
+ /**
+- * Task 108: WhatsApp-style home. Tab 1 = free chats with contacts, tab 2 = "Find new people"
++ * Task 108: WhatsApp-style home. Tab 1 = free chats with contacts, tab 2 = "Explore"
+  * (Discover, chats with new people), active only while Discoverable (top right) is ON.
+  */
+ type HomeChip = "all" | "unread";
+@@ -103,7 +103,7 @@ type HomeRow = {
+ /**
+  * Task 110: WhatsApp-style home. Title bar (RadiusMeet, Find friends switch, ⋮ menu with Admin /
+  * Sign out), Search, chips, one chat list newest first, round "+" = Add a contact sheet.
+- * The Contacts | Find new people tabs only exist while Find friends is ON.
++ * The Personal Chats | Explore tabs only exist while Find friends is ON.
+  */
+ function Inbox() {
+   const qc = useQueryClient();
+@@ -140,7 +140,7 @@ function Inbox() {
+     await Promise.all(["inbox", "me", "discover", "contacts"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+   };
+   const strangerRows = (q.data?.conversations ?? []).filter((c) => !c.contact);
+-  // Task 108b: number bubbles on the home tabs. Find new people: stranger messages + silenced
++  // Task 108b: number bubbles on the home tabs. Explore: stranger messages + silenced
+   // calls (none while Find friends is OFF). Contacts: unread contact activity. Hidden on the open tab.
+   const badges: Record<HomeTab, number> = {
+     contacts: q.data?.contact_unread ?? 0,
+@@ -196,7 +196,7 @@ function Inbox() {
+           <div className="relative">
+             <button
+               type="button"
+-              aria-label="Chats menu"
++              aria-label="Home menu"
+               data-testid="chats-menu"
+               className="grid size-9 place-items-center rounded-full text-fg"
+               onClick={() => setMenu((v) => !v)}
+@@ -260,8 +260,8 @@ function Inbox() {
+       ) : null}
+       {discoverable ? (
+         <div className="mt-3 flex gap-1 rounded-full border border-border p-1" role="tablist">
+-          {tabBtn("contacts", "Chats")}
+-          {tabBtn("find", "Find new people")}
++          {tabBtn("contacts", "Personal Chats")}
++          {tabBtn("find", "Explore")}
+         </div>
+       ) : null}
+       {invite && onList ? (
+@@ -287,15 +287,17 @@ function Inbox() {
+       {onList ? <HomeList inbox={q.data?.conversations ?? []} discoverable={discoverable} /> : (
+         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
+       )}
+-      <button
+-        type="button"
+-        aria-label="Add a contact"
+-        data-testid="home-fab"
+-        onClick={() => setSheet(true)}
+-        className="fixed bottom-24 right-[max(1rem,calc(50%-15rem))] z-20 grid size-14 place-items-center rounded-[1.1rem] bg-primary text-primary-fg shadow-lg"
+-      >
+-        <Plus className="size-7" />
+-      </button>
++      {onList && (
++        <button
++          type="button"
++          aria-label="Add a contact"
++          data-testid="home-fab"
++          onClick={() => setSheet(true)}
++          className="fixed bottom-24 right-[max(1rem,calc(50%-15rem))] z-20 grid size-14 place-items-center rounded-[1.1rem] bg-primary text-primary-fg shadow-lg"
++        >
++          <Plus className="size-7" />
++        </button>
++      )}
+       {sheet ? <AddContactSheet onClose={() => setSheet(false)} /> : null}
+       {flow ? (
+         <MeetNewPeopleFlow
+@@ -374,6 +376,11 @@ function MeetChats({
+   wallet?: Awaited<ReturnType<typeof listInbox>>["wallet"];
+   onFind: () => void;
+ }) {
++  const discoverButton = (
++    <button type="button" className="mt-3 min-h-11 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-white" onClick={onFind}>
++      Discover nearby
++    </button>
++  );
+   return (
+     <>
+       <p className="mt-3 text-sm text-muted">
+@@ -391,20 +398,16 @@ function MeetChats({
+             <span className="empty-float text-5xl" aria-hidden>💬</span>
+             <p className="mt-3 font-display text-xl">No conversations yet</p>
+             <p className="mt-1 text-sm text-muted">Meet someone nearby and say hi.</p>
+-            <button type="button" className="mt-4 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg" onClick={onFind}>
+-              Find people
+-            </button>
++            {discoverButton}
+           </li>
+         ) : null}
+         {rows.map((c) => <ChatRow key={c.id} c={c} />)}
+       </ul>
+-      {rows.length > 0 && rows.length < 4 ? (
++      {rows.length > 0 ? (
+         <div className="mt-8 flex flex-col items-center text-center text-sm text-muted">
+           <span className="empty-float text-4xl" aria-hidden>✨</span>
+           <p className="mt-2">Want more people to talk to?</p>
+-          <button type="button" className="mt-3 rounded-full border border-border px-5 py-2 text-sm text-fg" onClick={onFind}>
+-            Discover nearby
+-          </button>
++          {discoverButton}
+         </div>
+       ) : null}
+     </>
+@@ -427,7 +430,7 @@ function HomeList({ inbox, discoverable }: { inbox: InboxRow[]; discoverable: bo
+   const rows: HomeRow[] = [];
+   const seen = new Set<string>();
+   for (const c of inbox) {
+-    // Task 110b: chats with new people (incl. demo profiles) live only in the Find new people tab.
++    // Task 110b: chats with new people (incl. demo profiles) live only in the Explore tab.
+     if (!c.contact) continue;
+     seen.add(c.peer_id);
+     rows.push({
+@@ -580,7 +583,7 @@ function HomeList({ inbox, discoverable }: { inbox: InboxRow[]; discoverable: bo
+           </li>
+         ))}
+       </ul>
+-      <p className="mt-4 text-center text-xs text-muted">Chats with your contacts are always free: no tokens, any time.</p>
++      <p className="mt-4 text-center text-xs text-muted">Messages and calls in Personal Chats are always free.</p>
+     </div>
+   );
+ }
+diff --git a/src/routes/me.tsx b/src/routes/me.tsx
+index 7e60de4..ebe1667 100644
+--- a/src/routes/me.tsx
++++ b/src/routes/me.tsx
+@@ -292,10 +292,10 @@ function StrangerNotifyBox() {
+   );
+   return (
+     <div className="mt-4 space-y-1 rounded-2xl border border-border p-3 text-sm" data-testid="stranger-notify">
+-      <p className="text-xs text-muted">New people (Find new people)</p>
++      <p className="text-xs text-muted">Explore notifications</p>
+       {opt("badge", "Badge only (no sound)")}
+       {opt("loud", "Loud: sound and/or vibration (uses the switches above)")}
+-      <p className="text-[11px] text-muted">On the Chats home, new people only ever show as a number on the Find friends button.</p>
++      <p className="text-[11px] text-muted">While you?re in Personal Chats, a number on Explore shows new activity.</p>
+ 
+     </div>
+   );
+@@ -560,7 +560,7 @@ function Me() {
+             <div className="mt-4 rounded-2xl border border-border p-4" data-testid="me-public-card">
+               <p className="text-sm font-medium">About and public card</p>
+               <p className="mt-1 text-xs text-muted">
+-                Your contacts always see your About. New people in Find new people see only your public card.
++                Your contacts always see your About. People you meet in Explore see only your public card.
+               </p>
+               <PublicCardEditor />
+             </div>
+diff --git a/work_done.md b/work_done.md
+index 204d3e8..6be8fb6 100644
+--- a/work_done.md
++++ b/work_done.md
+@@ -136,11 +136,11 @@ New features only, mainly the ones you approved in `ideas.md` or `questions.md`.
+ - [x] "Free chat" banner in Add a contact + "Find new people" tab name (with task 108, approved 2026-12-06)
+ - [ ] Free board games inside contact chats too (task 54, approved 2026-12-06)
+ - [ ] "How to play" rules guide in every game (task 54, approved 2026-12-06)
+-- [x] Home tab badges (Contacts / Find new people) + "Discoverable" renamed "Find friends" (2026-12-08)
++- [x] Home tab badges (Personal Chats / Explore) + "Discoverable" renamed "Find friends" (2026-12-08)
+ - [x] Free emoji reactions in all 5 games, shown over the board to both players (task 55, 2026-12-09)
+ - [x] WhatsApp-style Home page (task 110, approved 2026-12-10)
+ - [x] Invite someone not on RadiusMeet via share sheet (task 111, approved 2026-12-10)
+-- [ ] WhatsApp/Telegram-style chat screen, menus and "Chats" tab (task 112, approved 2026-12-10)
++- [ ] WhatsApp/Telegram-style chat screen, menus and "Personal Chats" tab (task 112, approved 2026-12-10)
+ - [x] 3D ludo with box-by-box walk (task 54b, approved 2026-12-10, ships in vc20)
+ - [x] Find-me-by-number/email ON by default (task 113, approved 2026-12-10)
+ - [ ] Contact details masked as *** in stranger chats (task 114, approved 2026-12-10)
+@@ -167,3 +167,8 @@ See [implementation and test notes](chatgpt_changes.md).
+ - [x] Submitted RadiusMeet 2.0.0 (version code 21) to Google Play Console.
+ 
+ **Status:** In review, as reported by the owner. Approval and rollout are pending.
++
++## Personal Chats and Explore (22 December 2026)
++
++- [x] Added **Move to free chat** to the admin's personal profile. When someone starts a paid conversation, only the admin in that conversation can move it to Personal Chats for both people. Messages, gifts and audio and video calls become free for that pair. History stays intact, no announcement is sent and private contact details stay private. The updated Firestore rules still need publishing.
++- [x] Renamed the Home tabs to **Personal Chats** and **Explore**. Updated the welcome, Find friends instructions, settings and privacy pages. Personal Chats stays available when Find friends is off.
+-- 
+2.53.0.windows.2
+

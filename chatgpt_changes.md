@@ -1,18 +1,18 @@
 # Radius Meet changes on 17 December 2026
 
-## Personal welcome in free Contacts
+## Personal welcome in Personal Chats
 
-After signing in and completing a profile, eligible members see a card in the free Contacts tab.
+After signing in and completing a profile, eligible members see a card in the Personal Chats tab.
 
 > I'm Indrjeet. I built Radius Meet, a chat app, and I'd like to hear from you.
 
 **Add friend & message** accepts the invitation and opens a free chat with Indrjeet. The member decides whether to send a message. **No thanks** dismisses the card for that account on the device. Existing members can also see the invitation on their next visit.
 
-This invitation only authorizes a direct friendship with the account selected by the admin. Other people still use the existing email or phone lookup and request process. Find friends remains separate. The welcome works with Find friends switched off.
+This invitation only authorizes a direct friendship with the account selected by the admin. Other people still use the existing email or phone lookup and request process. Explore Mode remains separate. The welcome works with Explore Mode switched off.
 
 ## Personal welcome on You
 
-Under **You > Personal welcome**, select Save welcome to use the signed-in chat profile. This control is visible only to the owner. Personal chats go to Contacts and support queries stay in Admin. The defaults are **Show welcome** on and **Everyone**. The other available audiences are **Women only** and **Men only**, based on the saved profile. Switching the invitation off leaves existing contacts intact. No invitation appears until the personal account is linked.
+Under **You > Personal welcome**, select Save welcome to use the signed-in chat profile. This control is visible only to the owner. Free conversations appear in Personal Chats and support queries stay in Admin. The defaults are **Show welcome** on and **Everyone**. The other available audiences are **Women only** and **Men only**, based on the saved profile. Switching the invitation off leaves existing contacts intact. No invitation appears until the personal account is linked.
 
 ## Notifications
 
@@ -26,7 +26,7 @@ New friend requests alert the recipient. Acceptance alerts the requester. When a
 
 ## Follow-up on 17 December 2026
 
-Moved Personal welcome from Admin to You. The You button opens the current profile under the same sign-in. Only the owner sees this setting. Save welcome uses that profile automatically, so no share link or Find friends activation is required. Admin remains the place for support queries.
+Moved Personal welcome from Admin to You. The You button opens the current profile under the same sign-in. Only the owner sees this setting. Save welcome uses that profile automatically, so no share link or Explore Mode activation is required. Admin remains the place for support queries.
 
 The updated Firestore rule requires the admin claim and a target matching the signed-in user. The owner reported publishing the updated rules. The earlier full suite passed 98 tests. After this change, all six welcome and device tests and all five standard contact tests passed in the emulator. TypeScript and the production web build passed.
 

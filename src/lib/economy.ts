@@ -210,7 +210,8 @@ export const GIFT_3D_PRICES: Record<(typeof GIFT_3D_PRESETS)[number]["id"], numb
   "royal-crown": 2,
 };
 export const gift3DPrice = (id: string): number => (GIFT_3D_PRICES as Record<string, number>)[id] ?? 0;
-export const isGift3DId = (id: unknown): boolean => GIFT_3D_PRESETS.some((g) => g.id === id);
+// The linked profile's welcome is received and replayed, never sold in the picker.
+export const isGift3DId = (id: unknown): boolean => id === "personal-welcome" || GIFT_3D_PRESETS.some((g) => g.id === id);
 
 export const HOBBY_OPTIONS = [
   "Music",

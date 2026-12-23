@@ -80,7 +80,7 @@ function useSilencedCalls() {
 }
 
 /**
- * Task 108: WhatsApp-style home. Tab 1 = free chats with contacts, tab 2 = "Find new people"
+ * Task 108: WhatsApp-style home. Tab 1 = free chats with contacts, tab 2 = "Explore"
  * (Discover, chats with new people), active only while Discoverable (top right) is ON.
  */
 type HomeChip = "all" | "unread";
@@ -101,9 +101,9 @@ type HomeRow = {
 };
 
 /**
- * Task 110: WhatsApp-style home. Title bar (RadiusMeet, Find friends switch, ⋮ menu with Admin /
+ * Task 110: WhatsApp-style home. Title bar (RadiusMeet, Explore Mode switch, ⋮ menu with Admin /
  * Sign out), Search, chips, one chat list newest first, round "+" = Add a contact sheet.
- * The Contacts | Find new people tabs only exist while Find friends is ON.
+ * The Personal Chats | Explore tabs only exist while Explore Mode is ON.
  */
 function Inbox() {
   const qc = useQueryClient();
@@ -140,8 +140,8 @@ function Inbox() {
     await Promise.all(["inbox", "me", "discover", "contacts"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
   };
   const strangerRows = (q.data?.conversations ?? []).filter((c) => !c.contact);
-  // Task 108b: number bubbles on the home tabs. Find new people: stranger messages + silenced
-  // calls (none while Find friends is OFF). Contacts: unread contact activity. Hidden on the open tab.
+  // Task 108b: number bubbles on the home tabs. Explore: stranger messages + silenced
+  // calls (none while Explore Mode is OFF). Contacts: unread contact activity. Hidden on the open tab.
   const badges: Record<HomeTab, number> = {
     contacts: q.data?.contact_unread ?? 0,
     find: discoverable ? (q.data?.stranger_unread ?? 0) + silencedCalls : 0,
@@ -182,21 +182,24 @@ function Inbox() {
             type="button"
             role="switch"
             aria-checked={discoverable}
-            aria-label="Find friends"
-            title="New people nearby"
+            aria-label="Explore Mode"
+            aria-describedby="explore-mode-help"
             data-testid="discoverable-button"
             onClick={() => (discoverable ? setLeave(true) : setFlow(true))}
-            className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-              discoverable ? "border-primary bg-primary/15 text-primary" : "border-border bg-surface text-muted"
-            }`}
+            className="flex min-h-11 items-center gap-2 px-1 text-xs font-semibold text-fg"
           >
-            <span className={`size-2 rounded-full ${discoverable ? "bg-primary" : "bg-muted"}`} aria-hidden />
-            Find friends {discoverable ? "ON" : "OFF"}
+            Explore Mode
+            <span aria-hidden="true" className={`flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${discoverable ? "bg-primary" : "bg-muted"}`}>
+              <span className={`size-5 rounded-full bg-white shadow-sm motion-safe:transition-transform ${discoverable ? "translate-x-4" : "translate-x-0"}`} />
+            </span>
           </button>
+          <span id="explore-mode-help" className="sr-only">
+            Turning off Explore Mode hides Explore and makes you appear offline to people there. Personal Chats stay available.
+          </span>
           <div className="relative">
             <button
               type="button"
-              aria-label="Chats menu"
+              aria-label="Home menu"
               data-testid="chats-menu"
               className="grid size-9 place-items-center rounded-full text-fg"
               onClick={() => setMenu((v) => !v)}
@@ -222,11 +225,11 @@ function Inbox() {
                 </button>
                 {discoverable ? (
                   <button type="button" role="menuitem" data-testid="menu-leave-meet" className={item} onClick={() => { setMenu(false); setLeave(true); }}>
-                    Turn off Find friends
+                    Turn off Explore Mode
                   </button>
                 ) : (
                   <button type="button" role="menuitem" data-testid="menu-enter-meet" className={item} onClick={() => { setMenu(false); setFlow(true); }}>
-                    Turn on Find friends
+                    Turn on Explore Mode
                   </button>
                 )}
                 {isAdmin ? (
@@ -260,8 +263,8 @@ function Inbox() {
       ) : null}
       {discoverable ? (
         <div className="mt-3 flex gap-1 rounded-full border border-border p-1" role="tablist">
-          {tabBtn("contacts", "Chats")}
-          {tabBtn("find", "Find new people")}
+          {tabBtn("contacts", "Personal Chats")}
+          {tabBtn("find", "Explore")}
         </div>
       ) : null}
       {invite && onList ? (
@@ -287,15 +290,17 @@ function Inbox() {
       {onList ? <HomeList inbox={q.data?.conversations ?? []} discoverable={discoverable} /> : (
         <MeetChats rows={strangerRows} loading={q.isPending} wallet={q.data?.wallet} onFind={() => void navigate({ to: "/discover" })} />
       )}
-      <button
-        type="button"
-        aria-label="Add a contact"
-        data-testid="home-fab"
-        onClick={() => setSheet(true)}
-        className="fixed bottom-24 right-[max(1rem,calc(50%-15rem))] z-20 grid size-14 place-items-center rounded-[1.1rem] bg-primary text-primary-fg shadow-lg"
-      >
-        <Plus className="size-7" />
-      </button>
+      {onList && (
+        <button
+          type="button"
+          aria-label="Add a contact"
+          data-testid="home-fab"
+          onClick={() => setSheet(true)}
+          className="fixed bottom-24 right-[max(1rem,calc(50%-15rem))] z-20 grid size-14 place-items-center rounded-[1.1rem] bg-primary text-primary-fg shadow-lg"
+        >
+          <Plus className="size-7" />
+        </button>
+      )}
       {sheet ? <AddContactSheet onClose={() => setSheet(false)} /> : null}
       {flow ? (
         <MeetNewPeopleFlow
@@ -374,6 +379,11 @@ function MeetChats({
   wallet?: Awaited<ReturnType<typeof listInbox>>["wallet"];
   onFind: () => void;
 }) {
+  const discoverButton = (
+    <button type="button" className="mt-3 min-h-11 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-white" onClick={onFind}>
+      Discover nearby
+    </button>
+  );
   return (
     <>
       <p className="mt-3 text-sm text-muted">
@@ -391,20 +401,16 @@ function MeetChats({
             <span className="empty-float text-5xl" aria-hidden>💬</span>
             <p className="mt-3 font-display text-xl">No conversations yet</p>
             <p className="mt-1 text-sm text-muted">Meet someone nearby and say hi.</p>
-            <button type="button" className="mt-4 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-fg" onClick={onFind}>
-              Find people
-            </button>
+            {discoverButton}
           </li>
         ) : null}
         {rows.map((c) => <ChatRow key={c.id} c={c} />)}
       </ul>
-      {rows.length > 0 && rows.length < 4 ? (
+      {rows.length > 0 ? (
         <div className="mt-8 flex flex-col items-center text-center text-sm text-muted">
           <span className="empty-float text-4xl" aria-hidden>✨</span>
           <p className="mt-2">Want more people to talk to?</p>
-          <button type="button" className="mt-3 rounded-full border border-border px-5 py-2 text-sm text-fg" onClick={onFind}>
-            Discover nearby
-          </button>
+          {discoverButton}
         </div>
       ) : null}
     </>
@@ -427,7 +433,7 @@ function HomeList({ inbox, discoverable }: { inbox: InboxRow[]; discoverable: bo
   const rows: HomeRow[] = [];
   const seen = new Set<string>();
   for (const c of inbox) {
-    // Task 110b: chats with new people (incl. demo profiles) live only in the Find new people tab.
+    // Task 110b: chats with new people (incl. demo profiles) live only in the Explore tab.
     if (!c.contact) continue;
     seen.add(c.peer_id);
     rows.push({
@@ -580,7 +586,7 @@ function HomeList({ inbox, discoverable }: { inbox: InboxRow[]; discoverable: bo
           </li>
         ))}
       </ul>
-      <p className="mt-4 text-center text-xs text-muted">Chats with your contacts are always free: no tokens, any time.</p>
+      <p className="mt-4 text-center text-xs text-muted">Messages and calls in Personal Chats are always free.</p>
     </div>
   );
 }

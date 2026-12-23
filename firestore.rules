@@ -21,10 +21,15 @@ service cloud.firestore {
     // Task 66: in "Meet new people". A profile without the field is an old account (it used Discover): on.
     function inMeet(uid) { return get(/databases/$(database)/documents/profiles/$(uid)).data.get('discoverable', true) == true; }
     // Contacts: always. Strangers: men <-> women and BOTH in Meet new people (off = frozen chat).
-    function chatAllowed(a, b) { return isAdmin() || isContactPair(a, b) || (oppositePair(a, b) && inMeet(a) && inMeet(b)); }
+    // Free chats stay reachable outside Discover without exposing contact-only profile data.
+    function freeThread(a, b) {
+      let path = /databases/$(database)/documents/conversations/$(pairOf(a,b));
+      return exists(path) && 'freeChatMessage' in get(path).data;
+    }
+    function chatAllowed(a, b) { return isAdmin() || isContactPair(a, b) || freeThread(a,b) || (oppositePair(a, b) && inMeet(a) && inMeet(b)); }
     // Task 108: a stranger with Discoverable off is "away": messages from a Discoverable sender still
     // arrive (read later). Calls and games still need both ON (chatAllowed).
-    function msgAllowed(a, b) { return isAdmin() || isContactPair(a, b) || (oppositePair(a, b) && inMeet(request.auth.uid)); }
+    function msgAllowed(a, b) { return isAdmin() || isContactPair(a, b) || freeThread(a,b) || (oppositePair(a, b) && inMeet(request.auth.uid)); }
 
     match /profiles/{userId} {
       // Fields only the admin sets: Star badge (task 27), ban (task 28), selfie review (task 29).
@@ -383,12 +388,13 @@ service cloud.firestore {
           && convId == d.members[0] + '_' + d.members[1];
       }
       function validSummary(d) {
-        return d.keys().hasOnly(['members', 'lastBody', 'lastAt', 'lastSender', 'unread'])
+        return d.keys().hasOnly(['members', 'lastBody', 'lastAt', 'lastSender', 'unread', 'freeChatMessage'])
           && d.lastBody is string && d.lastBody.size() <= 140
           && d.lastAt is int && d.lastSender == request.auth.uid && d.unread is map;
       }
       allow read: if signedIn() && request.auth.uid in resource.data.members;
       allow create: if signedIn() && validPair(request.resource.data)
+        && !('freeChatMessage' in request.resource.data)
         && request.auth.uid in request.resource.data.members
         && msgAllowed(request.resource.data.members[0], request.resource.data.members[1])
         && validSummary(request.resource.data)
@@ -398,12 +404,28 @@ service cloud.firestore {
         && (
           // New message: summary + unread counters (sender must be me, not blocked).
           (validSummary(request.resource.data) && notBlockedPair(resource.data.members)
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['freeChatMessage'])
             && msgAllowed(resource.data.members[0], resource.data.members[1]))
           // Mark read: only my own unread counter changes.
           || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unread'])
               && request.resource.data.unread.diff(resource.data.unread).affectedKeys().hasOnly([request.auth.uid]))
         );
       allow delete: if false;
+
+      // One-way waiver by the sole admin in their own personal thread only.
+      function incomingText(id) {
+        let msg = get(/databases/$(database)/documents/conversations/$(convId)/messages/$(id)).data;
+        return msg.senderUid in resource.data.members && msg.senderUid != request.auth.uid
+          && msg.kind == 'text' && msg.payload == null;
+      }
+      allow update: if isAdmin() && request.auth.uid in resource.data.members
+        && !('freeChatMessage' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['freeChatMessage'])
+        && request.resource.data.freeChatMessage is string
+        && request.resource.data.freeChatMessage.matches('^[a-zA-Z0-9_-]+$')
+        && notBlockedPair(resource.data.members)
+        && !isContactPair(resource.data.members[0], resource.data.members[1])
+        && incomingText(request.resource.data.freeChatMessage);
 
       match /messages/{messageId} {
         function convAfter() {

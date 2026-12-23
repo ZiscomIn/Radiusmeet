@@ -37,13 +37,13 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
         {!returning ? <p className="text-xs text-muted" data-testid="meet-step">Step {step} of 4</p> : null}
         {step === 1 ? (
           <>
-            <h2 className="mt-1 font-display text-2xl">Find new people</h2>
+            <h2 className="mt-1 font-display text-2xl">Explore</h2>
             <p className="mt-2 text-sm text-muted">
-              This is optional. Here you can find and chat with people nearby who also chose to be here.
+              Turn on Explore Mode to meet people nearby and keep chatting with them in Explore.
             </p>
             <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
-              <li>Your contacts and their free chats don't change.</li>
-              <li>Turn it off any time with the Find friends button on Chats. Then you look offline to new people.</li>
+              <li>Your free conversations stay in Personal Chats.</li>
+              <li>Use the Explore Mode switch on Home to hide Explore and appear offline to people there.</li>
             </ul>
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
@@ -69,7 +69,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
           </>
         ) : (
           <>
-            <h2 className="mt-1 font-display text-2xl">{returning ? "Turn on Find friends?" : "Stay safe"}</h2>
+            <h2 className="mt-1 font-display text-2xl">{returning ? "Turn on Explore Mode?" : "Stay safe"}</h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
               <li>New people see your public card: first name, photos, age range, About (if you allow it), chat goals and a rough distance.</li>
               <li>They never see your phone number, email, exact age, area name, contacts, last seen or exact location.</li>
@@ -79,7 +79,7 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" className={ghost} onClick={onClose}>Not now</button>
               <button type="button" className={btn} data-testid="meet-turn-on" disabled={busy} onClick={() => void enter()}>
-                Turn on Find friends
+                Turn on Explore Mode
               </button>
             </div>
           </>
@@ -90,15 +90,15 @@ export function MeetNewPeopleFlow({ onClose, onEntered }: { onClose: () => void;
 }
 
 /**
- * vc19: the 18+ / rules step in positive wording (end of setup with Find friends ON, and the first
- * time an existing user turns Find friends on). The full Community rules are behind a link.
+ * vc19: the 18+ / rules step in positive wording (end of setup with Explore Mode ON, and the first
+ * time an existing user turns Explore Mode on). The full Community rules are behind a link.
  */
 export function RulesConfirm({ onAccept, onCancel, cancelLabel = "Back", busy = false, welcomeNote = false }: { onAccept: () => void; onCancel: () => void; cancelLabel?: string; busy?: boolean; welcomeNote?: boolean }) {
   const [adult, setAdult] = useState(false);
   const [kind, setKind] = useState(false);
   return (
     <div data-testid="rules-step">
-      <h2 className="mt-1 font-display text-2xl">Welcome to Find friends</h2>
+      <h2 className="mt-1 font-display text-2xl">Welcome to Explore Mode</h2>
       <p className="mt-2 text-sm text-muted">A friendly place to meet people nearby. Please confirm:</p>
       <label className="mt-3 flex items-start gap-2 text-sm">
         <input type="checkbox" data-testid="meet-adult" checked={adult} onChange={(e) => setAdult(e.target.checked)} className="mt-1" />
@@ -127,10 +127,10 @@ export function LeaveMeetConfirm({ onClose, onLeft }: { onClose: () => void; onL
   return (
     <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-3 sm:items-center" role="dialog" aria-modal="true" data-testid="meet-leave">
       <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-5">
-        <h2 className="font-display text-2xl">Turn off Find friends?</h2>
+        <h2 className="font-display text-2xl">Turn off Explore Mode?</h2>
         <p className="mt-2 text-sm text-muted">
-          You'll look offline to new people and leave Discover. They can still message you; you get no
-          notifications or badges until you turn it back on. Your contacts don't change.
+          The Explore tab will disappear and you?ll appear offline to people there. They can still send messages,
+          but you won?t get alerts or badges from Explore until you turn it back on. Personal Chats stay available.
         </p>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className="rounded-full border border-border px-5 py-2 text-sm" onClick={onClose}>Stay</button>
@@ -144,7 +144,7 @@ export function LeaveMeetConfirm({ onClose, onLeft }: { onClose: () => void; onL
               void setDiscoverable({ data: { on: false } }).then(onLeft);
             }}
           >
-            Leave
+            Turn off
           </button>
         </div>
       </div>

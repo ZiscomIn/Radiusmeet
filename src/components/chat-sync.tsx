@@ -32,6 +32,8 @@ export function ChatSync() {
     };
     void check();
     return watchRemoteInbox(() => {
+      void qc.invalidateQueries({ queryKey: ["chat"] });
+      void qc.invalidateQueries({ queryKey: ["safety"] });
       void qc.invalidateQueries({ queryKey: ["inbox"] });
       void check();
     });
